@@ -112,8 +112,12 @@ echo "== 5) sudoers แบบจำกัดคำสั่ง ($TARGET_USER) ==
 cat > /etc/sudoers.d/local-ai-headless <<EOF
 # Local AI Headless Dashboard — limited root actions only (no general sudo)
 $TARGET_USER ALL=(root) NOPASSWD: $SYSTEMCTL reboot
+$TARGET_USER ALL=(root) NOPASSWD: $SYSTEMCTL poweroff
 $TARGET_USER ALL=(root) NOPASSWD: $SYSTEMCTL restart llama-swap.service
 $TARGET_USER ALL=(root) NOPASSWD: /usr/local/bin/llama-swap-sync
+$TARGET_USER ALL=(root) NOPASSWD: /usr/bin/nvidia-smi
+$TARGET_USER ALL=(root) NOPASSWD: /usr/bin/cpupower
+$TARGET_USER ALL=(root) NOPASSWD: /usr/bin/renice
 EOF
 chmod 440 /etc/sudoers.d/local-ai-headless
 if [ -x /usr/bin/visudo ]; then

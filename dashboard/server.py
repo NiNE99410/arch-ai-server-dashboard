@@ -4203,8 +4203,8 @@ def _ws_parse(buf: bytearray):
     return frames
 
 
-def sudo_reboot_allowed(env=None) -> bool:
-    """Return True only when sudo can reboot WITHOUT prompting for a password.
+def sudo_power_allowed(action: str = "reboot", env=None) -> bool:
+    """Return True only when sudo can run `systemctl <action>` without a password.
 
     `sudo -n -l /usr/bin/systemctl reboot` alone is not sufficient on a host
     where the user has `(ALL) ALL` (password required): sudo -l lists the
@@ -4214,7 +4214,7 @@ def sudo_reboot_allowed(env=None) -> bool:
     """
     try:
         chk = subprocess.run(
-            ["sudo", "-n", "-l", "/usr/bin/systemctl", "reboot"],
+            ["sudo", "-n", "-l", "/usr/bin/systemctl", action],
             capture_output=True,
             text=True,
             timeout=10,
@@ -4262,11 +4262,17 @@ def sudo_reboot_allowed(env=None) -> bool:
             return True
         return bool(
             re.search(
-                r"/(?:usr/)?bin/systemctl\s+reboot(?:\s|$|,|\*)", allowed_text
+                r"/(?:usr/)?bin/systemctl\s+" + re.escape(action) + r"(?:\s|$|,|\*)",
+                allowed_text,
             )
         )
     except Exception:
         return False
+
+
+def sudo_reboot_allowed(env=None) -> bool:
+    """Backwards-compatible wrapper for the reboot power action."""
+    return sudo_power_allowed("reboot", env)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -6364,6 +6370,8 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_service_restart_named("open-webui")
         elif path == "/api/system/reboot":
             self.handle_system_reboot(body)
+        elif path == "/api/system/shutdown":
+            self.handle_system_shutdown(body)
         elif path == "/api/settings/lmstudio":
             self.handle_settings_lmstudio(body)
         elif path == "/api/settings/openwebui-images":
@@ -7061,6 +7069,71 @@ class Handler(BaseHTTPRequestHandler):
                 "scheduled": True,
                 "delay_seconds": delay,
                 "message": "เครื่องจะรีบูตใน 2 วินาที",
+            },
+        )
+
+    def handle_system_shutdown(self, body):
+        body = body if isinstance(body, dict) else {}
+        requires = {"confirm": True, "phrase": "SHUTDOWN"}
+        if body.get("confirm") is not True:
+            self.send_json(
+                400,
+                {
+                    "ok": False,
+                    "error": "ต้องยืนยันการปิดเครื่อง (confirm: true)",
+                    "requires": requires,
+                },
+            )
+            return
+        if str(body.get("phrase") or "") != "SHUTDOWN":
+            self.send_json(
+                400,
+                {
+                    "ok": False,
+                    "error": "พิมพ์ SHUTDOWN (ตัวพิมพ์ใหญ่ทั้งหมด) เพื่อยืนยันการปิดเครื่อง",
+                    "requires": requires,
+                },
+            )
+            return
+        env = {**os.environ, "HOME": HOME}
+        if not sudo_power_allowed("poweroff", env):
+            self.send_json(
+                403,
+                {
+                    "ok": False,
+                    "scheduled": False,
+                    "error": (
+                        "ยังไม่มีสิทธิ์สั่งปิดเครื่องแบบไม่ต้องรหัสผ่าน — รัน "
+                        "installer (stage 05) หรือเพิ่ม /usr/bin/systemctl poweroff "
+                        "ใน /etc/sudoers.d/local-ai-headless"
+                    ),
+                    "sudoers_file": "/etc/sudoers.d/local-ai-headless",
+                },
+            )
+            return
+        delay = 2.0
+
+        def do_poweroff():
+            try:
+                subprocess.run(
+                    ["sudo", "-n", "/usr/bin/systemctl", "poweroff"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                )
+            except Exception:
+                pass
+
+        threading.Timer(delay, do_poweroff).start()
+        self.send_json(
+            200,
+            {
+                "ok": True,
+                "scheduled": True,
+                "delay_seconds": delay,
+                "message": "เครื่องจะปิดใน 2 วินาที",
             },
         )
 

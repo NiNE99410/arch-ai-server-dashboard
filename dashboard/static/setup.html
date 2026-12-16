@@ -7,12 +7,20 @@
   <script>
     (function () {
       try {
-        var t = localStorage.getItem("lmstudio.theme") === "classic" ? "classic" : "minimal";
+        var t = localStorage.getItem("lmstudio.theme");
+        // One-time default migration: minimal was the old default, so users who
+        // never picked a theme land on the new Industrial theme. An explicit
+        // "classic" choice is preserved.
+        if (!localStorage.getItem("lmstudio.themeDefault")) {
+          localStorage.setItem("lmstudio.themeDefault", "industrial");
+          if (!t || t === "minimal") t = "industrial";
+        }
+        if (t !== "industrial" && t !== "minimal" && t !== "classic") t = "industrial";
         document.documentElement.setAttribute("data-theme", t);
         var lang = localStorage.getItem("lmstudio.lang") === "en" ? "en" : "th";
         document.documentElement.setAttribute("lang", lang);
       } catch (e) {
-        document.documentElement.setAttribute("data-theme", "minimal");
+        document.documentElement.setAttribute("data-theme", "industrial");
       }
     })();
   </script>

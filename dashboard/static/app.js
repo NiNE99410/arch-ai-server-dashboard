@@ -123,16 +123,147 @@
     toastTimer = setTimeout(() => t.classList.add("hidden"), 6500);
   }
 
+  // ------------------------------------------------------------------ i18n
+  // Shell-level translation: navigation, overview groups and the power panel.
+  // Deep panels keep their Thai copy; the switch is stored in localStorage.
+  const I18N = {
+    th: {
+      "theme.industrial": "เข้ม ดิบ หนาแน่น (ค่าเริ่มต้น)",
+      "theme.minimal": "สะอาด มินิมอล พรีเมียม",
+      "theme.classic": "Dark teal bento เดิม",
+      "topbar.unload": "Unload All",
+      "tab.overview": "ภาพรวม",
+      "tab.models": "โมเดล",
+      "tab.chat": "แชท / Generate",
+      "tab.images": "รูปภาพ",
+      "tab.downloads": "ดาวน์โหลด",
+      "tab.api": "API & การใช้",
+      "tab.logs": "Log",
+      "tab.terminal": "Terminal",
+      "tab.settings": "ตั้งค่า",
+      "group.services": "AI Services Control",
+      "group.gpu": "GPU & Hardware",
+      "group.telemetry": "System Telemetry",
+      "group.logs": "Live Logs",
+      "ov.quickSwitch": "Quick Switch",
+      "ov.runtime": "Runtime",
+      "ov.loaded": "Loaded models",
+      "ov.openLogs": "เปิดแท็บ Log",
+      "common.refresh": "Refresh",
+      "common.cancel": "ยกเลิก",
+      "common.confirm": "ยืนยัน",
+      "power.title": "Power — Reboot / Shutdown",
+      "power.hint": "ปิด/รีบูตเครื่องนี้อย่างปลอดภัย — ต้องพิมพ์คำยืนยันและติ๊กยืนยัน แล้วยืนยันในหน้าต่าง (modal) อีกครั้ง • ต้องติดตั้ง sudoers จำกัดคำสั่งจาก installer ก่อน",
+      "power.rebootPhrase": "พิมพ์ REBOOT เพื่อยืนยัน",
+      "power.shutdownPhrase": "พิมพ์ SHUTDOWN เพื่อยืนยัน",
+      "power.rebootCheck": "ฉันเข้าใจว่าการรีบูตจะตัดการเชื่อมต่อและหยุดงานที่กำลังทำงานทั้งหมด",
+      "power.shutdownCheck": "ฉันเข้าใจว่าการปิดเครื่องจะตัดการเชื่อมต่อ และต้องเปิดเครื่องด้วยมือ",
+      "power.reboot": "รีบูตเครื่อง",
+      "power.shutdown": "ปิดเครื่อง",
+    },
+    en: {
+      "theme.industrial": "Dense, flat, industrial (default)",
+      "theme.minimal": "Clean premium minimal",
+      "theme.classic": "Original dark-teal bento",
+      "topbar.unload": "Unload All",
+      "tab.overview": "Overview",
+      "tab.models": "Models",
+      "tab.chat": "Chat / Generate",
+      "tab.images": "Images",
+      "tab.downloads": "Downloads",
+      "tab.api": "API & Usage",
+      "tab.logs": "Logs",
+      "tab.terminal": "Terminal",
+      "tab.settings": "Settings",
+      "group.services": "AI Services Control",
+      "group.gpu": "GPU & Hardware",
+      "group.telemetry": "System Telemetry",
+      "group.logs": "Live Logs",
+      "ov.quickSwitch": "Quick Switch",
+      "ov.runtime": "Runtime",
+      "ov.loaded": "Loaded models",
+      "ov.openLogs": "Open Logs tab",
+      "common.refresh": "Refresh",
+      "common.cancel": "Cancel",
+      "common.confirm": "Confirm",
+      "power.title": "Power — Reboot / Shutdown",
+      "power.hint": "Reboot or power off this machine safely. Type the confirmation word, tick the box, then confirm in the dialog. Requires the limited sudoers rules installed by the installer.",
+      "power.rebootPhrase": "Type REBOOT to confirm",
+      "power.shutdownPhrase": "Type SHUTDOWN to confirm",
+      "power.rebootCheck": "I understand a reboot disconnects clients and stops running work.",
+      "power.shutdownCheck": "I understand a shutdown disconnects clients and needs physical power-on.",
+      "power.reboot": "Reboot",
+      "power.shutdown": "Shut down",
+    },
+  };
+
+  function currentLang() {
+    try { return localStorage.getItem("lmstudio.lang") === "en" ? "en" : "th"; }
+    catch { return "th"; }
+  }
+
+  function applyLang(lang, persist = true) {
+    const l = lang === "en" ? "en" : "th";
+    const dict = I18N[l] || I18N.th;
+    document.documentElement.setAttribute("lang", l);
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const val = dict[el.dataset.i18n];
+      if (val != null) el.textContent = val;
+    });
+    const lbl = $("langLabel");
+    if (lbl) lbl.textContent = l.toUpperCase();
+    const btn = $("themeBtn");
+    if (btn) btn.title = l === "en" ? "Theme" : "เปลี่ยนธีม";
+    if (persist) {
+      try { localStorage.setItem("lmstudio.lang", l); } catch {}
+    }
+  }
+
+  // ------------------------------------------------------------------ confirm modal
+  let confirmResolver = null;
+
+  function settleConfirm(value) {
+    const resolve = confirmResolver;
+    confirmResolver = null;
+    $("confirmModal")?.classList.add("hidden");
+    if (resolve) resolve(value);
+  }
+
+  function uiConfirm(opts = {}) {
+    const modal = $("confirmModal");
+    if (!modal) return Promise.resolve(window.confirm(opts.message || "Confirm?"));
+    $("confirmTitle").textContent = opts.title || "ยืนยัน";
+    $("confirmText").textContent = opts.message || "";
+    const detail = $("confirmDetail");
+    if (opts.detail) {
+      detail.textContent = opts.detail;
+      detail.classList.remove("hidden");
+    } else {
+      detail.textContent = "";
+      detail.classList.add("hidden");
+    }
+    const ok = $("confirmOk");
+    ok.textContent = opts.confirmText || I18N[currentLang()]["common.confirm"];
+    ok.className = `btn ${opts.danger === false ? "" : "danger"}`.trim();
+    const cancel = $("confirmCancel");
+    cancel.textContent = opts.cancelText || I18N[currentLang()]["common.cancel"];
+    modal.classList.remove("hidden");
+    setTimeout(() => cancel.focus(), 20);
+    return new Promise((resolve) => { confirmResolver = resolve; });
+  }
+
   // ------------------------------------------------------------------ theme
-  const THEME_LABELS = { minimal: "Minimal", classic: "Classic" };
-  const THEME_COLORS = { minimal: "#08080a", classic: "#09090b" };
+  const THEME_LABELS = { industrial: "Industrial", minimal: "Minimal", classic: "Classic" };
+  const THEME_COLORS = { industrial: "#09090b", minimal: "#08080a", classic: "#09090b" };
+  const DEFAULT_THEME = "industrial";
 
   function currentTheme() {
-    return document.documentElement.getAttribute("data-theme") === "classic" ? "classic" : "minimal";
+    const t = document.documentElement.getAttribute("data-theme");
+    return THEME_LABELS[t] ? t : DEFAULT_THEME;
   }
 
   function applyTheme(name, persist = true) {
-    const theme = THEME_LABELS[name] ? name : "minimal";
+    const theme = THEME_LABELS[name] ? name : DEFAULT_THEME;
     document.documentElement.setAttribute("data-theme", theme);
     if (persist) {
       try { localStorage.setItem("lmstudio.theme", theme); } catch {}
@@ -231,7 +362,7 @@
       p.classList.toggle("active", p.id === `tab-${name}`);
     });
     try { localStorage.setItem("lmstudio.tab", name); } catch {}
-    if (name === "overview") { refreshStatus(); pollLiveFromUsage(); }
+    if (name === "overview") { refreshStatus(); pollLiveFromUsage(); loadOverviewLog(); }
     if (name === "models" || name === "chat") refreshModels();
     if (name === "chat") {
       loadBenchmarks();
@@ -652,7 +783,12 @@
   // ------------------------------------------------------------------ unload / abort
   async function unloadAllModels(skipConfirm = false) {
     const loadedCount = (state.status?.llama_swap?.loaded || []).length;
-    if (!skipConfirm && loadedCount && !confirm(`Unload ${loadedCount} โมเดลที่โหลดอยู่ เพื่อคืน VRAM?`)) return;
+    if (!skipConfirm && loadedCount && !(await uiConfirm({
+      title: `Unload ${loadedCount} model${loadedCount === 1 ? "" : "s"}?`,
+      message: "โมเดลที่โหลดอยู่จะถูก unload และคืน VRAM ให้ระบบ",
+      confirmText: "Unload",
+      danger: false,
+    }))) return;
     toast("กำลัง unload โมเดลทั้งหมด…");
     try {
       const res = await api("/api/unload-all", { method: "POST", body: "{}" });
@@ -4172,6 +4308,24 @@
   }
 
   // ------------------------------------------------------------------ logs
+  let overviewLogBusy = false;
+  async function loadOverviewLog() {
+    const pre = $("overviewLogTail");
+    if (!pre || overviewLogBusy) return;
+    overviewLogBusy = true;
+    try {
+      const data = await api("/api/logs?lines=80");
+      const text = (data.lines || []).join("");
+      const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 24;
+      pre.textContent = text.trim() ? text : "(ยังไม่มี log จาก llama-swap)";
+      if (atBottom) pre.scrollTop = pre.scrollHeight;
+    } catch (e) {
+      pre.textContent = `โหลด log ไม่ได้: ${e.message}`;
+    } finally {
+      overviewLogBusy = false;
+    }
+  }
+
   async function loadLogs() {
     if (state.logsBusy) return;
     state.logsBusy = true;
@@ -4814,7 +4968,13 @@
   }
 
   async function restartLm() {
-    if (!confirm("Restart llama-swap service? โมเดลที่โหลดอยู่จะถูก unload และ VRAM ถูกคืน")) return;
+    const go = await uiConfirm({
+      title: "Restart llama-swap?",
+      message: "โมเดลที่โหลดอยู่จะถูก unload และ VRAM ถูกคืน — คำขอถัดไปจะโหลดโมเดลใหม่",
+      detail: "systemctl restart llama-swap.service",
+      confirmText: "Restart",
+    });
+    if (!go) return;
     $("restartLmBtn").disabled = true;
     toast("กำลัง restart llama-swap…");
     try {
@@ -4841,7 +5001,15 @@
       if (msg) msg.textContent = "ยังไม่ได้ส่งคำสั่ง — พิมพ์ REBOOT ให้ตรง";
       return;
     }
-    if (!confirm("ยืนยันรีบูตเครื่องนี้ทันที?\n\nทุกบริการและงานที่กำลังทำงานจะหยุดชั่วคราว และการเชื่อมต่อจะหลุด")) return;
+    const go = await uiConfirm({
+      title: currentLang() === "en" ? "Reboot this machine?" : "ยืนยันรีบูตเครื่อง?",
+      message: currentLang() === "en"
+        ? "All services pause, running jobs stop and every connection drops. The host comes back on its own in a few minutes."
+        : "ทุกบริการและงานที่กำลังทำงานจะหยุดชั่วคราว และการเชื่อมต่อจะหลุด เครื่องจะกลับมาเองในไม่กี่นาที",
+      detail: "systemctl reboot",
+      confirmText: currentLang() === "en" ? "Reboot now" : "รีบูตเลย",
+    });
+    if (!go) return;
     $("rebootBtn").disabled = true;
     try {
       const res = await api("/api/system/reboot", {
@@ -4856,6 +5024,45 @@
       if (msg) msg.textContent = e.message;
     } finally {
       $("rebootBtn").disabled = false;
+    }
+  }
+
+  async function shutdownMachine() {
+    const phrase = $("shutdownPhrase").value.trim();
+    const confirmed = $("shutdownConfirm").checked;
+    const msg = $("shutdownMsg");
+    if (!confirmed) {
+      toast("กรุณาติ๊กยืนยันก่อนปิดเครื่อง", true);
+      return;
+    }
+    if (phrase !== "SHUTDOWN") {
+      toast("ต้องพิมพ์ SHUTDOWN (ตัวพิมพ์ใหญ่ทั้งหมด) เพื่อยืนยัน", true);
+      if (msg) msg.textContent = "ยังไม่ได้ส่งคำสั่ง — พิมพ์ SHUTDOWN ให้ตรง";
+      return;
+    }
+    const go = await uiConfirm({
+      title: currentLang() === "en" ? "Power off this machine?" : "ยืนยันปิดเครื่อง?",
+      message: currentLang() === "en"
+        ? "The host powers off and stays off. Remote access stops until someone powers it on physically."
+        : "เครื่องจะปิดและไม่กลับมาเอง — ต้องมีคนกดเปิดเครื่องที่หน้าตู้/ปุ่มเครื่อง จึงจะเข้าใช้งานได้อีกครั้ง",
+      detail: "systemctl poweroff",
+      confirmText: currentLang() === "en" ? "Shut down now" : "ปิดเครื่องเลย",
+    });
+    if (!go) return;
+    $("shutdownBtn").disabled = true;
+    try {
+      const res = await api("/api/system/shutdown", {
+        method: "POST",
+        body: JSON.stringify({ confirm: true, phrase }),
+      });
+      const text = res.message || "ส่งคำสั่งปิดเครื่องแล้ว";
+      toast(text);
+      if (msg) msg.textContent = text;
+    } catch (e) {
+      toast(`ปิดเครื่องไม่สำเร็จ: ${e.message}`, true);
+      if (msg) msg.textContent = e.message;
+    } finally {
+      $("shutdownBtn").disabled = false;
     }
   }
 
@@ -4911,6 +5118,25 @@
   // ------------------------------------------------------------------ bind / init
   function bind() {
     applyTheme(currentTheme(), false);
+    applyLang(currentLang(), false);
+    $("langBtn")?.addEventListener("click", () => {
+      const next = currentLang() === "en" ? "th" : "en";
+      applyLang(next);
+      toast(next === "en" ? "Language: English" : "ภาษา: ไทย");
+    });
+    $("confirmOk")?.addEventListener("click", () => settleConfirm(true));
+    $("confirmCancel")?.addEventListener("click", () => settleConfirm(false));
+    $("confirmModal")?.addEventListener("click", (e) => {
+      if (e.target === $("confirmModal")) settleConfirm(false);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && confirmResolver) settleConfirm(false);
+    });
+    $("overviewLogRefresh")?.addEventListener("click", loadOverviewLog);
+    $("shutdownBtn")?.addEventListener("click", shutdownMachine);
+    $("shutdownPhrase")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") shutdownMachine();
+    });
     $("themeBtn").addEventListener("click", (e) => {
       e.stopPropagation();
       toggleThemeMenu();
@@ -5237,6 +5463,10 @@
     ]);
     renderLive();
     loadLogs();
+    loadOverviewLog();
+    setInterval(() => {
+      if (!document.hidden && state.activeTab === "overview") loadOverviewLog();
+    }, 6000);
 
     setInterval(refreshStatus, 1000);
     setInterval(() => {

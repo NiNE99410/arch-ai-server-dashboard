@@ -16,7 +16,7 @@
 # Environment:
 #   MOCK_GPU_TYPE=NVIDIA|AMD|CPU   TAILSCALE_AUTHKEY=tskey-...
 #   DASHBOARD_USER=youruser        INSTALL_DIR=~/local-ai-headless
-#   REPO_URL=git@github.com:USER/arch-ai-server-dashboard.git
+#   REPO_URL=git@github.com:NiNE99410/arch-ai-server-dashboard.git
 #   SKIP_LLAMA_CPP=1               COOKIE_SECURE=false
 # =============================================================================
 set -euo pipefail

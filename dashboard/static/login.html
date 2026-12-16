@@ -3,14 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#08080a">
+  <meta name="theme-color" content="#09090b">
   <script>
     (function () {
       try {
-        var t = localStorage.getItem("lmstudio.theme") === "classic" ? "classic" : "minimal";
+        var t = localStorage.getItem("lmstudio.theme");
+        // One-time default migration: minimal was the old default, so users who
+        // never picked a theme land on the new Industrial theme. An explicit
+        // "classic" choice is preserved.
+        if (!localStorage.getItem("lmstudio.themeDefault")) {
+          localStorage.setItem("lmstudio.themeDefault", "industrial");
+          if (!t || t === "minimal") t = "industrial";
+        }
+        if (t !== "industrial" && t !== "minimal" && t !== "classic") t = "industrial";
         document.documentElement.setAttribute("data-theme", t);
       } catch (e) {
-        document.documentElement.setAttribute("data-theme", "minimal");
+        document.documentElement.setAttribute("data-theme", "industrial");
       }
     })();
   </script>
@@ -24,13 +32,14 @@
 <body class="login-body">
 <main class="login-wrap">
   <section class="login-card panel" aria-labelledby="loginTitle">
+    <button id="loginLang" class="btn ghost small icon-btn login-lang" type="button" title="Language / ภาษา" aria-label="Language"><span id="loginLangLabel" class="mono" style="font-size:11px;letter-spacing:.06em">TH</span></button>
     <div class="login-logo" aria-hidden="true">LM</div>
     <h1 id="loginTitle">LM Studio <em>Dashboard</em></h1>
-    <p class="login-sub">ใส่รหัสผ่านแอดมินเพื่อเข้าใช้งาน</p>
+    <p class="login-sub" data-i18n="login.sub">ใส่รหัสผ่านแอดมินเพื่อเข้าใช้งาน</p>
 
     <form id="loginForm" method="post" action="/api/login" novalidate>
       <label class="field login-field">
-        <span>รหัสผ่าน</span>
+        <span data-i18n="login.password">รหัสผ่าน</span>
         <input
           id="loginPassword"
           class="input login-input"
@@ -47,7 +56,7 @@
       </label>
 
       <label class="field login-field hidden" id="totpField">
-        <span>รหัส 2FA จากแอป Authenticator (หรือรหัสกู้คืน)</span>
+        <span data-i18n="login.totp">รหัส 2FA จากแอป Authenticator (หรือรหัสกู้คืน)</span>
         <input
           id="loginTotp"
           class="input login-input"
@@ -64,14 +73,14 @@
 
       <label class="check login-remember">
         <input id="loginRemember" type="checkbox" checked>
-        <span>จำการเข้าสู่ระบบไว้ 30 วัน</span>
+        <span data-i18n="login.remember">จำการเข้าสู่ระบบไว้ 30 วัน</span>
       </label>
 
-      <button id="loginSubmit" class="btn login-btn" type="submit">เข้าสู่ระบบ</button>
+      <button id="loginSubmit" class="btn login-btn" type="submit" data-i18n="login.submit">เข้าสู่ระบบ</button>
       <p id="loginError" class="login-error hidden" role="alert"></p>
     </form>
 
-    <p class="login-foot">
+    <p class="login-foot" id="loginFoot">
       Single admin password (+ 2FA) · เปลี่ยนรหัสได้ที่แท็บ <b>ตั้งค่า → ความปลอดภัย</b> หรือ <code>dashboard/.env</code>
       <br>รองรับ iPad / มือถือผ่าน Tailscale (HTTP)
     </p>
@@ -81,6 +90,70 @@
 <script>
 (function () {
   "use strict";
+  const I18N = {
+    th: {
+      "login.sub": "ใส่รหัสผ่านแอดมินเพื่อเข้าใช้งาน",
+      "login.password": "รหัสผ่าน",
+      "login.totp": "รหัส 2FA จากแอป Authenticator (หรือรหัสกู้คืน)",
+      "login.remember": "จำการเข้าสู่ระบบไว้ {d} วัน",
+      "login.submit": "เข้าสู่ระบบ",
+      "login.verify": "ยืนยันรหัส 2FA",
+      "login.busy": "กำลังเข้าสู่ระบบ…",
+      "login.foot": "Single admin password (+ 2FA) · เปลี่ยนรหัสได้ที่แท็บ <b>ตั้งค่า → ความปลอดภัย</b> หรือ <code>dashboard/.env</code><br>รองรับ iPad / มือถือผ่าน Tailscale (HTTP)",
+      "err.default": "เข้าสู่ระบบไม่สำเร็จ",
+      "err.emptyPw": "กรุณากรอกรหัสผ่าน",
+      "err.emptyTotp": "กรอกรหัส 2FA จากแอป หรือรหัสกู้คืน",
+      "err.rate": "ลองผิดหลายครั้งเกินไป — รออีก {s} วินาที",
+      "err.badPw": "รหัสผ่านไม่ถูกต้อง",
+      "err.net": "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — ตรวจสอบ Wi-Fi / Tailscale",
+      "err.totpNeeded": "รหัสผ่านถูกต้อง — กรอกรหัส 2FA เพื่อยืนยันตัวตน",
+    },
+    en: {
+      "login.sub": "Enter the admin password to continue",
+      "login.password": "Password",
+      "login.totp": "2FA code from your authenticator (or a recovery code)",
+      "login.remember": "Stay signed in for {d} days",
+      "login.submit": "Sign in",
+      "login.verify": "Verify 2FA code",
+      "login.busy": "Signing in…",
+      "login.foot": "Single admin password (+ 2FA) · change it in <b>Settings → Security</b> or <code>dashboard/.env</code><br>iPad / mobile over Tailscale (HTTP) supported",
+      "err.default": "Sign-in failed",
+      "err.emptyPw": "Enter your password",
+      "err.emptyTotp": "Enter the 2FA code or a recovery code",
+      "err.rate": "Too many attempts — retry in {s}s",
+      "err.badPw": "Wrong password",
+      "err.net": "Cannot reach the server — check Wi-Fi / Tailscale",
+      "err.totpNeeded": "Password accepted — enter your 2FA code",
+    },
+  };
+  function lang() { return document.documentElement.getAttribute("lang") === "en" ? "en" : "th"; }
+  function t(key) { return ((I18N[lang()] || I18N.th)[key] || key); }
+  function applyLang(l) {
+    const code = l === "en" ? "en" : "th";
+    document.documentElement.setAttribute("lang", code);
+    const dict = I18N[code];
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const val = dict[el.dataset.i18n];
+      if (val != null) el.textContent = val;
+    });
+    const foot = document.getElementById("loginFoot");
+    if (foot) foot.innerHTML = dict["login.foot"];
+    const sub = document.querySelector('[data-i18n="login.sub"]');
+    if (sub) sub.textContent = dict["login.sub"];
+    const label = document.getElementById("loginLangLabel");
+    if (label) label.textContent = code.toUpperCase();
+    try { localStorage.setItem("lmstudio.lang", code); } catch {}
+    applyRememberDays();
+    const submitBtn = document.getElementById("loginSubmit");
+    if (submitBtn) submitBtn.textContent = totpNeeded ? t("login.verify") : t("login.submit");
+  }
+
+  let rememberDays = 30;
+  function applyRememberDays() {
+    const el = document.querySelector('[data-i18n="login.remember"]');
+    if (el) el.textContent = t("login.remember").replace("{d}", String(rememberDays));
+  }
+
   const form = document.getElementById("loginForm");
   const input = document.getElementById("loginPassword");
   const remember = document.getElementById("loginRemember");
@@ -94,12 +167,12 @@
   function requireTotp() {
     totpNeeded = true;
     totpField.classList.remove("hidden");
-    submit.textContent = "ยืนยันรหัส 2FA";
+    submit.textContent = t("login.verify");
     totpInput.focus();
   }
 
   function showError(msg) {
-    errorBox.textContent = String(msg || "เข้าสู่ระบบไม่สำเร็จ");
+    errorBox.textContent = String(msg || t("err.default"));
     errorBox.classList.remove("hidden");
   }
   function clearError() {
@@ -120,14 +193,8 @@
         return;
       }
       if (d && d.remember_days) {
-        const box = remember.parentElement;
-        if (box) {
-          box.childNodes.forEach((n) => {
-            if (n.nodeType === 3 && n.textContent.includes("30")) {
-              n.textContent = ` จำการเข้าสู่ระบบไว้ ${d.remember_days} วัน`;
-            }
-          });
-        }
+        rememberDays = Number(d.remember_days) || rememberDays;
+        applyRememberDays();
       }
       if (d && d.totp_enabled) requireTotp();
       if (d && d.pin) {
@@ -149,18 +216,18 @@
     clearError();
     const password = input.value;
     if (!password) {
-      showError("กรุณากรอกรหัสผ่าน");
+      showError(t("err.emptyPw"));
       input.focus();
       return;
     }
     if (totpNeeded && !totpInput.value.trim()) {
-      showError("กรอกรหัส 2FA จากแอป หรือรหัสกู้คืน");
+      showError(t("err.emptyTotp"));
       totpInput.focus();
       return;
     }
     busy = true;
     submit.disabled = true;
-    submit.textContent = "กำลังเข้าสู่ระบบ…";
+    submit.textContent = t("login.busy");
     try {
       const res = await fetch("/api/login", {
         method: "POST",
@@ -175,7 +242,7 @@
       try { data = await res.json(); } catch { data = {}; }
       if (data.totp_required) {
         requireTotp();
-        showError("รหัสผ่านถูกต้อง — กรอกรหัส 2FA เพื่อยืนยันตัวตน");
+        showError(t("err.totpNeeded"));
         return;
       }
       if (data.first_run || data.setup) {
@@ -189,20 +256,26 @@
       const wait = Number(data.retry_after) || 0;
       showError(
         wait > 0
-          ? `ลองผิดหลายครั้งเกินไป — รออีก ${wait} วินาที`
-          : (data.error || "รหัสผ่านไม่ถูกต้อง")
+          ? t("err.rate").replace("{s}", String(wait))
+          : (data.error || t("err.badPw"))
       );
       (totpNeeded ? totpInput : input).select();
     } catch (err) {
-      showError("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — ตรวจสอบ Wi-Fi / Tailscale");
+      showError(t("err.net"));
     } finally {
       busy = false;
       submit.disabled = false;
-      submit.textContent = totpNeeded ? "ยืนยันรหัส 2FA" : "เข้าสู่ระบบ";
+      submit.textContent = totpNeeded ? t("login.verify") : t("login.submit");
     }
   });
 
   input.addEventListener("input", clearError);
+
+  document.getElementById("loginLang")?.addEventListener("click", () => {
+    applyLang(lang() === "en" ? "th" : "en");
+    clearError();
+  });
+  applyLang(lang());
 })();
 </script>
 </body>

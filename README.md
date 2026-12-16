@@ -89,7 +89,7 @@
 ### ติดตั้ง
 
 ```bash
-git clone <REPO_URL> ~/local-ai-headless
+git clone git@github.com:NiNE99410/arch-ai-server-dashboard.git ~/local-ai-headless
 cd ~/local-ai-headless
 ./install.sh
 ```
@@ -122,7 +122,7 @@ TAILSCALE_HOSTNAME=ai-box
 DASHBOARD_USER=youruser       # user ที่เป็นเจ้าของ stack
 DASHBOARD_PORT=3001
 INSTALL_DIR=~/local-ai-headless
-REPO_URL=git@github.com:USER/arch-ai-server-dashboard.git
+REPO_URL=git@github.com:NiNE99410/arch-ai-server-dashboard.git
 SKIP_LLAMA_CPP=1
 ```
 
@@ -144,7 +144,7 @@ repo นี้ตั้งเป็น **private** — ต้องยืนย�
 ```bash
 # บนเครื่องใหม่ (ติดตั้ง gh ก่อน: sudo pacman -S github-cli)
 gh auth login
-gh repo clone USER/arch-ai-server-dashboard ~/local-ai-headless
+gh repo clone NiNE99410/arch-ai-server-dashboard ~/local-ai-headless
 cd ~/local-ai-headless && ./install.sh
 ```
 
@@ -156,13 +156,13 @@ cd ~/local-ai-headless && ./install.sh
 read -rsp 'GitHub token: ' GH_TOKEN; echo
 GH_TOKEN=$GH_TOKEN bash -c "$(curl -fsSL \
   -H "Authorization: token $GH_TOKEN" \
-  https://raw.githubusercontent.com/USER/arch-ai-server-dashboard/main/install.sh)"
+  https://raw.githubusercontent.com/NiNE99410/arch-ai-server-dashboard/main/install.sh)"
 ```
 
 ตัวติดตั้งจะ bootstrap repo เองเมื่อไม่พบ `scripts/`:
 
 ```bash
-REPO_URL=https://<token>@github.com/USER/arch-ai-server-dashboard.git \
+REPO_URL=https://<token>@github.com/NiNE99410/arch-ai-server-dashboard.git \
   ./install.sh
 ```
 
@@ -351,9 +351,10 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 
 ## 9. การใช้ Dashboard แต่ละแท็บ
 
-แถบบน: สลับธีม (Minimal / Classic), **Unload All**, ลิงก์ Open WebUI, รีเฟรช, ออกจากระบบ, ตัวเลือกภาษา (ไทย/อังกฤษ)
+แถบบน: สลับธีม (Industrial / Minimal / Classic), สลับภาษา (ไทย/อังกฤษ), **Unload All**, ลิงก์ Open WebUI, รีเฟรช, ออกจากระบบ
 
 ### ภาพรวม (Overview)
+- จัดกลุ่มเป็น **AI Services Control** (Quick Switch, Runtime, Loaded models, Service) · **GPU & Hardware** · **System Telemetry** · **Live Logs** (tail จาก llama-swap)
 - การ์ด GPU/VRAM/Generation/RAM/CPU/ดิสก์ + กราฟย้อนหลัง
 - **Quick Switch** โหลดโมเดล preset ด้วยคลิกเดียว
 - **Abort generation** หยุดคำตอบที่ค้าง
@@ -396,12 +397,20 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 
 ### ตั้งค่า (Settings)
 - ความปลอดภัย: เปลี่ยนรหัส, เปิด/ปิด 2FA, ดู otpauth URI
-- Rescan/Resync โมเดล, Restart llama-swap, Reboot/Shutdown (ต้องพิมพ์ `REBOOT`/`SHUTDOWN` + ติ๊กยืนยัน)
+- Rescan/Resync โมเดล, Restart llama-swap
+- **Power**: Reboot / Shutdown — ต้องพิมพ์ `REBOOT` หรือ `SHUTDOWN` ให้ตรง + ติ๊กยืนยัน แล้วยืนยันซ้ำใน **confirmation modal** (กล่องยืนยันกลางจอ) อีกครั้ง
 - ตั้งค่า idle auto-unload, backup/restore (ไม่รวม secrets)
 
 ### ธีม
-- **Minimal** (ค่าเริ่มต้น): เทาถ่าน เส้นบาง เงาน้อย ตัวเลข monospace
-- **Classic**: dark teal แบบ bento เดิม
+- **Industrial** (ค่าเริ่มต้น): Dark Industrial/Minimalist — พื้น `#09090b`, เส้นขอบ `1px solid #27272a`, มุมเหลี่ยม, ไม่มี gradient/glow/shadow, ตัวเลข monospace + `tabular-nums`, ข้อมูลหนาแน่นขึ้น และจัดกลุ่มการ์ดในหน้าภาพรวม
+- **Minimal**: เทาถ่าน เส้นบาง เงาน้อย (UI เดิม)
+- **Classic**: dark teal แบบ bento เดิม (UI เดิม)
+
+ธีมทั้งสามใช้ markup/ID ชุดเดียวกัน — สลับได้ทันทีจากเมนูมุมขวาบน และจำค่าใน `localStorage` (`lmstudio.theme`)
+
+### ภาษา (ไทย / อังกฤษ)
+- ปุ่ม `TH`/`EN` บนแถบบน (และหน้า Login) สลับภาษาทันที จำค่าใน `localStorage` (`lmstudio.lang`)
+- ครอบคลุมเมนูนำทาง, กลุ่มการ์ดหน้าภาพรวม, แผง Power และหน้า Login — เนื้อหาเชิงลึกของแต่ละแท็บยังเป็นภาษาไทย
 - จำค่าใน `localStorage` (`lmstudio.theme`) และมีผลกับหน้า login ด้วย
 
 ---
@@ -439,6 +448,22 @@ curl -s http://127.0.0.1:1234/logs | tail -n 50
 ```
 
 > Endpoint unload: แดชบอร์ดลอง `POST /unload` ก่อน แล้ว fallback `POST /api/models/unload` เมื่อได้ 404/405/501
+
+### Power (ต้องมีสิทธิ์ sudoers)
+
+```bash
+# reboot — ต้องส่ง confirm + phrase ให้ตรง
+curl -s -X POST http://127.0.0.1:3001/api/system/reboot \
+  -H 'Content-Type: application/json' -b cookie.txt \
+  -d '{"confirm":true,"phrase":"REBOOT"}'
+
+# shutdown
+curl -s -X POST http://127.0.0.1:3001/api/system/shutdown \
+  -H 'Content-Type: application/json' -b cookie.txt \
+  -d '{"confirm":true,"phrase":"SHUTDOWN"}'
+```
+
+ตอบ `403` ถ้ายังไม่มี NOPASSWD ของ `/usr/bin/systemctl reboot` / `poweroff` (ไม่สั่งงานจริง)
 
 ### สแกน/ซิงก์โมเดล
 
@@ -511,7 +536,9 @@ systemctl --user restart lmstudio-dashboard.service
 sudo reboot
 ```
 
-หรือจาก Dashboard → ตั้งค่า → Reboot (ต้องพิมพ์ `REBOOT` + ติ๊กยืนยัน)
+หรือจาก Dashboard → ตั้งค่า → Power → รีบูตเครื่อง (พิมพ์ `REBOOT` + ติ๊กยืนยัน + ยืนยันใน modal)
+
+ปิดเครื่องจาก Dashboard → ตั้งค่า → Power → ปิดเครื่อง (พิมพ์ `SHUTDOWN` + ติ๊กยืนยัน + ยืนยันใน modal)
 
 ### เช็กลิสต์หลังรีสตาร์ท
 
@@ -573,7 +600,10 @@ systemctl --user restart lmstudio-dashboard.service
 
 - ตัวสแกนใน `/usr/local/bin` เก่า → รัน `install-llama-swap-root.sh` ซ้ำ (idempotent) แล้ว resync
 
-**ปุ่ม Reboot ขึ้นว่าไม่มีสิทธิ์**
+**ปุ่ม Reboot / Shutdown ขึ้นว่าไม่มีสิทธิ์**
+
+- ต้องมี NOPASSWD สำหรับ `/usr/bin/systemctl reboot` และ `/usr/bin/systemctl poweroff` ใน `/etc/sudoers.d/local-ai-headless`
+- `shutdown` ใช้ endpoint `POST /api/system/shutdown` (body `{"confirm":true,"phrase":"SHUTDOWN"}`) — ถ้าไม่มีสิทธิ์จะตอบ `403` พร้อมคำแนะนำ ไม่สั่งปิดเครื่อง
 
 - ตรวจ `/etc/sudoers.d/local-ai-headless` (ติดตั้งโดย stage 05 หรือ `install-llama-swap-root.sh`)
 - **อย่าทดสอบด้วย `sudo -n /usr/bin/systemctl reboot`** เพราะรีบูตจริง — ใช้ `sudo -n -l` ดูสิทธิ์แทน
