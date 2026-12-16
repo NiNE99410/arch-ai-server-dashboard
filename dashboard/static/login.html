@@ -3,22 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#09090b">
+  <meta name="theme-color" content="#08080a">
   <script>
     (function () {
       try {
         var t = localStorage.getItem("lmstudio.theme");
-        // One-time default migration: minimal was the old default, so users who
-        // never picked a theme land on the new Industrial theme. An explicit
-        // "classic" choice is preserved.
-        if (!localStorage.getItem("lmstudio.themeDefault")) {
-          localStorage.setItem("lmstudio.themeDefault", "industrial");
-          if (!t || t === "minimal") t = "industrial";
+        // The "industrial" theme was removed — fall back to the original default.
+        if (t === "industrial") {
+          t = "minimal";
+          localStorage.setItem("lmstudio.theme", t);
         }
-        if (t !== "industrial" && t !== "minimal" && t !== "classic") t = "industrial";
+        if (t !== "classic") t = "minimal";
         document.documentElement.setAttribute("data-theme", t);
       } catch (e) {
-        document.documentElement.setAttribute("data-theme", "industrial");
+        document.documentElement.setAttribute("data-theme", "minimal");
       }
     })();
   </script>

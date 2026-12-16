@@ -3,22 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#09090b">
+  <meta name="theme-color" content="#08080a">
   <script>
     (function () {
       try {
         var t = localStorage.getItem("lmstudio.theme");
-        // One-time default migration: minimal was the old default, so users who
-        // never picked a theme land on the new Industrial theme. An explicit
-        // "classic" choice is preserved.
-        if (!localStorage.getItem("lmstudio.themeDefault")) {
-          localStorage.setItem("lmstudio.themeDefault", "industrial");
-          if (!t || t === "minimal") t = "industrial";
+        // The "industrial" theme was removed — anyone who had it selected
+        // falls back to the original default.
+        if (t === "industrial") {
+          t = "minimal";
+          localStorage.setItem("lmstudio.theme", t);
         }
-        if (t !== "industrial" && t !== "minimal" && t !== "classic") t = "industrial";
+        if (t !== "classic") t = "minimal";
         document.documentElement.setAttribute("data-theme", t);
       } catch (e) {
-        document.documentElement.setAttribute("data-theme", "industrial");
+        document.documentElement.setAttribute("data-theme", "minimal");
       }
     })();
   </script>
@@ -65,29 +64,24 @@
     <div class="theme-menu" id="themeMenu">
       <button id="themeBtn" class="btn ghost small" type="button" aria-haspopup="menu" aria-expanded="false" title="Theme / เปลี่ยนธีม">
         <span class="theme-dot" aria-hidden="true"></span>
-        <span id="themeLabel">Industrial</span>
+        <span id="themeLabel">Minimal</span>
         <svg class="ic ic-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
       </button>
       <div class="theme-pop hidden" id="themePop" role="menu" aria-label="ธีม · Theme">
         <p class="theme-pop-title">ธีม · Theme</p>
-        <button class="theme-opt" type="button" role="menuitemradio" data-theme-choice="industrial" aria-checked="true">
-          <span class="swatch swatch-industrial" aria-hidden="true"></span>
-          <span class="theme-opt-text"><b>Industrial</b><small data-i18n="theme.industrial">เข้ม ดิบ หนาแน่น (ค่าเริ่มต้น)</small></span>
-          <svg class="ic theme-check" aria-hidden="true"><use href="#i-check"/></svg>
-        </button>
-        <button class="theme-opt" type="button" role="menuitemradio" data-theme-choice="minimal" aria-checked="false">
+        <button class="theme-opt" type="button" role="menuitemradio" data-theme-choice="minimal" aria-checked="true">
           <span class="swatch swatch-minimal" aria-hidden="true"></span>
-          <span class="theme-opt-text"><b>Minimal</b><small data-i18n="theme.minimal">สะอาด มินิมอล พรีเมียม</small></span>
+          <span class="theme-opt-text"><b>Minimal</b><small>สะอาด มินิมอล พรีเมียม</small></span>
           <svg class="ic theme-check" aria-hidden="true"><use href="#i-check"/></svg>
         </button>
         <button class="theme-opt" type="button" role="menuitemradio" data-theme-choice="classic" aria-checked="false">
           <span class="swatch swatch-classic" aria-hidden="true"></span>
-          <span class="theme-opt-text"><b>Classic</b><small data-i18n="theme.classic">Dark teal bento เดิม</small></span>
+          <span class="theme-opt-text"><b>Classic</b><small>Dark teal bento เดิม</small></span>
           <svg class="ic theme-check" aria-hidden="true"><use href="#i-check"/></svg>
         </button>
       </div>
     </div>
-    <button id="unloadAllBtn" class="btn danger-ghost small" type="button" title="Unload every model and free VRAM"><svg class="ic" aria-hidden="true"><use href="#i-eject"/></svg><span data-i18n="topbar.unload">Unload All</span></button>
+    <button id="unloadAllBtn" class="btn danger-ghost small" type="button" title="Unload every model and free VRAM"><svg class="ic" aria-hidden="true"><use href="#i-eject"/></svg><span>Unload All</span></button>
     <a id="openWebuiBtn" class="btn ghost small hide-sm" href="http://127.0.0.1:3000" target="_blank" rel="noopener">Open WebUI</a>
     <button id="refreshBtn" class="btn ghost small icon-btn" type="button" title="Refresh" aria-label="Refresh"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button>
     <button id="topLogoutBtn" class="btn ghost small icon-btn hide-sm" type="button" title="ออกจากระบบ" aria-label="ออกจากระบบ"><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg></button>
@@ -95,26 +89,25 @@
 </header>
 
 <nav class="tabs" id="tabs" role="tablist">
-  <button class="tab active" data-tab="overview" type="button" data-i18n="tab.overview">ภาพรวม</button>
-  <button class="tab" data-tab="models" type="button" data-i18n="tab.models">โมเดล</button>
-  <button class="tab" data-tab="chat" type="button" data-i18n="tab.chat">แชท / Generate</button>
-  <button class="tab" data-tab="images" type="button" data-i18n="tab.images">รูปภาพ</button>
-  <button class="tab" data-tab="downloads" type="button" data-i18n="tab.downloads">ดาวน์โหลด</button>
-  <button class="tab" data-tab="api" type="button" data-i18n="tab.api">API &amp; การใช้</button>
-  <button class="tab" data-tab="logs" type="button" data-i18n="tab.logs">Log</button>
-  <button class="tab" data-tab="terminal" type="button" data-i18n="tab.terminal">Terminal</button>
-  <button class="tab" data-tab="settings" type="button" data-i18n="tab.settings">ตั้งค่า</button>
+  <button class="tab active" data-tab="overview" type="button">ภาพรวม</button>
+  <button class="tab" data-tab="models" type="button">โมเดล</button>
+  <button class="tab" data-tab="chat" type="button">แชท / Generate</button>
+  <button class="tab" data-tab="images" type="button">รูปภาพ</button>
+  <button class="tab" data-tab="downloads" type="button">ดาวน์โหลด</button>
+  <button class="tab" data-tab="api" type="button">API &amp; การใช้</button>
+  <button class="tab" data-tab="logs" type="button">Log</button>
+  <button class="tab" data-tab="terminal" type="button">Terminal</button>
+  <button class="tab" data-tab="settings" type="button">ตั้งค่า</button>
 </nav>
 
 <main>
   <!-- ================= OVERVIEW ================= -->
   <section id="tab-overview" class="tab-panel active">
     <div class="bento">
-      <div class="group-label grp-services"><span data-i18n="group.services">AI Services Control</span></div>
       <article class="panel span-8 preset-panel">
         <div class="panel-head wrap">
           <div>
-            <h2 data-i18n="ov.quickSwitch">Quick Switch</h2>
+            <h2>Quick Switch</h2>
             <p class="hint">กดปุ่มเดียว — llama-swap โหลดโมเดลและตั้ง Temperature ให้อัตโนมัติ (โหลดทีละโมเดล คืน VRAM เมื่อสลับ)</p>
           </div>
           <button id="presetManageBtn" class="btn ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg> จัดการ presets</button>
@@ -134,7 +127,7 @@
 
       <article class="panel span-4 runtime-card">
         <div class="panel-head">
-          <h2 data-i18n="ov.runtime">Runtime</h2>
+          <h2>Runtime</h2>
           <span id="lmStatus" class="badge down">?</span>
         </div>
         <div class="kv"><span>Models on disk</span><b id="lmModels" class="mono">—</b></div>
@@ -147,7 +140,6 @@
         </div>
       </article>
 
-      <div class="group-label grp-gpu"><span data-i18n="group.gpu">GPU &amp; Hardware</span></div>
       <article class="card span-4 glow" id="gpuCard">
         <div class="card-title"><span>GPU</span><span id="gpuName" class="muted mono">—</span></div>
         <div class="big mono"><span id="gpuUtil">—</span><small>%</small></div>
@@ -173,8 +165,7 @@
         <div class="kv"><span>Tokens</span><b id="liveTokens" class="mono">—</b></div>
       </article>
 
-      <div class="group-label grp-telemetry"><span data-i18n="group.telemetry">System Telemetry</span></div>
-      <article class="card span-3 card-ram">
+      <article class="card span-3">
         <div class="card-title"><span>RAM</span><span class="muted mono" id="ramPct">—</span></div>
         <canvas id="ramSpark" class="spark" aria-label="RAM sparkline"></canvas>
         <div class="bar"><i id="ramBar" style="width:0%"></i></div>
@@ -182,7 +173,7 @@
         <div class="kv"><span>Swap</span><b id="swapUsed" class="mono">—</b></div>
       </article>
 
-      <article class="card span-3 card-cpu">
+      <article class="card span-3">
         <div class="card-title"><span>CPU</span><span class="muted mono" id="cpuPct">—</span></div>
         <canvas id="cpuSpark" class="spark" aria-label="CPU sparkline"></canvas>
         <div class="bar"><i id="cpuBar" style="width:0%"></i></div>
@@ -190,29 +181,29 @@
         <div class="kv"><span>Cores</span><b id="cpuCores" class="mono">—</b></div>
       </article>
 
-      <article class="card span-3 card-disk">
+      <article class="card span-3">
         <div class="card-title"><span>Disk /</span><span class="muted mono" id="diskPct">—</span></div>
         <div class="big mono"><span id="diskFree">—</span><small>free</small></div>
         <div class="bar"><i id="diskBar" style="width:0%"></i></div>
         <div class="kv"><span>Used</span><b id="diskUsed" class="mono">—</b></div>
       </article>
 
-      <article class="card span-3 card-api">
+      <article class="card span-3">
         <div class="card-title"><span>API gateway</span><span id="apiOverviewStatus" class="badge down">?</span></div>
         <div class="big mono"><span id="apiOverviewKeys">—</span><small>keys</small></div>
         <div class="kv"><span>Usage today</span><b id="apiOverviewUsage" class="mono">—</b></div>
         <div class="quick"><button class="btn ghost small" data-goto="api" type="button">จัดการ API</button></div>
       </article>
 
-      <article class="panel span-8 loaded-panel">
+      <article class="panel span-8">
         <div class="panel-head">
-          <h2 data-i18n="ov.loaded">Loaded models</h2>
+          <h2>Loaded models</h2>
           <button class="btn ghost small" id="overviewRefresh" type="button">Refresh</button>
         </div>
         <div id="loadedList" class="loaded-list"><p class="muted">No models loaded.</p></div>
       </article>
 
-      <article class="panel span-4 service-card">
+      <article class="panel span-4">
         <div class="panel-head wrap">
           <h2 id="serviceTitle">Service</h2>
           <span id="serviceStatus" class="badge down">?</span>
@@ -224,17 +215,6 @@
         <div id="serviceBody" class="service-body"><p class="muted">…</p></div>
       </article>
 
-      <div class="group-label grp-logs"><span data-i18n="group.logs">Live Logs</span><span class="gl-count">llama-swap</span></div>
-      <article class="panel span-12 live-log-panel">
-        <div class="panel-head wrap">
-          <h2>llama-swap · tail</h2>
-          <div class="toolbar">
-            <button id="overviewLogRefresh" class="btn ghost small" type="button" data-i18n="common.refresh">Refresh</button>
-            <button class="btn ghost small" data-goto="logs" type="button" data-i18n="ov.openLogs">เปิดแท็บ Log</button>
-          </div>
-        </div>
-        <pre id="overviewLogTail">—</pre>
-      </article>
     </div>
   </section>
 
@@ -1158,25 +1138,25 @@
       <div class="reboot-box">
         <div class="panel-head wrap">
           <div>
-            <h2 data-i18n="power.title">Power — Reboot / Shutdown</h2>
-            <p class="hint" data-i18n="power.hint">ปิด/รีบูตเครื่องนี้อย่างปลอดภัย — ต้องพิมพ์คำยืนยันและติ๊กยืนยัน แล้วยืนยันในหน้าต่าง (modal) อีกครั้ง • ต้องติดตั้ง sudoers จำกัดคำสั่งจาก installer ก่อน</p>
+            <h2>Power — Reboot / Shutdown</h2>
+            <p class="hint">ปิด/รีบูตเครื่องนี้อย่างปลอดภัย — ต้องพิมพ์คำยืนยันและติ๊กยืนยัน แล้วยืนยันในหน้าต่าง (modal) อีกครั้ง • ต้องติดตั้ง sudoers จำกัดคำสั่งจาก installer ก่อน</p>
           </div>
         </div>
         <div class="row2">
           <label class="field">
-            <span data-i18n="power.rebootPhrase">พิมพ์ REBOOT เพื่อยืนยัน</span>
+            <span>พิมพ์ REBOOT เพื่อยืนยัน</span>
             <input id="rebootPhrase" class="input mono" type="text" placeholder="REBOOT" autocomplete="off" spellcheck="false">
           </label>
           <label class="field">
-            <span data-i18n="power.shutdownPhrase">พิมพ์ SHUTDOWN เพื่อยืนยัน</span>
+            <span>พิมพ์ SHUTDOWN เพื่อยืนยัน</span>
             <input id="shutdownPhrase" class="input mono" type="text" placeholder="SHUTDOWN" autocomplete="off" spellcheck="false">
           </label>
         </div>
-        <label class="check"><input id="rebootConfirm" type="checkbox"> <span data-i18n="power.rebootCheck">ฉันเข้าใจว่าการรีบูตจะตัดการเชื่อมต่อและหยุดงานที่กำลังทำงานทั้งหมด</span></label>
-        <label class="check"><input id="shutdownConfirm" type="checkbox"> <span data-i18n="power.shutdownCheck">ฉันเข้าใจว่าการปิดเครื่องจะตัดการเชื่อมต่อ และต้องเปิดเครื่องด้วยมือ</span></label>
+        <label class="check"><input id="rebootConfirm" type="checkbox"> <span>ฉันเข้าใจว่าการรีบูตจะตัดการเชื่อมต่อและหยุดงานที่กำลังทำงานทั้งหมด</span></label>
+        <label class="check"><input id="shutdownConfirm" type="checkbox"> <span>ฉันเข้าใจว่าการปิดเครื่องจะตัดการเชื่อมต่อ และต้องเปิดเครื่องด้วยมือ</span></label>
         <div class="quick">
-          <button id="rebootBtn" class="btn danger" type="button"><svg class="ic" aria-hidden="true"><use href="#i-reboot"/></svg><span data-i18n="power.reboot">รีบูตเครื่อง</span></button>
-          <button id="shutdownBtn" class="btn danger-ghost" type="button"><svg class="ic" aria-hidden="true"><use href="#i-shutdown"/></svg><span data-i18n="power.shutdown">ปิดเครื่อง</span></button>
+          <button id="rebootBtn" class="btn danger" type="button"><svg class="ic" aria-hidden="true"><use href="#i-reboot"/></svg><span>รีบูตเครื่อง</span></button>
+          <button id="shutdownBtn" class="btn danger-ghost" type="button"><svg class="ic" aria-hidden="true"><use href="#i-shutdown"/></svg><span>ปิดเครื่อง</span></button>
         </div>
         <p class="hint" id="rebootMsg"></p>
         <p class="hint" id="shutdownMsg"></p>
@@ -1751,14 +1731,15 @@
     <p id="confirmText"></p>
     <div id="confirmDetail" class="confirm-detail hidden"></div>
     <div class="confirm-actions">
-      <button id="confirmCancel" class="btn ghost" type="button" data-i18n="common.cancel">Cancel</button>
-      <button id="confirmOk" class="btn danger" type="button" data-i18n="common.confirm">Confirm</button>
+      <button id="confirmCancel" class="btn ghost" type="button">Cancel</button>
+      <button id="confirmOk" class="btn danger" type="button">Confirm</button>
     </div>
   </div>
 </div>
 
 <script src="/static/vendor/xterm.min.js"></script>
 <script src="/static/vendor/xterm-addon-fit.min.js"></script>
+<script src="/static/i18n.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

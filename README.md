@@ -351,10 +351,9 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 
 ## 9. การใช้ Dashboard แต่ละแท็บ
 
-แถบบน: สลับธีม (Industrial / Minimal / Classic), สลับภาษา (ไทย/อังกฤษ), **Unload All**, ลิงก์ Open WebUI, รีเฟรช, ออกจากระบบ
+แถบบน: สลับธีม (Minimal / Classic), สลับภาษา (ไทย/อังกฤษ), **Unload All**, ลิงก์ Open WebUI, รีเฟรช, ออกจากระบบ
 
 ### ภาพรวม (Overview)
-- จัดกลุ่มเป็น **AI Services Control** (Quick Switch, Runtime, Loaded models, Service) · **GPU & Hardware** · **System Telemetry** · **Live Logs** (tail จาก llama-swap)
 - การ์ด GPU/VRAM/Generation/RAM/CPU/ดิสก์ + กราฟย้อนหลัง
 - **Quick Switch** โหลดโมเดล preset ด้วยคลิกเดียว
 - **Abort generation** หยุดคำตอบที่ค้าง
@@ -402,16 +401,15 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 - ตั้งค่า idle auto-unload, backup/restore (ไม่รวม secrets)
 
 ### ธีม
-- **Industrial** (ค่าเริ่มต้น): Dark Industrial/Minimalist — พื้น `#09090b`, เส้นขอบ `1px solid #27272a`, มุมเหลี่ยม, ไม่มี gradient/glow/shadow, ตัวเลข monospace + `tabular-nums`, ข้อมูลหนาแน่นขึ้น และจัดกลุ่มการ์ดในหน้าภาพรวม
-- **Minimal**: เทาถ่าน เส้นบาง เงาน้อย (UI เดิม)
-- **Classic**: dark teal แบบ bento เดิม (UI เดิม)
+- **Minimal** (ค่าเริ่มต้น): เทาถ่าน เส้นบาง เงาน้อย ตัวเลข monospace
+- **Classic**: dark teal แบบ bento เดิม
 
-ธีมทั้งสามใช้ markup/ID ชุดเดียวกัน — สลับได้ทันทีจากเมนูมุมขวาบน และจำค่าใน `localStorage` (`lmstudio.theme`)
+ธีมทั้งสองใช้ markup/ID ชุดเดียวกัน — สลับได้ทันทีจากเมนูมุมขวาบน และจำค่าใน `localStorage` (`lmstudio.theme`) มีผลกับหน้า login/setup ด้วย
 
 ### ภาษา (ไทย / อังกฤษ)
 - ปุ่ม `TH`/`EN` บนแถบบน (และหน้า Login) สลับภาษาทันที จำค่าใน `localStorage` (`lmstudio.lang`)
-- ครอบคลุมเมนูนำทาง, กลุ่มการ์ดหน้าภาพรวม, แผง Power และหน้า Login — เนื้อหาเชิงลึกของแต่ละแท็บยังเป็นภาษาไทย
-- จำค่าใน `localStorage` (`lmstudio.theme`) และมีผลกับหน้า login ด้วย
+- **แปลครบทุกหน้า/ทุกแท็บ** รวมข้อความที่ render ภายหลัง (ตาราง, toast, modal, สถานะสด) ผ่าน `dashboard/static/i18n.js` + `MutationObserver` — ต้นฉบับไทยถูกจำไว้ (WeakMap) สลับกลับไทยได้ตรงตามเดิม
+- หน้า Login มีตัวแปลของตัวเอง (โหลดแยก ไม่พึ่ง i18n.js)
 
 ---
 
