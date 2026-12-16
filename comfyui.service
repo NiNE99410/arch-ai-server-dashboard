@@ -1,0 +1,14 @@
+[Unit]
+Description=ComfyUI local image generation server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory="%h/model local ai/ComfyUI"
+ExecStart="%h/model local ai/ComfyUI/venv/bin/python" "%h/model local ai/ComfyUI/main.py" --listen 0.0.0.0 --port 8188 --disable-auto-launch --disable-smart-memory
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Arch AI Server Dashboard — one-command installer
+# =============================================================================
+#   ./install.sh                     # full install (asks for sudo once)
+#   ./install.sh --dry-run           # show every action, change nothing
+#   ./install.sh --mock-gpu          # VM/GPU-less test: fake nvidia-smi (NVIDIA)
+#   ./install.sh --mock-gpu=AMD      # fake a different vendor
+#   ./install.sh --skip-llama-cpp    # reuse an existing llama-server build
+#
+# One-liner from a private repo:
+#   read -rsp 'GitHub token: ' GH_TOKEN && echo && \
+#   GH_TOKEN=$GH_TOKEN bash -c "$(curl -fsSL -H "Authorization: token $GH_TOKEN" \
+#     https://raw.githubusercontent.com/USER/arch-ai-server-dashboard/main/install.sh)"
+#
+# Environment:
+#   MOCK_GPU_TYPE=NVIDIA|AMD|CPU   TAILSCALE_AUTHKEY=tskey-...
+#   DASHBOARD_USER=youruser        INSTALL_DIR=~/local-ai-headless
+#   REPO_URL=git@github.com:USER/arch-ai-server-dashboard.git
+#   SKIP_LLAMA_CPP=1               COOKIE_SECURE=false
+# =============================================================================
+set -euo pipefail
+
+SELF="${BASH_SOURCE[0]:-}"
+if [ -n "$SELF" ] && [ -f "$SELF" ]; then
+  REPO_ROOT="$(cd "$(dirname "$SELF")" && pwd)"
+else
+  REPO_ROOT=""
+fi
+INSTALL_DIR="${INSTALL_DIR:-${REPO_ROOT:-$HOME/local-ai-headless}}"
+INSTALL_LOG="${INSTALL_LOG:-$INSTALL_DIR/install.log}"
+DRY_RUN="${DRY_RUN:-0}"
+MOCK_GPU_TYPE="${MOCK_GPU_TYPE:-}"
+SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-0}"
+ASSUME_YES="${ASSUME_YES:-0}"
+STAGES="all"
+
+# ---------------------------------------------------------------------------
+# args
+# ---------------------------------------------------------------------------
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run)     DRY_RUN=1 ;;
+    --mock-gpu)    MOCK_GPU_TYPE="${MOCK_GPU_TYPE:-NVIDIA}"; SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-1}" ;;
+    --mock-gpu=*)  MOCK_GPU_TYPE="${1#*=}"; SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-1}" ;;
+    --cpu)         MOCK_GPU_TYPE=CPU; SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-1}" ;;
+    --skip-llama-cpp) SKIP_LLAMA_CPP=1 ;;
+    --yes|-y)      ASSUME_YES=1 ;;
+    --stages=*)    STAGES="${1#*=}" ;;
+    -h|--help)
+      sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0 ;;
+    *) echo "unknown option: $1 (try --help)" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+case "${MOCK_GPU_TYPE^^}" in
+  ""|NVIDIA|AMD|CPU|INTEL) ;;
+  *) echo "MOCK_GPU_TYPE must be NVIDIA, AMD, INTEL or CPU" >&2; exit 2 ;;
+esac
+MOCK_GPU_TYPE="${MOCK_GPU_TYPE^^}"
+
+# ---------------------------------------------------------------------------
+# colours / logging
+# ---------------------------------------------------------------------------
+_c() { printf '\033[%sm' "$1"; }
+say()  { printf '%s==>%s %s\n' "$(_c '1;36')" "$(_c 0)" "$*"; }
+note() { printf '    %s\n' "$*"; }
+warn() { printf '%s warn%s %s\n' "$(_c '1;33')" "$(_c 0)" "$*" >&2; }
+die()  { printf '%s fail%s %s\n' "$(_c '1;31')" "$(_c 0)" "$*" >&2; exit 1; }
+
+mkdir -p "$INSTALL_DIR"
+touch "$INSTALL_LOG"
+# Everything below is mirrored into install.log.
+exec > >(tee -a "$INSTALL_LOG") 2>&1
+
+say "Arch AI Server Dashboard installer"
+note "date        : $(date '+%F %T')"
+note "install dir : $INSTALL_DIR"
+note "log         : $INSTALL_LOG"
+note "dry-run     : $DRY_RUN"
+note "mock gpu    : ${MOCK_GPU_TYPE:-<autodetect>}"
+note "skip llama.cpp: $SKIP_LLAMA_CPP"
+
+# ---------------------------------------------------------------------------
+# repo bootstrap (supports `curl ... | bash`)
+# ---------------------------------------------------------------------------
+if [ ! -f "$INSTALL_DIR/scripts/01_preflight.sh" ]; then
+  REPO_URL="${REPO_URL:-}"
+  if [ -z "$REPO_ROOT" ] && [ -n "$REPO_URL" ]; then
+    say "bootstrapping repo into $INSTALL_DIR"
+    command -v git >/dev/null 2>&1 || die "git is required to bootstrap the repo"
+    if [ -d "$INSTALL_DIR/.git" ]; then
+      git -C "$INSTALL_DIR" pull --ff-only
+    else
+      mkdir -p "$(dirname "$INSTALL_DIR")"
+      git clone "$REPO_URL" "$INSTALL_DIR"
+    fi
+    REPO_ROOT="$INSTALL_DIR"
+  else
+    die "installer payload not found in $INSTALL_DIR/scripts — set REPO_URL=<git url> or clone the repo first"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# sudo once + keepalive
+# ---------------------------------------------------------------------------
+SUDO=()
+if [ "$(id -u)" -ne 0 ]; then
+  command -v sudo >/dev/null 2>&1 || die "sudo is required"
+  say "requesting sudo (you will be asked once)"
+  sudo -v || die "sudo authentication failed"
+  KEEPALIVE=0
+  ( while true; do sudo -n true 2>/dev/null || exit; sleep 45; done ) &
+  KEEPALIVE=$!
+  trap 'kill "$KEEPALIVE" 2>/dev/null || true' EXIT
+  SUDO=(sudo -n)
+fi
+
+TARGET_USER="${DASHBOARD_USER:-${SUDO_USER:-$(id -un)}}"
+[ "$TARGET_USER" = "root" ] && TARGET_USER="${SUDO_USER:-root}"
+TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6 || true)"
+[ -n "$TARGET_HOME" ] || die "unknown user: $TARGET_USER"
+note "target user : $TARGET_USER ($TARGET_HOME)"
+
+STATE_FILE="${STATE_FILE:-$INSTALL_DIR/.install-state}"
+ENV_FILE="${ENV_FILE:-$INSTALL_DIR/dashboard/.env}"
+
+export_vars=(
+  "INSTALL_DIR=$INSTALL_DIR"
+  "INSTALL_LOG=$INSTALL_LOG"
+  "STATE_FILE=$STATE_FILE"
+  "ENV_FILE=$ENV_FILE"
+  "DRY_RUN=$DRY_RUN"
+  "MOCK_GPU_TYPE=$MOCK_GPU_TYPE"
+  "SKIP_LLAMA_CPP=$SKIP_LLAMA_CPP"
+  "DASHBOARD_USER=$TARGET_USER"
+  "TAILSCALE_AUTHKEY=${TAILSCALE_AUTHKEY:-}"
+  "TAILSCALE_HOSTNAME=${TAILSCALE_HOSTNAME:-}"
+  "MODELS_ROOT=${MODELS_ROOT:-}"
+  "DASHBOARD_PORT=${DASHBOARD_PORT:-3001}"
+  "DASHBOARD_BIND=${DASHBOARD_BIND:-0.0.0.0}"
+  "COOKIE_SECURE=${COOKIE_SECURE:-false}"
+  "OPENWEBUI_PORT=${OPENWEBUI_PORT:-3000}"
+  "OPENWEBUI_IMAGE=${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
+)
+
+run_stage() {
+  local script="$1" label="$2"
+  [ -f "$script" ] || die "missing stage script: $script"
+  say "stage: $label"
+  if [ "$DRY_RUN" = "1" ]; then
+    "${SUDO[@]}" env "${export_vars[@]}" bash "$script" || die "stage failed: $label"
+  else
+    "${SUDO[@]}" env "${export_vars[@]}" bash "$script" || die "stage failed: $label (see $INSTALL_LOG)"
+  fi
+  echo
+}
+
+# ---------------------------------------------------------------------------
+# confirm
+# ---------------------------------------------------------------------------
+if [ "$DRY_RUN" != "1" ] && [ "$ASSUME_YES" != "1" ]; then
+  cat <<EOF
+This will:
+  1. audit the hardware (read-only)
+  2. install packages, GPU drivers and an AUR helper
+  3. build llama.cpp, install llama-swap + Open WebUI (docker)
+  4. enable sshd + Tailscale, disable the desktop (multi-user.target)
+  5. install the dashboard as a user service with generated secrets
+
+Nothing is deleted. Existing configs/databases are kept.
+EOF
+  read -r -p "Continue? [y/N] " reply
+  case "$reply" in y|Y|yes|YES) ;; *) die "aborted by user" ;; esac
+fi
+
+# ---------------------------------------------------------------------------
+# pipeline
+# ---------------------------------------------------------------------------
+if [ "$STAGES" = "all" ] || [[ ",$STAGES," == *",01,"* ]]; then
+  run_stage "$INSTALL_DIR/scripts/01_preflight.sh" "01 preflight"
+fi
+if [ "$STAGES" = "all" ] || [[ ",$STAGES," == *",02,"* ]]; then
+  run_stage "$INSTALL_DIR/scripts/02_system_deps.sh" "02 system dependencies"
+fi
+if [ "$STAGES" = "all" ] || [[ ",$STAGES," == *",03,"* ]]; then
+  run_stage "$INSTALL_DIR/scripts/03_ai_backends.sh" "03 AI backends"
+fi
+if [ "$STAGES" = "all" ] || [[ ",$STAGES," == *",04,"* ]]; then
+  run_stage "$INSTALL_DIR/scripts/04_network_headless.sh" "04 network + headless"
+fi
+if [ "$STAGES" = "all" ] || [[ ",$STAGES," == *",05,"* ]]; then
+  run_stage "$INSTALL_DIR/scripts/05_dashboard_setup.sh" "05 dashboard"
+fi
+
+# ---------------------------------------------------------------------------
+# mock GPU (opt-in, after drivers stage)
+# ---------------------------------------------------------------------------
+if [ -n "$MOCK_GPU_TYPE" ] && [ "$DRY_RUN" != "1" ]; then
+  say "installing mock nvidia-smi (MOCK_GPU_TYPE=$MOCK_GPU_TYPE)"
+  "${SUDO[@]}" env "${export_vars[@]}" bash "$INSTALL_DIR/scripts/setup_mock_gpu.sh" || warn "mock GPU install failed"
+fi
+
+# ---------------------------------------------------------------------------
+# summary
+# ---------------------------------------------------------------------------
+say "install finished"
+PORT="$(sed -n 's/^DASHBOARD_PORT=//p' "$ENV_FILE" 2>/dev/null | tail -1)"
+PORT="${PORT:-3001}"
+LAN_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}' | head -1)"
+TS_IP="$(tailscale ip -4 2>/dev/null | head -1 || true)"
+
+cat <<EOF
+
+  Dashboard     : http://${LAN_IP:-<host>}:$PORT
+  Tailscale     : ${TS_IP:+http://$TS_IP:$PORT}
+  Open WebUI    : http://${LAN_IP:-<host>}:${OPENWEBUI_PORT:-3000}
+  llama-swap    : http://${LAN_IP:-<host>}:1234/v1
+  Env file      : $ENV_FILE (0600)
+  Install log   : $INSTALL_LOG
+
+  First run     : open /setup — create the admin account, scan the 2FA QR,
+                  store the recovery codes. Then /login.
+  Reset auth    : sudo bash $INSTALL_DIR/scripts/reset_2fa.sh
+  Health        : $INSTALL_DIR/status.sh
+
+  Security note : expose this only on your LAN or Tailscale — never the public
+                  internet. COOKIE_SECURE=$(sed -n 's/^COOKIE_SECURE=//p' "$ENV_FILE" 2>/dev/null | tail -1 || echo false)
+
+EOF

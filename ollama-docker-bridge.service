@@ -1,0 +1,13 @@
+[Unit]
+Description=Ollama bridge for Docker (docker0 -> 127.0.0.1:11434)
+
+[Service]
+Type=simple
+ExecStart=%h/local-ai-headless/ollama-docker-bridge.sh
+Restart=always
+RestartSec=5
+Environment=HOME=%h
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

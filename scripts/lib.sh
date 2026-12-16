@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# Shared helpers for the Arch AI Server installer stages.
+# shellcheck shell=bash
+#
+# Every stage script sources this file, so each one can also be run standalone:
+#   sudo bash scripts/02_system_deps.sh
+#
+# Environment understood by all stages:
+#   DRY_RUN=1            print commands instead of running them
+#   MOCK_GPU_TYPE        NVIDIA | AMD | CPU  (forces GPU vendor, fakes drivers)
+#   DASHBOARD_USER       Linux user that owns the stack (default: invoking user)
+#   INSTALL_DIR          repo checkout location
+#   ENV_FILE             dashboard env file (default: <INSTALL_DIR>/dashboard/.env)
+#   TAILSCALE_AUTHKEY    tailnet key for automatic `tailscale up`
+#   SKIP_LLAMA_CPP=1     do not build llama.cpp (VM / mock tests)
+
+set -euo pipefail
+
+# ---------------------------------------------------------------------------
+# paths + globals
+# ---------------------------------------------------------------------------
+_LIB_SELF="${BASH_SOURCE[0]:-}"
+if [ -n "$_LIB_SELF" ] && [ -f "$_LIB_SELF" ]; then
+  _LIB_DIR="$(cd "$(dirname "$_LIB_SELF")" && pwd)"
+else
+  _LIB_DIR="$(pwd)"
+fi
+INSTALL_DIR="${INSTALL_DIR:-$(cd "$_LIB_DIR/.." && pwd)}"
+INSTALL_LOG="${INSTALL_LOG:-$INSTALL_DIR/install.log}"
+STATE_FILE="${STATE_FILE:-$INSTALL_DIR/.install-state}"
+ENV_FILE="${ENV_FILE:-$INSTALL_DIR/dashboard/.env}"
+ENV_EXAMPLE="${ENV_EXAMPLE:-$INSTALL_DIR/dashboard/.env.example}"
+DRY_RUN="${DRY_RUN:-0}"
+MOCK_GPU_TYPE="${MOCK_GPU_TYPE:-}"
+SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-0}"
+
+TARGET_USER="${DASHBOARD_USER:-${SUDO_USER:-$(id -un)}}"
+if [ "$TARGET_USER" = "root" ] && [ -n "${SUDO_USER:-}" ]; then
+  TARGET_USER="$SUDO_USER"
+fi
+if id "$TARGET_USER" >/dev/null 2>&1; then
+  TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+  TARGET_GROUP="$(id -gn "$TARGET_USER")"
+  TARGET_UID="$(id -u "$TARGET_USER")"
+else
+  TARGET_HOME="${HOME:-/root}"
+  TARGET_GROUP="$(id -gn)"
+  TARGET_UID="$(id -u)"
+fi
+
+PS4='+ '
+# ---------------------------------------------------------------------------
+# output
+# ---------------------------------------------------------------------------
+_c() { printf '\033[%sm' "$1"; }
+log()  { printf '%s==>%s %s\n' "$(_c '1;36')" "$(_c 0)" "$*"; }
+info() { printf '    %s\n' "$*"; }
+ok()   { printf '%s  ok%s %s\n' "$(_c '1;32')" "$(_c 0)" "$*"; }
+warn() { printf '%s warn%s %s\n' "$(_c '1;33')" "$(_c 0)" "$*" >&2; }
+die()  { printf '%s fail%s %s\n' "$(_c '1;31')" "$(_c 0)" "$*" >&2; exit 1; }
+
+section() {
+  printf '\n%s\n' "------------------------------------------------------------------"
+  log "$*"
+}
+is_dry() { [ "$DRY_RUN" = "1" ]; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# run <cmd...>  — honours DRY_RUN
+run() {
+  if is_dry; then
+    printf '    [dry-run]'; printf ' %q' "$@"; printf '\n'
+    return 0
+  fi
+  printf '    +'; printf ' %q' "$@"; printf '\n'
+  "$@"
+}
+
+# run_sh "<shell code>" — for short pipelines (dry-run aware)
+run_sh() {
+  if is_dry; then printf '    [dry-run] %s\n' "$*"; return 0; fi
+  bash -euo pipefail -c "$*"
+}
+
+require_root() {
+  [ "$(id -u)" -eq 0 ] || die "stage '$0' must run as root (use install.sh, or: sudo bash $0)"
+}
+
+# ---------------------------------------------------------------------------
+# key=value state file shared between stages
+# ---------------------------------------------------------------------------
+state_set() {
+  local key="$1" val="$2"
+  if [ ! -f "$STATE_FILE" ]; then
+    ( umask 077; : > "$STATE_FILE" )
+  fi
+  local tmp; tmp="$(mktemp)"
+  awk -v k="$key" -v v="$val" '
+    BEGIN { done = 0 }
+    $0 ~ "^" k "=" { if (!done) { print k "=" v; done = 1 }; next }
+    { print }
+    END { if (!done) print k "=" v }
+  ' "$STATE_FILE" > "$tmp"
+  cat "$tmp" > "$STATE_FILE"
+  rm -f "$tmp"
+}
+
+state_get() {
+  local key="$1" default="${2:-}"
+  if [ -f "$STATE_FILE" ]; then
+    local val
+    val="$(sed -n "s/^${key}=//p" "$STATE_FILE" | tail -1)"
+    if [ -n "$val" ]; then printf '%s\n' "$val"; return 0; fi
+  fi
+  printf '%s\n' "$default"
+}
+
+# ---------------------------------------------------------------------------
+# dashboard/.env helpers (0600, never committed)
+# ---------------------------------------------------------------------------
+env_get() {
+  local key="$1" file="${2:-$ENV_FILE}"
+  [ -f "$file" ] || return 1
+  sed -n "s/^[[:space:]]*${key}=//p" "$file" | tail -1 \
+    | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"
+}
+
+env_set() {
+  local key="$1" val="$2" file="${3:-$ENV_FILE}"
+  if is_dry; then
+    printf '    [dry-run] set %s in %s\n' "$key" "$file"
+    return 0
+  fi
+  mkdir -p "$(dirname "$file")"
+  [ -f "$file" ] || : > "$file"
+  chmod 600 "$file"
+  local tmp; tmp="$(mktemp)"
+  awk -v k="$key" -v v="$val" '
+    BEGIN { done = 0 }
+    $0 ~ "^[[:space:]]*" k "=" { if (!done) { print k "=" v; done = 1 }; next }
+    { print }
+    END { if (!done) print k "=" v }
+  ' "$file" > "$tmp"
+  cat "$tmp" > "$file"
+  rm -f "$tmp"
+}
+
+# env_ensure <KEY> <random|value> [file] — only fills when empty
+env_ensure() {
+  local key="$1" how="$2" file="${3:-$ENV_FILE}" cur=""
+  cur="$(env_get "$key" "$file" 2>/dev/null || true)"
+  if [ -n "$cur" ]; then
+    info "$key already set (${#cur} chars)"
+    return 0
+  fi
+  local val="$how"
+  [ "$how" = "random" ] && val="$(rand_hex 32)"
+  env_set "$key" "$val" "$file"
+  ok "$key generated"
+}
+
+rand_hex() { local n="${1:-32}"; openssl rand -hex "$n"; }
+
+# ---------------------------------------------------------------------------
+# GPU detection
+# ---------------------------------------------------------------------------
+gpu_lspci() { lspci 2>/dev/null | grep -iE 'vga|3d|display' || true; }
+
+detect_gpu_vendor() {
+  if [ -n "$MOCK_GPU_TYPE" ]; then
+    printf '%s\n' "${MOCK_GPU_TYPE^^}"
+    return 0
+  fi
+  local line; line="$(gpu_lspci)"
+  if printf '%s' "$line" | grep -qi 'nvidia'; then printf 'NVIDIA\n'
+  elif printf '%s' "$line" | grep -qiE 'amd|ati|radeon'; then printf 'AMD\n'
+  elif printf '%s' "$line" | grep -qi 'intel'; then printf 'INTEL\n'
+  else printf 'CPU\n'; fi
+}
+
+# ---------------------------------------------------------------------------
+# package installers
+# ---------------------------------------------------------------------------
+pac_install() {
+  local -a want=("$@") avail=()
+  local p
+  for p in "${want[@]}"; do
+    if pacman -Si "$p" >/dev/null 2>&1; then
+      avail+=("$p")
+    elif pacman -Q "$p" >/dev/null 2>&1; then
+      :
+    else
+      warn "package not in official repos, skipping: $p"
+    fi
+  done
+  [ "${#avail[@]}" -gt 0 ] || return 0
+  run pacman -S --needed --noconfirm "${avail[@]}"
+}
+
+aur_helper() {
+  if have yay; then printf 'yay\n'; return 0; fi
+  if have paru; then printf 'paru\n'; return 0; fi
+  return 1
+}
+
+ensure_aur_helper() {
+  local helper
+  if helper="$(aur_helper)"; then
+    info "AUR helper: $helper"
+    return 0
+  fi
+  log "Installing AUR helper (yay-bin)"
+  if is_dry; then
+    info "[dry-run] would build/install yay-bin"
+    return 0
+  fi
+  pac_install base-devel git
+  local tmp; tmp="$(mktemp -d /tmp/yay-bin.XXXXXX)"
+  run git clone --depth=1 https://aur.archlinux.org/yay-bin.git "$tmp/yay-bin"
+  chown -R "$TARGET_USER:$TARGET_GROUP" "$tmp"
+  if ! runuser -u "$TARGET_USER" -- bash -lc "cd '$tmp/yay-bin' && makepkg -si --noconfirm"; then
+    warn "yay-bin build failed — AUR packages will be skipped"
+    rm -rf "$tmp"
+    return 1
+  fi
+  rm -rf "$tmp"
+  helper="$(aur_helper)" || return 1
+  info "AUR helper: $helper"
+}
+
+aur_install() {
+  local helper
+  helper="$(aur_helper)" || { warn "no AUR helper, skipping: $*"; return 0; }
+  run runuser -u "$TARGET_USER" -- "$helper" -S --needed --noconfirm "$@"
+}
+
+# ---------------------------------------------------------------------------
+# small utilities
+# ---------------------------------------------------------------------------
+svc_exists() { systemctl list-unit-files "$1" >/dev/null 2>&1 && systemctl list-unit-files "$1" 2>/dev/null | grep -q '^'"$1"; }
+
+enable_now() {
+  local unit="$1"
+  if svc_exists "$unit"; then
+    run systemctl enable --now "$unit"
+  else
+    info "unit not present, skipping: $unit"
+  fi
+}

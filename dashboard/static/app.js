@@ -1,0 +1,5272 @@
+/* Local AI Dashboard (llama-swap) — vanilla JS (v3)
+ * Premium dark UI, bento telemetry, sparklines, presets, HF downloads,
+ * OpenAI-compatible chat streaming, multi-tab terminal, ComfyUI controls.
+ */
+(() => {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const SPARK_N = 60;
+  const state = {
+    status: null,
+    models: [],
+    activeTab: "overview",
+    presets: [],
+    service: localStorage.getItem("lmstudio.service") || "comfyui",
+    comfy: { data: null, t: 0 },
+    idle: null,
+    chat: {
+      messages: [],
+      lastResponseId: null,
+      lastPayload: null,
+      usage: null,
+      timings: null,
+      controller: null,
+      busy: false,
+      startTime: 0,
+      promptStart: 0,
+      promptEnd: 0,
+      firstDelta: 0,
+      deltas: 0,
+      tokens: 0,
+      currentBody: null,
+      currentReasoning: null,
+      currentReasoningDetails: null,
+      currentReasoningSummary: null,
+      currentText: "",
+      pinned: true,
+    },
+    live: { tps: 0, ttft: null, tokens: 0, source: "idle", ts: 0 },
+    spark: { gpu: [], vram: [], tps: [], ram: [], cpu: [] },
+    api: {
+      enabled: true,
+      require_key: false,
+      keys: [],
+      range: "today",
+      key: "all",
+      openaiBase: "",
+    },
+    terminal: { tabs: [], activeId: null, seq: 0 },
+    hf: {
+      kind: localStorage.getItem("lmstudio.hf.kind") === "checkpoint" ? "checkpoint" : "model",
+      results: [],
+      repo: null,
+      files: [],
+      jobs: [],
+      hidden: loadHfHidden(),
+      loadingRepo: false,
+      searching: false,
+    },
+    bench: { items: [], busy: false },
+    images: { models: [], items: [], dir: "", busy: false, components: {}, dirs: {}, source: "", sourceUploading: false },
+    statusBusy: false,
+    modelsBusy: false,
+    logsBusy: false,
+    apiBusy: false,
+    usageBusy: false,
+    estimateSeq: 0,
+    estTimer: null,
+    loadModelCtx: 8192,
+    loadModal: null,
+    msLoad: null,
+    signatures: {},
+  };
+
+  // ------------------------------------------------------------------ utils
+  function loadHfHidden() {
+    try {
+      const arr = JSON.parse(localStorage.getItem("lmstudio.hf.hidden") || "[]");
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  const fmtBytes = (n) => {
+    if (n == null || isNaN(n)) return "—";
+    const u = ["B", "KB", "MB", "GB", "TB"];
+    let i = 0, v = Number(n);
+    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+    return `${v.toFixed(v >= 100 || i === 0 ? 0 : v >= 10 ? 1 : 2)} ${u[i]}`;
+  };
+  const fmtNum = (n) => (n == null || isNaN(n)) ? "—" : Number(n).toLocaleString();
+  const fmtSec = (n) => (n == null || isNaN(n)) ? "—" : `${Number(n).toFixed(2)} s`;
+  const fmtSpeed = (n) => (n == null || isNaN(n)) ? "—" : `${Number(n).toFixed(2)} tok/s`;
+  const fmtUptime = (s) => {
+    s = Math.max(0, Math.floor(s || 0));
+    const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+    return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
+  };
+  const fmtEta = (s) => {
+    if (s == null || isNaN(s) || s < 0) return "—";
+    if (s < 60) return `${Math.ceil(s)}s`;
+    if (s < 3600) return `${Math.floor(s / 60)}m ${Math.ceil(s % 60)}s`;
+    return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  };
+  const fmtCount = (n) => {
+    n = Number(n) || 0;
+    if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+    if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+    return String(n);
+  };
+  const esc = (s) => String(s ?? "");
+  const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+
+  let toastTimer = null;
+  function toast(msg, bad = false) {
+    const t = $("toast");
+    if (!t) return;
+    t.textContent = msg;
+    t.classList.toggle("bad", !!bad);
+    t.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.add("hidden"), 6500);
+  }
+
+  // ------------------------------------------------------------------ theme
+  const THEME_LABELS = { minimal: "Minimal", classic: "Classic" };
+  const THEME_COLORS = { minimal: "#08080a", classic: "#09090b" };
+
+  function currentTheme() {
+    return document.documentElement.getAttribute("data-theme") === "classic" ? "classic" : "minimal";
+  }
+
+  function applyTheme(name, persist = true) {
+    const theme = THEME_LABELS[name] ? name : "minimal";
+    document.documentElement.setAttribute("data-theme", theme);
+    if (persist) {
+      try { localStorage.setItem("lmstudio.theme", theme); } catch {}
+    }
+    const label = $("themeLabel");
+    if (label) label.textContent = THEME_LABELS[theme];
+    document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
+      const on = btn.dataset.themeChoice === theme;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-checked", on ? "true" : "false");
+    });
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = THEME_COLORS[theme];
+    if (typeof redrawSparks === "function" && state?.spark) redrawSparks();
+  }
+
+  function closeThemeMenu() {
+    const pop = $("themePop");
+    const btn = $("themeBtn");
+    if (pop) pop.classList.add("hidden");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+
+  function toggleThemeMenu() {
+    const pop = $("themePop");
+    const btn = $("themeBtn");
+    if (!pop || !btn) return;
+    const nowHidden = pop.classList.toggle("hidden");
+    btn.setAttribute("aria-expanded", nowHidden ? "false" : "true");
+  }
+
+  async function api(path, opts = {}) {    const res = await fetch(path, {
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      ...opts,
+    });
+    let body = null;
+    const text = await res.text();
+    try { body = text ? JSON.parse(text) : {}; } catch { body = { raw: text }; }
+    if (res.status === 401 && body && body.login) {
+      location.replace("/login");
+      throw new Error("ต้องเข้าสู่ระบบใหม่");
+    }
+    if (body && (body.first_run || body.setup) && (res.status === 409 || res.status === 428)) {
+      location.replace("/setup");
+      throw new Error("ต้องตั้งค่าครั้งแรกก่อน");
+    }
+    if (!res.ok) {
+      const msg = body?.error?.message || body?.error || body?.detail || `HTTP ${res.status}`;
+      throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+    }
+    return body;
+  }
+
+  function setBadge(el, text, cls) {
+    if (!el) return;
+    el.textContent = text;
+    el.classList.remove("up", "down", "warn");
+    if (cls) el.classList.add(cls);
+  }
+
+  function setBar(barEl, pct, warnAt = 75, badAt = 90) {
+    if (!barEl) return;
+    const p = clamp(Number(pct) || 0, 0, 100);
+    barEl.style.width = `${p}%`;
+    const wrap = barEl.parentElement;
+    if (wrap) {
+      wrap.classList.toggle("warn", p >= warnAt && p < badAt);
+      wrap.classList.toggle("bad", p >= badAt);
+    }
+  }
+
+  function kv(label, value, cls = "") {
+    const row = document.createElement("div");
+    row.className = "kv";
+    const a = document.createElement("span");
+    a.textContent = label;
+    const b = document.createElement("b");
+    b.className = `mono ${cls}`.trim();
+    b.textContent = value;
+    row.append(a, b);
+    return row;
+  }
+
+  // ------------------------------------------------------------------ tabs
+  function setTab(name) {
+    if (!name) return;
+    state.activeTab = name;
+    document.querySelectorAll(".tab").forEach((b) => {
+      const on = b.dataset.tab === name;
+      b.classList.toggle("active", on);
+      if (on && b.scrollIntoView) {
+        try { b.scrollIntoView({ block: "nearest", inline: "center" }); } catch {}
+      }
+    });
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `tab-${name}`);
+    });
+    try { localStorage.setItem("lmstudio.tab", name); } catch {}
+    if (name === "overview") { refreshStatus(); pollLiveFromUsage(); }
+    if (name === "models" || name === "chat") refreshModels();
+    if (name === "chat") {
+      loadBenchmarks();
+      requestAnimationFrame(() => {
+        state.chat.pinned = true;
+        scrollChatToEnd(true);
+      });
+    }
+    if (name === "logs") loadLogs();
+    if (name === "settings") { loadSettings(); loadSecurity(); }
+    if (name === "api") { loadApi(); loadUsage(); }
+    if (name === "images") { loadImageModels(); loadImages(); }
+    if (name === "downloads") { loadHfJobs(); ensureHfRecommended(); }
+    if (name === "terminal") initTerminal();
+  }
+
+  // ------------------------------------------------------------------ sparklines
+  const sparkCtx = {};
+  function hexToRgba(hex, alpha) {
+    const h = hex.replace("#", "");
+    const n = parseInt(h.length === 3 ? h.split("").map((c) => c + c).join("") : h, 16);
+    const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
+
+  function drawSpark(id, values, color, maxOverride) {
+    const canvas = $(id);
+    if (!canvas) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = canvas.clientWidth || 220;
+    const h = canvas.clientHeight || 46;
+    if (!w || !h) return;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    sparkCtx[id] = { ctx, w, h, dpr };
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const max = Math.max(Number(maxOverride) || 0, ...values, 1);
+    const padTop = 5, padBottom = 5;
+    const usable = Math.max(1, h - padTop - padBottom);
+    const stepX = w / (SPARK_N - 1);
+    const len = values.length;
+
+    // baseline
+    ctx.strokeStyle = "rgba(255,255,255,.055)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, h - 0.5);
+    ctx.lineTo(w, h - 0.5);
+    ctx.stroke();
+
+    if (!len) return;
+    const pts = values.map((v, i) => {
+      const x = w - (len - 1 - i) * stepX;
+      const y = padTop + usable - clamp(Number(v) || 0, 0, max) / max * usable;
+      return [x, y];
+    });
+
+    // area fill
+    const fill = ctx.createLinearGradient(0, padTop, 0, h);
+    fill.addColorStop(0, hexToRgba(color, 0.26));
+    fill.addColorStop(1, hexToRgba(color, 0));
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], h);
+    for (const [x, y] of pts) ctx.lineTo(x, y);
+    ctx.lineTo(pts[pts.length - 1][0], h);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+
+    // line
+    const stroke = ctx.createLinearGradient(0, 0, w, 0);
+    stroke.addColorStop(0, hexToRgba(color, 0.35));
+    stroke.addColorStop(0.65, color);
+    stroke.addColorStop(1, color);
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1.9;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.stroke();
+
+    // last point glow
+    const [lx, ly] = pts[pts.length - 1];
+    ctx.save();
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 9;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(lx, ly, 2.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function pushSpark(key, value, id, color, maxOverride) {
+    const arr = state.spark[key];
+    arr.push(Number(value) || 0);
+    if (arr.length > SPARK_N) arr.shift();
+    drawSpark(id, arr, color, maxOverride);
+  }
+
+  function themeColor(name, fallback) {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return v || fallback;
+  }
+
+  function redrawSparks() {
+    drawSpark("gpuSpark", state.spark.gpu, themeColor("--accent-2", "#38bdf8"), 100);
+    drawSpark("vramSpark", state.spark.vram, themeColor("--accent", "#2dd4bf"), 100);
+    drawSpark("ramSpark", state.spark.ram, "#fbbf24", 100);
+    drawSpark("cpuSpark", state.spark.cpu, "#fb7185", 100);
+    const tmax = Math.max(10, ...state.spark.tps) * 1.15;
+    drawSpark("tpsSpark", state.spark.tps, "#a78bfa", tmax);
+  }
+
+  // ------------------------------------------------------------------ live generation stats
+  function updateLive({ tps, ttft, tokens, source, ts } = {}) {
+    const live = state.live;
+    if (ts != null && ts < live.ts) return;
+    if (tps != null) live.tps = Number(tps) || 0;
+    if (ttft !== undefined) live.ttft = ttft;
+    if (tokens != null) live.tokens = Number(tokens) || 0;
+    if (source) live.source = String(source);
+    live.ts = ts != null ? Number(ts) : Date.now() / 1000;
+    renderLive();
+  }
+
+  function renderLive() {
+    const live = state.live;
+    const idle = !live.tps && (Date.now() / 1000 - live.ts > 180);
+    $("liveTps").textContent = live.tps ? Number(live.tps).toFixed(1) : (idle ? "0.0" : "—");
+    $("liveTtft").textContent = live.ttft == null ? "—" : fmtSec(live.ttft);
+    $("liveTokens").textContent = live.tokens ? fmtNum(live.tokens) : "—";
+    const src = $("liveSource");
+    if (src) {
+      let label = live.source || "idle";
+      if (label.length > 22) label = `${label.slice(0, 21)}…`;
+      src.textContent = idle ? "idle" : label;
+      src.classList.toggle("up", !idle && !!live.tps);
+      src.classList.toggle("warn", !idle && !live.tps);
+    }
+  }
+
+  let liveUsageBusy = false;
+  async function pollLiveFromUsage() {
+    if (liveUsageBusy || state.chat.busy || document.hidden) return;
+    liveUsageBusy = true;
+    try {
+      const d = await api("/api/usage?range=today");
+      const r = (d.recent || [])[0];
+      if (!r) return;
+      const age = Date.now() / 1000 - Number(r.ts || 0);
+      if (age > 300) {
+        if (Date.now() / 1000 - state.live.ts > 300) updateLive({ tps: 0, source: "idle" });
+        return;
+      }
+      updateLive({
+        tps: r.tps || 0,
+        ttft: r.ttft == null ? null : r.ttft,
+        tokens: r.output_tokens || 0,
+        source: (r.model || "model").split("/").pop(),
+        ts: r.ts,
+      });
+    } catch {
+      /* ignore */
+    } finally {
+      liveUsageBusy = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ status
+  async function refreshStatus() {
+    if (state.statusBusy) return;
+    state.statusBusy = true;
+    try {
+      const s = await api("/api/status");
+      state.status = s;
+      renderStatus(s);
+    } catch (e) {
+      setBadge($("serverBadge"), `dashboard: ${e.message}`, "down");
+    } finally {
+      state.statusBusy = false;
+    }
+  }
+
+  function renderStatus(s) {
+    const lm = s.llama_swap || {};
+    setBadge($("serverBadge"), lm.ok ? "llama-swap: up" : "llama-swap: down", lm.ok ? "up" : "down");
+
+    const g = (s.gpu || [])[0];
+    if (g) {
+      setBadge($("gpuBadge"), `GPU ${g.util == null ? "?" : Math.round(g.util)}%`, g.util == null ? "warn" : "up");
+      $("gpuName").textContent = (g.name || "GPU").replace(/^NVIDIA\s+/i, "");
+      $("gpuUtil").textContent = g.util == null ? "—" : Number(g.util).toFixed(0);
+      $("gpuTemp").textContent = g.temp == null ? "—" : `${g.temp} °C`;
+      $("gpuPower").textContent = g.power == null ? "—" : `${g.power}${g.power_limit ? ` / ${g.power_limit}` : ""} W`;
+
+      const memPct = g.mem_total ? (g.mem_used / g.mem_total) * 100 : 0;
+      $("vramPct").textContent = memPct ? memPct.toFixed(0) : "0";
+      setBar($("gpuVramBar"), memPct, 80, 93);
+      $("vramUsed").textContent = `${(Number(g.mem_used || 0) / 1024).toFixed(1)} GB`;
+      $("vramFree").textContent = `${(Number((g.mem_total || 0) - (g.mem_used || 0)) / 1024).toFixed(1)} GB`;
+      pushSpark("gpu", Number(g.util) || 0, "gpuSpark", themeColor("--accent-2", "#38bdf8"), 100);
+      pushSpark("vram", memPct, "vramSpark", themeColor("--accent", "#2dd4bf"), 100);
+    } else {
+      setBadge($("gpuBadge"), "GPU: n/a", "warn");
+    }
+
+    // token/s sparkline follows the live tracker
+    const tmax = Math.max(10, state.live.tps) * 1.15;
+    pushSpark("tps", state.live.tps || 0, "tpsSpark", "#a78bfa", tmax);
+    renderLive();
+
+    const m = s.mem || {};
+    $("ramPct").textContent = m.percent == null ? "—" : `${Number(m.percent).toFixed(0)}%`;
+    $("ramUsed").textContent = `${fmtBytes(m.used)} / ${fmtBytes(m.total)}`;
+    $("swapUsed").textContent = `${fmtBytes(m.swap_used)} / ${fmtBytes(m.swap_total)}`;
+    setBar($("ramBar"), m.percent, 80, 93);
+    pushSpark("ram", Number(m.percent) || 0, "ramSpark", "#fbbf24", 100);
+
+    const c = s.cpu || {};
+    $("cpuPct").textContent = c.percent == null ? "—" : `${Number(c.percent).toFixed(0)}%`;
+    $("cpuLoad").textContent = (c.load || []).map((x) => Number(x).toFixed(2)).join(" / ") || "—";
+    $("cpuCores").textContent = c.cores ?? "—";
+    setBar($("cpuBar"), c.percent, 85, 95);
+    pushSpark("cpu", Number(c.percent) || 0, "cpuSpark", "#fb7185", 100);
+
+    const d = s.disk || {};
+    $("diskPct").textContent = d.percent == null ? "—" : `${Number(d.percent).toFixed(0)}%`;
+    $("diskUsed").textContent = `${fmtBytes(d.used)} / ${fmtBytes(d.total)}`;
+    $("diskFree").textContent = fmtBytes(d.free);
+    setBar($("diskBar"), d.percent, 85, 94);
+
+    setBadge($("lmStatus"), lm.ok ? "up" : "down", lm.ok ? "up" : "down");
+    $("lmModels").textContent = fmtNum(lm.models);
+    $("lmLoaded").textContent = fmtNum((lm.loaded || []).length);
+    $("lmJit").textContent = s.config?.auto_load ? "auto (request แรก)" : "off";
+    $("uptime").textContent = fmtUptime(s.uptime);
+
+    const hero = $("heroStatus");
+    if (hero) {
+      hero.textContent = lm.ok
+        ? `พร้อมใช้งาน • llama-swap ${lm.version?.version ? lm.version.version : "online"} • โหลดอยู่ ${(lm.loaded || []).length} โมเดล • มี ${fmtNum(lm.models)} โมเดลใน registry`
+        : "llama-swap ไม่ตอบสนอง — ตรวจสอบ service ก่อนใช้งาน";
+    }
+
+    renderLoaded(lm.loaded || []);
+    renderService();
+  }
+
+  function renderLoaded(loaded) {
+    const box = $("loadedList");
+    if (!box) return;
+    const sig = JSON.stringify(loaded.map((x) => [x.id, x.type, x.config?.context_length]));
+    if (state.signatures.loaded === sig) return;
+    state.signatures.loaded = sig;
+    box.textContent = "";
+    if (!loaded.length) {
+      const p = document.createElement("p");
+      p.className = "muted";
+      p.textContent = "No models loaded.";
+      box.appendChild(p);
+      return;
+    }
+    for (const inst of loaded) {
+      const cfg = inst.config || {};
+      const row = document.createElement("div");
+      row.className = "loaded-item";
+      const left = document.createElement("div");
+      const name = document.createElement("div");
+      name.className = "model-name";
+      name.textContent = inst.display_name || inst.model || inst.id;
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = [
+        inst.type && inst.type !== "llm" ? inst.type : null,
+        `ctx ${fmtNum(cfg.context_length)}`,
+        cfg.flags || null,
+        inst.state ? `state ${inst.state}` : null,
+      ].filter(Boolean).join(" · ");
+      left.append(name, meta);
+      const btn = document.createElement("button");
+      btn.className = "btn danger small";
+      btn.type = "button";
+      btn.textContent = "Unload";
+      btn.addEventListener("click", () => unloadModel(inst.id));
+      row.append(left, btn);
+      box.appendChild(row);
+    }
+  }
+
+  // ------------------------------------------------------------------ service card (Ollama <-> ComfyUI)
+  async function loadComfyStatus(force = false) {
+    const now = Date.now();
+    if (!force && state.comfy.data && now - state.comfy.t < 20000) return state.comfy.data;
+    try {
+      const [modelsRes, svcRes] = await Promise.allSettled([
+        api("/api/images/models"),
+        api("/api/service/comfyui/status"),
+      ]);
+      const data = modelsRes.status === "fulfilled" ? modelsRes.value : { models: [], ok: false, error: modelsRes.reason?.message };
+      const svc = svcRes.status === "fulfilled" ? svcRes.value : {};
+      data.active = !!svc.active;
+      data.ready = !!svc.ready;
+      data.service_enabled = !!svc.enabled;
+      data.ok = !!data.ok || !!svc.ready;
+      state.comfy = { data, t: now };
+      return data;
+    } catch (e) {
+      state.comfy = { data: { ok: false, active: false, ready: false, error: e.message, models: [] }, t: now };
+      return state.comfy.data;
+    }
+  }
+
+  async function comfyAction(action) {
+    if (!["start", "stop", "restart"].includes(action)) return;
+    const label = action === "start" ? "Start" : action === "stop" ? "Stop" : "Restart";
+    if (action === "stop" && !confirm("หยุด ComfyUI service? งานสร้างรูปที่กำลังทำจะหยุดตาม")) return;
+    if (action === "restart" && !confirm("Restart ComfyUI?")) return;
+    toast(`กำลัง ${label} ComfyUI…`);
+    try {
+      const res = await api(`/api/service/comfyui/${action}`, { method: "POST", body: "{}" });
+      toast(res.ok ? `ComfyUI ${label} สำเร็จ${res.ready ? " · พร้อมใช้งาน" : ""}` : `ComfyUI ${label} ไม่สำเร็จ`, !res.ok);
+      state.comfy.t = 0;
+      state.signatures.service = "";
+      await Promise.allSettled([loadComfyStatus(true), refreshStatus(), loadComfySettings(), loadImageModels()]);
+      renderService();
+    } catch (e) {
+      state.comfy.t = 0;
+      state.signatures.service = "";
+      toast(`ComfyUI ${label} ไม่สำเร็จ: ${e.message}`, true);
+      loadComfyStatus(true).then(renderService).catch(() => {});
+    }
+  }
+
+  async function renderService() {
+    const which = state.service;
+    document.querySelectorAll("#serviceSwitch .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.service === which);
+    });
+    const title = $("serviceTitle");
+    const body = $("serviceBody");
+    if (!body) return;
+    if (title) title.textContent = which === "comfyui" ? "ComfyUI" : "Ollama";
+
+    if (which === "comfyui") {
+      const c = await loadComfyStatus();
+      const models = c.models || [];
+      setBadge($("serviceStatus"), c.ok ? "online" : "offline", c.ok ? "up" : "down");
+      const sig = `comfy|${c.ok}|${c.active}|${c.ready}|${models.length}|${c.comfyui_url}`;
+      if (state.signatures.service === sig) return;
+      state.signatures.service = sig;
+      body.textContent = "";
+      body.append(
+        kv("Service", c.active ? (c.ready ? "active · ready" : "active · starting") : "stopped"),
+        kv("URL", c.comfyui_url || "—"),
+        kv("Models", `${models.length}`),
+        kv("Checkpoints", c.checkpoints_dir ? "…/" + String(c.checkpoints_dir).split("/").slice(-2).join("/") : "—")
+      );
+      if (!c.ok) {
+        const err = document.createElement("p");
+        err.className = "hint";
+        err.textContent = c.error || "ComfyUI ไม่ตอบสนอง — กด Start ComfyUI หรือตรวจสอบ service";
+        body.append(err);
+      }
+      const q = document.createElement("div");
+      q.className = "quick";
+      const mkBtn = (label, cls, fn) => {
+        const b = document.createElement("button");
+        b.className = ["btn", cls, "small"].filter(Boolean).join(" ");
+        b.type = "button";
+        b.textContent = label;
+        b.addEventListener("click", fn);
+        return b;
+      };
+      const start = mkBtn("▶ Start", "", () => comfyAction("start"));
+      start.disabled = !!c.active && !!c.ready;
+      const stop = mkBtn("■ Stop", "danger-ghost", () => comfyAction("stop"));
+      stop.disabled = !c.active && !c.ready;
+      const go = mkBtn("ไปที่รูปภาพ", "ghost", () => setTab("images"));
+      const refresh = mkBtn("Refresh", "ghost", async () => {
+        state.signatures.service = "";
+        await loadComfyStatus(true);
+        renderService();
+      });
+      q.append(start, stop, go, refresh);
+      body.append(q);
+    } else {
+      const o = state.status?.ollama || {};
+      setBadge($("serviceStatus"), o.ok ? "up" : "down", o.ok ? "up" : "down");
+      const loaded = o.loaded || [];
+      const sig = `ollama|${o.ok}|${o.models}|${loaded.length}`;
+      if (state.signatures.service === sig) return;
+      state.signatures.service = sig;
+      body.textContent = "";
+      body.append(
+        kv("Models", fmtNum(o.models)),
+        kv("Loaded", fmtNum(loaded.length)),
+        kv("Endpoint", "127.0.0.1:11434")
+      );
+      if (loaded.length) {
+        const p = document.createElement("p");
+        p.className = "hint";
+        p.textContent = loaded.map((x) => x.name || x.model).join(", ");
+        body.append(p);
+      }
+      const p2 = document.createElement("p");
+      p2.className = "hint";
+      p2.textContent = "Ollama ทำงานผ่าน socat bridge — ถ้าไม่ใช้สามารถข้ามได้";
+      body.append(p2);
+    }
+  }
+
+  // ------------------------------------------------------------------ unload / abort
+  async function unloadAllModels(skipConfirm = false) {
+    const loadedCount = (state.status?.llama_swap?.loaded || []).length;
+    if (!skipConfirm && loadedCount && !confirm(`Unload ${loadedCount} โมเดลที่โหลดอยู่ เพื่อคืน VRAM?`)) return;
+    toast("กำลัง unload โมเดลทั้งหมด…");
+    try {
+      const res = await api("/api/unload-all", { method: "POST", body: "{}" });
+      const vr = res.gpu?.[0]?.mem_used;
+      toast(res.ok ? `คืน VRAM แล้ว · unload ${res.unloaded} โมเดล${vr != null ? ` · GPU ${Number(vr).toFixed(0)} MiB` : ""}` : `Unload ไม่สำเร็จ: ${(res.errors || []).join(", ") || res.error || ""}`, !res.ok);
+      state.signatures.loaded = "";
+      await Promise.all([refreshStatus(), refreshModels()]);
+    } catch (e) {
+      toast(`Unload all ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function abortGeneration() {
+    if (state.chat.controller) {
+      try { state.chat.controller.abort(); } catch {}
+    }
+    try {
+      const res = await api("/api/abort", { method: "POST", body: "{}" });
+      toast(res.aborted ? `ยกเลิก ${res.aborted} stream แล้ว` : "ไม่มี generation ที่กำลังทำงาน");
+      $("chatPhase").textContent = "stopped";
+    } catch (e) {
+      toast(`Abort ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  // ------------------------------------------------------------------ presets
+  async function loadPresets(force = false) {
+    try {
+      const res = await api("/api/presets");
+      state.presets = res.presets || [];
+      renderPresets();
+      renderPresetEditor();
+    } catch (e) {
+      const box = $("presetList");
+      if (box) box.innerHTML = `<p class="muted">โหลด presets ไม่ได้: ${esc(e.message)}</p>`;
+    }
+  }
+
+  function renderPresets() {
+    const box = $("presetList");
+    if (!box) return;
+    box.textContent = "";
+    if (!state.presets.length) {
+      box.innerHTML = `<p class="muted">ยังไม่มี preset — กด “จัดการ presets” เพื่อสร้าง</p>`;
+      return;
+    }
+    for (const p of state.presets) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "preset-card";
+      btn.dataset.id = p.id;
+      btn.innerHTML = `
+        <div class="pe">${esc(p.emoji || "⚡")}</div>
+        <div class="pn">${esc(p.name)}</div>
+        <div class="pm">${esc(p.unload_all ? "unload all models" : (p.model || "—"))}</div>
+        <div class="pmeta">
+          ${p.unload_all ? '<span class="mini">free VRAM</span>' : `<span class="mini">ctx ${fmtNum(p.context_length)}</span>`}
+          ${p.unload_all ? "" : `<span class="mini">t ${p.temperature}</span>`}
+        </div>`;
+      btn.addEventListener("click", () => applyPreset(p, btn));
+      box.appendChild(btn);
+    }
+  }
+
+  async function applyPreset(p, btn) {
+    if (btn) btn.classList.add("loading");
+    if (p.unload_all) {
+      try {
+        await unloadAllModels(true);
+        if (p.goto_chat) setTab("chat");
+      } finally {
+        if (btn) btn.classList.remove("loading");
+      }
+      return;
+    }
+    if (!p.model) {
+      toast("Preset นี้ยังไม่ได้เลือกโมเดล", true);
+      if (btn) btn.classList.remove("loading");
+      return;
+    }
+    // apply sampler / chat controls immediately
+    $("chatTemp").value = p.temperature;
+    $("chatTopP").value = p.top_p;
+    $("chatContext").value = p.context_length || 8192;
+    $("chatSystem").value = p.system_prompt || "";
+    if (p.reasoning) $("chatReasoning").value = p.reasoning;
+    state.chat.lastResponseId = null;
+    toast(`กำลังโหลด ${p.model} ผ่าน llama-swap…`);
+    try {
+      const res = await api("/api/load", {
+        method: "POST",
+        body: JSON.stringify({ model: p.model }),
+      });
+      const secs = res.elapsed_seconds ?? res.load_time_seconds;
+      toast(`โหลด ${p.model} แล้ว${secs != null ? ` · ${Number(secs).toFixed(1)} s` : ""}`);
+      try { localStorage.setItem("lmstudio.model", p.model); } catch {}
+      state.signatures.loaded = "";
+      await Promise.all([refreshStatus(), refreshModels()]);
+      $("chatModel").value = p.model;
+      if (p.goto_chat) setTab("chat");
+    } catch (e) {
+      toast(`โหลด preset ไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      if (btn) btn.classList.remove("loading");
+    }
+  }
+
+  function renderPresetEditor() {
+    const box = $("presetListEditor");
+    if (!box) return;
+    box.textContent = "";
+    if (!state.presets.length) {
+      box.innerHTML = `<p class="muted">ยังไม่มี preset</p>`;
+      return;
+    }
+    for (const p of state.presets) {
+      const row = document.createElement("div");
+      row.className = "preset-editor-row";
+      const label = document.createElement("div");
+      label.innerHTML = `<b>${esc(p.emoji || "⚡")} ${esc(p.name)}</b> <span class="muted small mono">${esc(p.unload_all ? "unload all" : p.model || "—")}</span>`;
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "btn ghost small";
+      edit.textContent = "แก้ไข";
+      edit.addEventListener("click", () => fillPresetForm(p));
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "btn danger small";
+      del.textContent = "ลบ";
+      del.addEventListener("click", () => deletePreset(p));
+      actions.append(edit, del);
+      row.append(label, actions);
+      box.appendChild(row);
+    }
+  }
+
+  function fillPresetForm(p) {
+    $("presetId").value = p.id || "";
+    $("presetName").value = p.name || "";
+    $("presetEmoji").value = p.emoji || "⚡";
+    $("presetModel").value = p.model || "";
+    $("presetContext").value = p.context_length ?? 8192;
+    $("presetTemp").value = p.temperature ?? 0.7;
+    $("presetTopP").value = p.top_p ?? 0.95;
+    $("presetReasoning").value = p.reasoning || "";
+    $("presetGotoChat").value = p.goto_chat ? "true" : "false";
+    $("presetSystem").value = p.system_prompt || "";
+    $("presetUnload").checked = !!p.unload_all;
+    $("presetKeepEmbedding").checked = !!p.keep_embedding;
+    document.querySelectorAll(".preset-card").forEach((c) => c.classList.toggle("editing", c.dataset.id === p.id));
+  }
+
+  function clearPresetForm() {
+    $("presetId").value = "";
+    $("presetForm").reset();
+    $("presetEmoji").value = "⚡";
+    $("presetContext").value = 8192;
+    $("presetTemp").value = 0.7;
+    $("presetTopP").value = 0.95;
+    $("presetGotoChat").value = "true";
+    document.querySelectorAll(".preset-card").forEach((c) => c.classList.remove("editing"));
+  }
+
+  async function savePreset(ev) {
+    ev.preventDefault();
+    const preset = {
+      id: $("presetId").value || undefined,
+      name: $("presetName").value.trim(),
+      emoji: $("presetEmoji").value.trim() || "⚡",
+      model: $("presetModel").value,
+      context_length: Number($("presetContext").value) || 0,
+      temperature: Number($("presetTemp").value),
+      top_p: Number($("presetTopP").value),
+      reasoning: $("presetReasoning").value,
+      goto_chat: $("presetGotoChat").value === "true",
+      system_prompt: $("presetSystem").value,
+      unload_all: $("presetUnload").checked,
+      keep_embedding: $("presetKeepEmbedding").checked,
+    };
+    if (!preset.name) { toast("ใส่ชื่อ preset ก่อน", true); return; }
+    try {
+      const res = await api("/api/presets", { method: "POST", body: JSON.stringify({ preset }) });
+      state.presets = res.presets || state.presets;
+      renderPresets();
+      renderPresetEditor();
+      fillPresetForm(res.preset || preset);
+      toast(`บันทึก preset “${preset.name}” แล้ว`);
+    } catch (e) {
+      toast(`บันทึก preset ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function deletePreset(p) {
+    if (!confirm(`ลบ preset “${p.name}”?`)) return;
+    try {
+      const res = await api("/api/presets/delete", { method: "POST", body: JSON.stringify({ id: p.id }) });
+      state.presets = res.presets || [];
+      renderPresets();
+      renderPresetEditor();
+      clearPresetForm();
+      toast("ลบ preset แล้ว");
+    } catch (e) {
+      toast(`ลบ preset ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function resetPresets() {
+    if (!confirm("คืน Quick Presets เป็นค่าเริ่มต้น? (preset ที่สร้างเองจะหาย)")) return;
+    try {
+      const res = await api("/api/presets/reset", { method: "POST", body: "{}" });
+      state.presets = res.presets || [];
+      renderPresets();
+      renderPresetEditor();
+      clearPresetForm();
+      toast("คืนค่า presets เริ่มต้นแล้ว");
+    } catch (e) {
+      toast(`Reset ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  // ------------------------------------------------------------------ models
+  async function refreshModels() {
+    if (state.modelsBusy) return;
+    state.modelsBusy = true;
+    try {
+      const data = await api("/api/models");
+      state.models = data.models || [];
+      renderModels();
+      renderModelSelects();
+    } catch (e) {
+      const body = $("modelsBody");
+      if (body) body.innerHTML = `<tr><td colspan="8" class="muted">Cannot load models: ${esc(e.message)}</td></tr>`;
+    } finally {
+      state.modelsBusy = false;
+    }
+  }
+
+  function filteredModels() {
+    const q = ($("modelSearch").value || "").trim().toLowerCase();
+    const type = $("modelType").value;
+    const loadedOnly = $("modelLoadedOnly").checked;
+    return state.models.filter((m) => {
+      if (type !== "all" && m.type !== type) return false;
+      if (loadedOnly && !(m.loaded_instances || []).length) return false;
+      if (q) {
+        const hay = `${m.key} ${m.display_name || ""} ${m.publisher || ""} ${m.quantization?.name || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderModels() {
+    const body = $("modelsBody");
+    if (!body) return;
+    body.textContent = "";
+    const rows = filteredModels();
+    $("modelsCount").textContent = `${rows.length} / ${state.models.length}`;
+
+    if (!rows.length) {
+      body.innerHTML = `<tr><td colspan="8" class="muted">No models match.</td></tr>`;
+      return;
+    }
+
+    for (const m of rows) {
+      const tr = document.createElement("tr");
+      const loaded = (m.loaded_instances || []).length > 0;
+
+      const tdName = document.createElement("td");
+      const nm = document.createElement("div");
+      nm.className = "model-name";
+      nm.textContent = m.display_name || m.key;
+      const sub = document.createElement("div");
+      sub.className = "model-sub";
+      sub.textContent = m.key;
+      tdName.append(nm, sub);
+
+      const tdType = document.createElement("td");
+      const tp = document.createElement("span");
+      tp.className = `pill ${m.type || ""}`;
+      tp.textContent = m.type === "embedding" ? "embedding" : (m.type || "?");
+      tdType.appendChild(tp);
+
+      const tdParams = document.createElement("td");
+      tdParams.textContent = m.params_string || "—";
+
+      const tdQuant = document.createElement("td");
+      tdQuant.textContent = m.quantization?.name || "—";
+
+      const tdSize = document.createElement("td");
+      tdSize.className = "mono";
+      tdSize.textContent = fmtBytes(m.size_bytes);
+
+      const tdCtx = document.createElement("td");
+      tdCtx.className = "ctx";
+      const effCtx = m.context_length ?? m.default_context_length ?? m.max_context_length;
+      const maxCtx = m.max_context_length ?? effCtx;
+      tdCtx.textContent = effCtx != null ? `${fmtNum(effCtx)} / ${fmtNum(maxCtx)}` : "—";
+      tdCtx.title = `context ที่ใช้ ${fmtNum(effCtx)} · สูงสุด ${fmtNum(maxCtx)}${m.load_customized ? " · ตั้งค่าเอง" : ""}`;
+
+      const tdState = document.createElement("td");
+      if (loaded) {
+        const cfg = m.loaded_instances[0].config || {};
+        const pill = document.createElement("span");
+        pill.className = "pill loaded";
+        pill.textContent = "loaded";
+        const detail = document.createElement("div");
+        detail.className = "ctx";
+        detail.textContent = `ctx ${fmtNum(cfg.context_length)} · ${cfg.flags || "llama-swap"}`;
+        tdState.append(pill, detail);
+      } else {
+        const pill = document.createElement("span");
+        pill.className = "pill";
+        pill.textContent = "not loaded";
+        tdState.appendChild(pill);
+        if (m.load_customized) {
+          const detail = document.createElement("div");
+          detail.className = "ctx";
+          detail.textContent = `ctx ${fmtNum(m.context_length)} · custom`;
+          tdState.appendChild(detail);
+        }
+      }
+
+      const tdAct = document.createElement("td");
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      if (loaded) {
+        for (const inst of m.loaded_instances) {
+          const b = document.createElement("button");
+          b.className = "btn danger small";
+          b.type = "button";
+          b.textContent = "Unload";
+          b.addEventListener("click", () => unloadModel(inst.id));
+          actions.appendChild(b);
+        }
+      } else {
+        const b = document.createElement("button");
+        b.className = "btn small";
+        b.type = "button";
+        b.textContent = "Load";
+        b.addEventListener("click", () => openLoadModal(m));
+        actions.appendChild(b);
+      }
+      const gear = document.createElement("button");
+      gear.className = "btn ghost small";
+      gear.type = "button";
+      gear.textContent = "⚙";
+      gear.title = "ตั้งค่าโมเดล (load: context/flags + thinking/sampling)";
+      gear.addEventListener("click", () => openModelSettings(m));
+      actions.appendChild(gear);
+
+      const del = document.createElement("button");
+      del.className = "btn danger-ghost small";
+      del.type = "button";
+      del.textContent = "🗑";
+      del.title = "ลบโมเดลออกจากดิสก์";
+      del.addEventListener("click", () => deleteModel(m));
+      actions.appendChild(del);
+
+      tdAct.appendChild(actions);
+      tr.append(tdName, tdType, tdParams, tdQuant, tdSize, tdCtx, tdState, tdAct);
+      body.appendChild(tr);
+    }
+  }
+
+  function modelByKey(key) {
+    return state.models.find((m) => m.key === key) || null;
+  }
+
+  function renderModelSelects() {
+    const llms = state.models.filter((m) => m.type !== "embedding");
+    const fill = (sel, { allowEmpty = false, emptyLabel = "— ไม่เลือก —" } = {}) => {
+      if (!sel) return;
+      const prev = sel.value;
+      sel.textContent = "";
+      if (allowEmpty) {
+        const o = document.createElement("option");
+        o.value = "";
+        o.textContent = emptyLabel;
+        sel.appendChild(o);
+      }
+      const loaded = llms.filter((m) => (m.loaded_instances || []).length);
+      const rest = llms.filter((m) => !(m.loaded_instances || []).length);
+      const add = (m, groupLabel) => {
+        let group = sel.querySelector(`optgroup[data-label="${groupLabel}"]`);
+        if (!group) {
+          group = document.createElement("optgroup");
+          group.dataset.label = groupLabel;
+          group.label = groupLabel;
+          sel.appendChild(group);
+        }
+        const opt = document.createElement("option");
+        opt.value = m.key;
+        opt.textContent = `${m.display_name || m.key}${m.quantization?.name ? ` · ${m.quantization.name}` : ""}`;
+        group.appendChild(opt);
+      };
+      if (loaded.length) loaded.forEach((m) => add(m, "Loaded"));
+      if (rest.length) rest.forEach((m) => add(m, "Available (JIT load)"));
+      if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+      else if (loaded.length) sel.value = loaded[0].key;
+      else if (llms.length) sel.value = llms[0].key;
+    };
+    fill($("chatModel"));
+    fill($("presetModel"), { allowEmpty: true });
+  }
+
+  async function unloadModel(instanceId) {
+    try {
+      await api("/api/unload", { method: "POST", body: JSON.stringify({ instance_id: instanceId }) });
+      toast(`Unloaded ${instanceId}`);
+      state.signatures.loaded = "";
+      await Promise.all([refreshModels(), refreshStatus()]);
+    } catch (e) {
+      toast(`Unload failed: ${e.message}`, true);
+    }
+  }
+
+  async function deleteModel(m) {
+    const name = m.display_name || m.key;
+    const gb = m.size_bytes ? (m.size_bytes / (1024 ** 3)).toFixed(1) : null;
+    const extra = gb ? `\n\nจะคืนพื้นที่ประมาณ ${gb} GB` : "";
+    if (!confirm(`ลบโมเดล “${name}” ออกจากดิสก์ถาวร?${extra}\n\nไม่สามารถกู้คืนได้`)) return;
+    try {
+      const res = await api("/api/models/delete", {
+        method: "POST",
+        body: JSON.stringify({ model: m.key, confirm: true }),
+      });
+      toast(`ลบ ${name} แล้ว · คืนพื้นที่ ${res.freed_gb ?? "?"} GB`);
+      await Promise.all([refreshModels(), refreshStatus()]);
+      loadPresets();
+    } catch (e) {
+      toast(`ลบโมเดลไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  // ------------------------------------------------------------------ load modal (llama-swap auto-load)
+  const LOAD_ALL_KEYS = [
+    "context_length", "gpu_layers", "flash_attention", "cache_type_k",
+    "cache_type_v", "cache_reuse", "jinja", "batch_size", "ubatch_size",
+    "threads", "threads_batch", "parallel", "n_cpu_moe", "mlock",
+    "no_mmap", "extra_flags",
+  ];
+  const LOAD_QUICK_KEYS = [
+    "context_length", "gpu_layers", "flash_attention",
+    "cache_type_k", "cache_type_v", "cache_reuse",
+    "n_cpu_moe", "extra_flags",
+  ];
+  const LOAD_FLASH_OPTIONS = ["on", "off", "auto"];
+  const LOAD_CACHE_TYPE_OPTIONS = [
+    "auto", "f32", "f16", "bf16", "q8_0", "q4_0", "q4_1",
+    "q5_0", "q5_1", "iq4_nl",
+  ];
+  const DOT_LOOKALIKE_RE = /[•·∙⋅●○◦▪▫‣⁃･・。｡．․‥]/g;
+
+  function normalizeExtraFlagsDots(raw) {
+    const s = String(raw ?? "");
+    const matches = s.match(DOT_LOOKALIKE_RE);
+    if (!matches) return { value: s, changed: false, chars: [] };
+    return {
+      value: s.replace(DOT_LOOKALIKE_RE, "."),
+      changed: true,
+      chars: [...new Set(matches)],
+    };
+  }
+
+  function extraFlagsIds(mode) {
+    return mode === "ms"
+      ? { input: "msExtraFlags", hint: "msExtraFlagsHint" }
+      : { input: "loadExtraFlags", hint: "loadExtraFlagsHint" };
+  }
+
+  function updateExtraFlagsHint(mode, converted = false) {
+    const { input, hint } = extraFlagsIds(mode);
+    const el = $(input);
+    const h = $(hint);
+    if (!el || !h) return;
+    const norm = normalizeExtraFlagsDots(el.value);
+    if (!el.value.trim()) {
+      h.classList.add("hidden");
+      h.textContent = "";
+      return;
+    }
+    if (norm.changed) {
+      const chars = norm.chars.join(" ");
+      h.textContent = converted
+        ? `แปลงอักขระ ${chars} เป็น . (dot) อัตโนมัติแล้ว`
+        : `⚠ พบอักขระหน้าตาคล้ายจุด (${chars}) ใน Extra flags — ระบบจะแปลงเป็น . อัตโนมัติเมื่อบันทึก`;
+      h.classList.remove("hidden");
+    } else {
+      h.classList.add("hidden");
+      h.textContent = "";
+    }
+  }
+
+  function normalizeExtraFlagsField(mode) {
+    const { input } = extraFlagsIds(mode);
+    const el = $(input);
+    if (!el) return false;
+    const norm = normalizeExtraFlagsDots(el.value);
+    if (norm.changed) {
+      el.value = norm.value;
+      updateExtraFlagsHint(mode, true);
+      return true;
+    }
+    updateExtraFlagsHint(mode, false);
+    return false;
+  }
+
+  function modelLoadDefaults(model) {
+    const m = model || {};
+    const d = {
+      context_length: Number(m.default_context_length || m.context_length || m.max_context_length) || 16384,
+      gpu_layers: 99,
+      flash_attention: "on",
+      cache_type_k: "q8_0",
+      cache_type_v: "q8_0",
+      cache_reuse: (m.size_class === "large" || Number(m.params_b) > 14) ? 256 : 0,
+      jinja: true,
+      batch_size: null,
+      ubatch_size: null,
+      threads: null,
+      threads_batch: null,
+      parallel: null,
+      n_cpu_moe: null,
+      mlock: false,
+      no_mmap: false,
+      extra_flags: "",
+    };
+    if (m.default_load && typeof m.default_load === "object") {
+      for (const key of LOAD_ALL_KEYS) {
+        if (key in m.default_load) d[key] = m.default_load[key];
+      }
+    }
+    return d;
+  }
+
+  function loadFlagsPreview(eff) {
+    const flags = [];
+    flags.push(`-ngl ${Number(eff.gpu_layers ?? 99)}`);
+    const fa = String(eff.flash_attention || "on").toLowerCase();
+    if (LOAD_FLASH_OPTIONS.includes(fa)) flags.push(`-fa ${fa}`);
+    const ctk = String(eff.cache_type_k || "auto").toLowerCase();
+    if (LOAD_CACHE_TYPE_OPTIONS.includes(ctk) && ctk !== "auto") flags.push(`-ctk ${ctk}`);
+    const ctv = String(eff.cache_type_v || "auto").toLowerCase();
+    if (LOAD_CACHE_TYPE_OPTIONS.includes(ctv) && ctv !== "auto") flags.push(`-ctv ${ctv}`);
+    flags.push(`-c ${Number(eff.context_length || 8192)}`);
+    if (Number(eff.cache_reuse || 0) > 0) flags.push(`--cache-reuse ${Number(eff.cache_reuse)}`);
+    if (eff.batch_size != null && eff.batch_size !== "") flags.push(`-b ${Number(eff.batch_size)}`);
+    if (eff.ubatch_size != null && eff.ubatch_size !== "") flags.push(`-ub ${Number(eff.ubatch_size)}`);
+    if (eff.threads != null && eff.threads !== "") flags.push(`-t ${Number(eff.threads)}`);
+    if (eff.threads_batch != null && eff.threads_batch !== "") flags.push(`-tb ${Number(eff.threads_batch)}`);
+    if (eff.parallel != null && eff.parallel !== "") flags.push(`-np ${Number(eff.parallel)}`);
+    if (eff.n_cpu_moe != null && eff.n_cpu_moe !== "") flags.push(`--n-cpu-moe ${Number(eff.n_cpu_moe)}`);
+    if (eff.mlock) flags.push("--mlock");
+    if (eff.no_mmap) flags.push("--no-mmap");
+    flags.push(eff.jinja === false ? "--no-jinja" : "--jinja");
+    const extra = normalizeExtraFlagsDots(String(eff.extra_flags || "").trim()).value;
+    if (extra) flags.push(extra);
+    return flags.join(" ");
+  }
+
+  function parseLoadIntInRange(raw, label, min, max, { allowEmpty = false } = {}) {
+    const s = String(raw ?? "").trim();
+    if (s === "") {
+      if (allowEmpty) return null;
+      throw new Error(`${label} ต้องระบุตัวเลข`);
+    }
+    const n = Number(s);
+    if (!Number.isFinite(n) || !Number.isInteger(n)) {
+      throw new Error(`${label} ต้องเป็นจำนวนเต็ม`);
+    }
+    if (n < min || n > max) {
+      throw new Error(`${label} ต้องอยู่ระหว่าง ${min.toLocaleString()}–${max.toLocaleString()}`);
+    }
+    return n;
+  }
+
+  function parseLoadIntOrDefault(id, label, min, max, fallback, strict) {
+    const el = $(id);
+    const raw = el ? el.value.trim() : "";
+    if (raw === "") return fallback;
+    try {
+      return parseLoadIntInRange(raw, label, min, max);
+    } catch (e) {
+      if (strict) throw e;
+      return fallback;
+    }
+  }
+
+  function parseLoadIntOptional(id, label, min, max, strict) {
+    const el = $(id);
+    const raw = el ? el.value.trim() : "";
+    if (raw === "") return null;
+    try {
+      return parseLoadIntInRange(raw, label, min, max);
+    } catch (e) {
+      if (strict) throw e;
+      return null;
+    }
+  }
+
+  function readLoadSelect(id, allowed, fallback, strict, label) {
+    const el = $(id);
+    const v = el ? String(el.value || "").toLowerCase() : "";
+    if (allowed.includes(v)) return v;
+    if (strict) throw new Error(`${label} ต้องเป็นหนึ่งใน ${allowed.join(" / ")}`);
+    return fallback;
+  }
+
+  function syncPresetSelectValue(selectId, inputId) {
+    const sel = $(selectId);
+    const inp = $(inputId);
+    if (!sel || !inp) return;
+    const raw = inp.value.trim();
+    const n = Number(raw);
+    if (raw !== "" && Number.isFinite(n) && Number.isInteger(n) &&
+        [...sel.options].some((o) => o.value === String(n))) {
+      sel.value = String(n);
+    } else {
+      sel.value = "__custom__";
+    }
+  }
+
+  function setPresetInputValue(selectId, inputId, value) {
+    const inp = $(inputId);
+    if (inp) inp.value = value === null || value === undefined ? "" : String(value);
+    syncPresetSelectValue(selectId, inputId);
+  }
+
+  function setLoadSelectValue(id, value, fallback) {
+    const el = $(id);
+    if (!el) return;
+    const wanted = String(value ?? "");
+    if ([...el.options].some((o) => o.value === wanted)) el.value = wanted;
+    else if ([...el.options].some((o) => o.value === String(fallback))) el.value = String(fallback);
+  }
+
+  function fillQuickLoadFields(prefix, effective, defaults) {
+    const ctxPreset = prefix === "load" ? "loadCtxPreset" : "msCtxPreset";
+    const gpuPreset = prefix === "load" ? "loadGpuPreset" : "msGpuPreset";
+    setPresetInputValue(ctxPreset, `${prefix}Context`, effective.context_length ?? defaults.context_length);
+    setPresetInputValue(gpuPreset, `${prefix}GpuLayers`, effective.gpu_layers ?? defaults.gpu_layers);
+    setLoadSelectValue(`${prefix}Flash`, effective.flash_attention ?? defaults.flash_attention, "on");
+    const cr = $(`${prefix}CacheReuse`);
+    if (cr) cr.value = effective.cache_reuse == null ? "" : String(effective.cache_reuse ?? defaults.cache_reuse ?? 0);
+    setLoadSelectValue(`${prefix}CacheK`, effective.cache_type_k ?? defaults.cache_type_k ?? "q8_0", "q8_0");
+    setLoadSelectValue(`${prefix}CacheV`, effective.cache_type_v ?? defaults.cache_type_v ?? "q8_0", "q8_0");
+    const nc = $(`${prefix}NCpuMoe`);
+    if (nc) nc.value = effective.n_cpu_moe == null ? "" : String(effective.n_cpu_moe);
+    const ef = $(`${prefix}ExtraFlags`);
+    if (ef) ef.value = effective.extra_flags || "";
+  }
+
+  function loadValuesEqual(a, b) {
+    const aEmpty = a === null || a === undefined || a === "";
+    const bEmpty = b === null || b === undefined || b === "";
+    if (aEmpty || bEmpty) return aEmpty && bEmpty;
+    if (typeof a === "boolean" || typeof b === "boolean") return Boolean(a) === Boolean(b);
+    if (typeof a === "number" || typeof b === "number") {
+      const na = Number(a);
+      const nb = Number(b);
+      return Number.isFinite(na) && Number.isFinite(nb) && na === nb;
+    }
+    return String(a) === String(b);
+  }
+
+  function buildLoadOverridePayload(desired, defaults, stored, keys) {
+    const payload = {};
+    const storedObj = stored && typeof stored === "object" ? stored : {};
+    const defaultsObj = defaults || {};
+    for (const key of keys) {
+      const des = desired ? desired[key] : undefined;
+      const def = defaultsObj[key];
+      const hasStored = Object.prototype.hasOwnProperty.call(storedObj, key) &&
+        storedObj[key] !== null && storedObj[key] !== undefined;
+      if (loadValuesEqual(des, def)) {
+        if (hasStored) payload[key] = null;
+      } else if (!hasStored || !loadValuesEqual(storedObj[key], des)) {
+        payload[key] = des;
+      }
+    }
+    return payload;
+  }
+
+  function readQuickLoadValues(strict = false) {
+    const c = state.loadModal || {};
+    const defaults = c.defaults || modelLoadDefaults(c.model || modelByKey($("loadModelKey").value) || {});
+    const ctxDef = Number(defaults.context_length) || 16384;
+    const gpuDef = Number.isFinite(Number(defaults.gpu_layers)) ? Number(defaults.gpu_layers) : 99;
+    const reuseDef = Number.isFinite(Number(defaults.cache_reuse)) ? Number(defaults.cache_reuse) : 0;
+    const extraEl = $("loadExtraFlags");
+    const extraRaw = extraEl ? extraEl.value.trim() : "";
+    if (strict && (extraRaw.length > 2000 || /[\x00-\x1f\x7f]/.test(extraRaw))) {
+      throw new Error("Extra flags ต้องไม่เกิน 2,000 ตัวอักษร และห้ามมีอักขระควบคุม");
+    }
+    const extraNorm = normalizeExtraFlagsDots(extraRaw);
+    if (strict && extraNorm.changed && extraEl) {
+      extraEl.value = extraNorm.value;
+      updateExtraFlagsHint("load", true);
+    }
+    return {
+      context_length: parseLoadIntOrDefault("loadContext", "Context length", 128, 1048576, ctxDef, strict),
+      gpu_layers: parseLoadIntOrDefault("loadGpuLayers", "GPU layers", 0, 999, gpuDef, strict),
+      flash_attention: readLoadSelect("loadFlash", LOAD_FLASH_OPTIONS, defaults.flash_attention || "on", strict, "Flash attention"),
+      cache_reuse: parseLoadIntOrDefault("loadCacheReuse", "Cache reuse", 0, 1048576, reuseDef, strict),
+      cache_type_k: readLoadSelect("loadCacheK", LOAD_CACHE_TYPE_OPTIONS, defaults.cache_type_k || "q8_0", strict, "KV cache K"),
+      cache_type_v: readLoadSelect("loadCacheV", LOAD_CACHE_TYPE_OPTIONS, defaults.cache_type_v || "q8_0", strict, "KV cache V"),
+      n_cpu_moe: parseLoadIntOptional("loadNCpuMoe", "CPU MoE layers", 0, 1024, strict),
+      extra_flags: extraNorm.value,
+    };
+  }
+
+  function updateLoadQuickPreview() {
+    const c = state.loadModal;
+    if (!c) return;
+    const defaults = c.defaults || modelLoadDefaults(c.model || {});
+    const quick = readQuickLoadValues(false);
+    state.loadModelCtx = Number(quick.context_length) || Number(defaults.context_length) || 8192;
+    const eff = { ...defaults, ...(c.stored || {}), ...quick };
+    const max = Number(c.model?.max_context_length) || 0;
+    const defCtx = Number(defaults.context_length) || 0;
+    const parts = [`ค่าเริ่มต้น ${fmtNum(defCtx)}`];
+    if (max) parts.push(`สูงสุดของโมเดล ${fmtNum(max)}`);
+    if (max && Number(quick.context_length) > max) parts.push("⚠ เกิน context สูงสุดของโมเดล — อาจโหลดไม่สำเร็จ");
+    if (!loadValuesEqual(quick.context_length, defaults.context_length)) parts.push("แก้ไขจากค่าเริ่มต้น (ยังไม่บันทึก)");
+    const ctxHint = $("loadCtxHint");
+    if (ctxHint) ctxHint.textContent = parts.join(" · ");
+    const flagsEl = $("loadFlagsPreview");
+    if (flagsEl) flagsEl.textContent = `flags: ${loadFlagsPreview(eff)}`;
+    scheduleEstimate("load");
+  }
+
+  function handleLoadQuickContextChange() {
+    const c = state.loadModal;
+    const defCtx = Number(c?.defaults?.context_length) || 16384;
+    const raw = $("loadContext") ? $("loadContext").value.trim() : "";
+    const n = Number(raw);
+    state.loadModelCtx = raw !== "" && Number.isFinite(n) && n > 0 ? Math.trunc(n) : defCtx;
+    updateLoadQuickPreview();
+  }
+
+  function bindLoadPresetPair(selectId, inputId, onChange) {
+    const sel = $(selectId);
+    const inp = $(inputId);
+    if (!sel || !inp) return;
+    sel.addEventListener("change", () => {
+      if (sel.value === "__custom__") {
+        inp.focus();
+        try { inp.select(); } catch {}
+      } else {
+        inp.value = sel.value;
+      }
+      onChange();
+    });
+    inp.addEventListener("input", () => {
+      syncPresetSelectValue(selectId, inputId);
+      onChange();
+    });
+    inp.addEventListener("change", () => {
+      syncPresetSelectValue(selectId, inputId);
+      onChange();
+    });
+  }
+
+  function resetLoadResult() {
+    const out = $("loadResult");
+    out.classList.add("hidden");
+    out.textContent = "";
+  }
+
+  function openLoadModal(model) {
+    if (!model) return;
+    $("loadModelKey").value = model.key;
+    $("loadModelName").textContent = `${model.display_name || model.key} · ${model.key}`;
+    const defaults = modelLoadDefaults(model);
+    const stored = model.load_overrides && typeof model.load_overrides === "object"
+      ? { ...model.load_overrides }
+      : {};
+    const effective = { ...defaults, ...stored };
+    state.loadModal = { key: model.key, model, defaults, stored, effective };
+    state.loadModelCtx = Number(effective.context_length) || Number(defaults.context_length) || 8192;
+    fillQuickLoadFields("load", effective, defaults);
+    updateLoadQuickPreview();
+    const box = $("loadInfo");
+    box.textContent = "";
+    const maxCtx = Number(model.max_context_length) || Number(effective.context_length) || 0;
+    const customized = Object.keys(stored).length > 0;
+    for (const [label, value] of [
+      ["Model key", model.key],
+      ["Params / quant", [model.params_string, model.quantization?.name].filter(Boolean).join(" · ") || "—"],
+      ["Size on disk", fmtBytes(model.size_bytes)],
+      ["Context (ใช้ / สูงสุด)", `${fmtNum(effective.context_length)} / ${fmtNum(maxCtx || effective.context_length)}`],
+      ["Flags (llama-swap)", loadFlagsPreview(effective)],
+      ["สถานะค่าโหลด", customized ? "ตั้งค่าเองบางค่า (override)" : "ค่าเริ่มต้นของระบบ"],
+      ["Path", model.path || model.link_path || "—"],
+    ]) {
+      box.appendChild(kv(label, value));
+    }
+    resetLoadResult();
+    $("loadSubmit").disabled = false;
+    $("loadSubmit").textContent = "Load now";
+    updateExtraFlagsHint("load");
+    $("loadModal").classList.remove("hidden");
+    estimateVram("load");
+  }
+
+  function estimateIds(mode) {
+    return mode === "ms"
+      ? {
+          box: "msVramEstimateBox",
+          text: "msVramEstimateText",
+          bar: "msVramEstimateBar",
+          hint: "msVramEstimateHint",
+          pct: "msVramEstimatePct",
+          ramText: "msRamEstimateText",
+          ramBar: "msRamEstimateBar",
+          ramHint: "msRamEstimateHint",
+          ramPct: "msRamEstimatePct",
+          breakdown: "msEstimateBreakdown",
+        }
+      : {
+          box: "vramEstimateBox",
+          text: "vramEstimateText",
+          bar: "vramEstimateBar",
+          hint: "vramEstimateHint",
+          pct: "vramEstimatePct",
+          ramText: "ramEstimateText",
+          ramBar: "ramEstimateBar",
+          ramHint: "ramEstimateHint",
+          ramPct: "ramEstimatePct",
+          breakdown: "estimateBreakdown",
+        };
+  }
+
+  function scheduleEstimate(mode) {
+    mode = mode === "ms" ? "ms" : "load";
+    const modal = $(mode === "ms" ? "modelSettingsModal" : "loadModal");
+    if (!modal || modal.classList.contains("hidden")) return;
+    clearTimeout(state.estTimer);
+    state.estTimer = setTimeout(() => estimateVram(mode), 250);
+  }
+
+  function collectEstimateParams(mode) {
+    if (mode === "ms") {
+      const v = readMsLoadValues(false);
+      return {
+        context: Number(v.context_length) || 8192,
+        gpu_layers: Number(v.gpu_layers) || 0,
+        flash_attention: v.flash_attention || "on",
+        cache_type_k: v.cache_type_k || "q8_0",
+        cache_type_v: v.cache_type_v || "q8_0",
+        n_cpu_moe: v.n_cpu_moe,
+        extra_flags: v.extra_flags || "",
+      };
+    }
+    const v = readQuickLoadValues(false);
+    return {
+      context: Number(v.context_length) || 8192,
+      gpu_layers: Number(v.gpu_layers) || 0,
+      flash_attention: v.flash_attention || "on",
+      cache_type_k: v.cache_type_k || "q8_0",
+      cache_type_v: v.cache_type_v || "q8_0",
+      n_cpu_moe: v.n_cpu_moe,
+      extra_flags: v.extra_flags || "",
+    };
+  }
+
+  async function estimateVram(mode) {
+    mode = mode === "ms"
+      ? "ms"
+      : (mode === "load" ? "load" : ($("modelSettingsModal") && !$("modelSettingsModal").classList.contains("hidden") ? "ms" : "load"));
+    const model = mode === "ms" ? ($("msModelKey")?.value || "") : ($("loadModelKey")?.value || "");
+    if (!model) return;
+    clearTimeout(state.estTimer);
+    state.estTimer = null;
+    const params = collectEstimateParams(mode);
+    const ids = estimateIds(mode);
+    const seq = ++state.estimateSeq;
+    const box = $(ids.box);
+    if (box) box.classList.remove("hidden");
+    $(ids.text).textContent = "กำลังคำนวณ…";
+    $(ids.hint).textContent = "เทียบกับการ์ด 12 GB";
+    $(ids.pct).textContent = "—";
+    $(ids.ramText).textContent = "กำลังคำนวณ…";
+    $(ids.ramHint).textContent = "รวมน้ำหนักที่ offload ไป CPU + KV cache";
+    $(ids.ramPct).textContent = "—";
+    $(ids.breakdown).textContent = "";
+    setBar($(ids.bar), 0);
+    setBar($(ids.ramBar), 0);
+    const q = new URLSearchParams({
+      model,
+      context: String(params.context),
+      gpu_layers: String(params.gpu_layers),
+      flash_attention: String(params.flash_attention),
+      cache_type_k: String(params.cache_type_k),
+      cache_type_v: String(params.cache_type_v),
+      extra_flags: String(params.extra_flags || ""),
+    });
+    if (params.n_cpu_moe != null && params.n_cpu_moe !== "") {
+      q.set("n_cpu_moe", String(params.n_cpu_moe));
+    }
+    try {
+      const res = await api(`/api/estimate?${q.toString()}`);
+      if (seq !== state.estimateSeq) return;
+      const gpuGib = res.gpu_gib;
+      const total = Number(res.gpu_total_gib || 12);
+      if (gpuGib == null) {
+        $(ids.text).textContent = "ประเมินไม่ได้";
+        $(ids.hint).textContent = res.error || "ลองกดคำนวณอีกครั้ง";
+        $(ids.ramText).textContent = "—";
+        $(ids.ramHint).textContent = res.error || "—";
+        return;
+      }
+      const pct = total ? (Number(gpuGib) / total) * 100 : 0;
+      $(ids.text).textContent = `${Number(gpuGib).toFixed(2)} / ${total.toFixed(1)} GB`;
+      $(ids.pct).textContent = `${pct.toFixed(0)}%`;
+      setBar($(ids.bar), pct, 82, 96);
+      let hint;
+      if (res.fits_vram === false || pct > 96) hint = "เสี่ยงเกิน VRAM — ค่าประมาณอาจเกินการ์ด";
+      else if (pct > 82) hint = "ใกล้เต็ม — อาจใช้ RAM ช่วย";
+      else hint = "พอดีกับการ์ด";
+      if (res.note) hint = res.note;
+      $(ids.hint).textContent = hint;
+
+      const ramGib = Number(res.ram_gib ?? res.estimated_ram_gib ?? 0);
+      const sysRam = Number(res.system_ram_gib || 0);
+      const ramBase = sysRam || Math.max(ramGib, 1);
+      const ramPct = ramBase ? (ramGib / ramBase) * 100 : 0;
+      $(ids.ramText).textContent = `${ramGib.toFixed(2)} GB${sysRam ? ` / ${sysRam.toFixed(1)} GB` : ""}`;
+      $(ids.ramPct).textContent = sysRam ? `${ramPct.toFixed(0)}%` : "—";
+      setBar($(ids.ramBar), sysRam ? ramPct : Math.min(100, ramPct), 82, 96);
+      if (res.fits_ram === false) {
+        $(ids.ramHint).textContent = `เสี่ยงเกิน RAM เครื่อง (${sysRam.toFixed(1)} GB)`;
+      } else if (res.moe_cpu_offload) {
+        $(ids.ramHint).textContent = `MoE CPU offload: ~${Math.round((Number(res.moe_expert_fraction) || 0) * 100)}% routed experts ไป System RAM`;
+      } else {
+        $(ids.ramHint).textContent = "รวมน้ำหนักที่ offload ไป CPU + KV cache";
+      }
+
+      const parts = [];
+      if (res.moe_cpu_offload) {
+        const why = (res.moe_offload_reasons || []).join(", ");
+        parts.push(`MoE CPU offload${why ? ` (${why})` : ""}: ~${Math.round((Number(res.moe_expert_fraction) || 0) * 100)}% routed experts อยู่บน RAM`);
+      } else if (res.moe) {
+        parts.push("MoE model — ยังไม่เปิด CPU offload (ทุกลูกถ่วงอยู่บน VRAM)");
+      }
+      parts.push(`Weights: VRAM ${Number(res.weights_vram_gib || 0).toFixed(2)} GB · RAM ${Number(res.weights_ram_gib || 0).toFixed(2)} GB`);
+      parts.push(`KV cache: ${Number(res.kv_gib || 0).toFixed(2)} GB (${res.cache_type_k || "?"}/${res.cache_type_v || "?"}, FA ${res.flash_attention || "?"})`);
+      if (res.gpu_offload_fraction != null && Number(res.gpu_offload_fraction) < 1) {
+        parts.push(`GPU layers ${res.gpu_layers}: ${Math.round(Number(res.gpu_offload_fraction) * 100)}% ของ layers`);
+      }
+      if (Number(res.dot_lookalikes_fixed) > 0) {
+        parts.push(`แปลงอักขระคล้ายจุดใน Extra flags ${res.dot_lookalikes_fixed} ตัวเป็น . แล้ว`);
+      }
+      $(ids.breakdown).textContent = parts.join(" · ");
+    } catch (e) {
+      if (seq !== state.estimateSeq) return;
+      $(ids.text).textContent = "ประเมินไม่ได้";
+      $(ids.hint).textContent = e.message;
+      $(ids.ramText).textContent = "—";
+      $(ids.ramHint).textContent = e.message;
+    }
+  }
+
+  function closeLoadModal() {
+    clearTimeout(state.estTimer);
+    state.estTimer = null;
+    $("loadModal").classList.add("hidden");
+  }
+
+  function resetLoadQuickDefaults() {
+    const c = state.loadModal;
+    if (!c) return;
+    const defaults = c.defaults || modelLoadDefaults(c.model || {});
+    fillQuickLoadFields("load", defaults, defaults);
+    handleLoadQuickContextChange();
+    toast("คืนค่าโหลดเริ่มต้นในฟอร์มแล้ว — กด Load now เพื่อบันทึก (ค่าขั้นสูงที่ตั้งไว้ยังคงอยู่)");
+  }
+
+  function openModelSettingsFromLoad() {
+    const key = $("loadModelKey").value;
+    const m = modelByKey(key);
+    if (!m) { toast("ไม่พบโมเดลนี้ในรายการ", true); return; }
+    closeLoadModal();
+    openModelSettings(m);
+  }
+
+  async function submitLoad(ev) {
+    ev.preventDefault();
+    const model = $("loadModelKey").value;
+    if (!model) return;
+    let quick;
+    try {
+      quick = readQuickLoadValues(true);
+    } catch (e) {
+      toast(e.message, true);
+      return;
+    }
+    $("loadSubmit").disabled = true;
+    $("loadSubmit").textContent = "Saving…";
+    let savedSettings = false;
+    try {
+      const c = state.loadModal;
+      const defaults = c?.defaults || modelLoadDefaults(modelByKey(model) || {});
+      const stored = c?.stored || {};
+      const loadPayload = buildLoadOverridePayload(quick, defaults, stored, LOAD_QUICK_KEYS);
+      if (Object.keys(loadPayload).length) {
+        const saved = await api("/api/model-settings", {
+          method: "POST",
+          body: JSON.stringify({ model, load: loadPayload }),
+        });
+        if (saved.resync && saved.resync.ok === false) {
+          const detail = saved.resync.error || String(saved.resync.output || "").slice(-180) || "unknown";
+          throw new Error(`บันทึกค่าโหลดแล้ว แต่ resync llama-swap ไม่สำเร็จ: ${detail}`);
+        }
+        if (c) {
+          c.stored = saved.load || {};
+          if (saved.load_defaults) c.defaults = saved.load_defaults;
+          if (saved.effective_load) c.effective = saved.effective_load;
+          if (c.model) {
+            if (saved.max_context_length != null) c.model.max_context_length = saved.max_context_length;
+            if (saved.context_length != null) c.model.context_length = saved.context_length;
+            if (saved.flags != null) c.model.flags = saved.flags;
+            if (saved.default_flags != null) c.model.default_flags = saved.default_flags;
+            c.model.load_customized = !!saved.load_customized;
+            c.model.load_overrides = saved.load || {};
+          }
+        }
+        savedSettings = true;
+        await refreshModels();
+        // Give llama-swap's -watch-config reload a moment before requesting load.
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      $("loadSubmit").textContent = "Loading…";
+      const res = await api("/api/load", { method: "POST", body: JSON.stringify({ model }) });
+      const secs = res.elapsed_seconds ?? res.load_time_seconds;
+      const msg = res.ok
+        ? `Loaded ${model}${secs != null ? ` in ${Number(secs).toFixed(2)} s` : ""}${savedSettings ? " · บันทึกค่าโหลดใหม่แล้ว" : ""}`
+        : `Load response: ${JSON.stringify(res).slice(0, 500)}`;
+      toast(msg, !res.ok);
+      const out = $("loadResult");
+      out.textContent = JSON.stringify(res, null, 2);
+      out.classList.remove("hidden");
+      state.signatures.loaded = "";
+      await Promise.all([refreshModels(), refreshStatus()]);
+      if (res.ok) {
+        try { localStorage.setItem("lmstudio.model", model); } catch {}
+        closeLoadModal();
+      }
+    } catch (e) {
+      toast(`Load failed: ${e.message}`, true);
+      const out = $("loadResult");
+      if (out) {
+        out.textContent = e.message;
+        out.classList.remove("hidden");
+      }
+    } finally {
+      $("loadSubmit").disabled = false;
+      $("loadSubmit").textContent = "Load now";
+    }
+  }
+
+  // ------------------------------------------------------------------ model settings modal
+  const MS_MANAGED = new Set([
+    "llm.prediction.reasoning.enableThinking",
+    "llm.prediction.reasoning.budgetTokens",
+    "llm.prediction.systemPrompt",
+    "llm.prediction.temperature",
+    "llm.prediction.topPSampling",
+    "llm.prediction.topKSampling",
+    "llm.prediction.minPSampling",
+    "llm.prediction.repeatPenalty",
+    "llm.prediction.llama.presencePenalty",
+    "llm.prediction.llama.frequencyPenalty",
+    "llm.prediction.maxPredictedTokens",
+    "llm.prediction.seed",
+    "llm.prediction.contextOverflowPolicy",
+    "llm.prediction.stopStrings",
+    "llm.prediction.vision.userMaxImageDimensionPixels",
+    "llm.prediction.vision.ignoreModelPreferredMaxImageDimension",
+    "llm.prediction.promptTemplate",
+  ]);
+
+  const msCheckboxValue = (v) => {
+    if (v && typeof v === "object" && "checked" in v) return v.checked ? v.value : "";
+    return v ?? "";
+  };
+  let msThinkingKey = "llm.prediction.reasoning.enableThinking";
+  const msNumText = (v) => (v === null || v === undefined || v === "" ? "" : String(v));
+
+  function readMsLoadValues(strict = false) {
+    const c = state.msLoad || {};
+    const defaults = c.defaults || modelLoadDefaults(c.model || modelByKey($("msModelKey").value) || {});
+    const ctxDef = Number(defaults.context_length) || 16384;
+    const gpuDef = Number.isFinite(Number(defaults.gpu_layers)) ? Number(defaults.gpu_layers) : 99;
+    const reuseDef = Number.isFinite(Number(defaults.cache_reuse)) ? Number(defaults.cache_reuse) : 0;
+    const extraFlagsEl = $("msExtraFlags");
+    const extraFlagsRaw = extraFlagsEl ? extraFlagsEl.value.trim() : "";
+    if (strict && (extraFlagsRaw.length > 2000 || /[\x00-\x1f\x7f]/.test(extraFlagsRaw))) {
+      throw new Error("Extra flags ต้องไม่เกิน 2,000 ตัวอักษร และห้ามมีอักขระควบคุม");
+    }
+    const extraFlagsNorm = normalizeExtraFlagsDots(extraFlagsRaw);
+    if (strict && extraFlagsNorm.changed && extraFlagsEl) {
+      extraFlagsEl.value = extraFlagsNorm.value;
+      updateExtraFlagsHint("ms", true);
+    }
+    const extraFlags = extraFlagsNorm.value;
+    return {
+      context_length: parseLoadIntOrDefault("msContext", "Context length", 128, 1048576, ctxDef, strict),
+      gpu_layers: parseLoadIntOrDefault("msGpuLayers", "GPU layers", 0, 999, gpuDef, strict),
+      flash_attention: readLoadSelect("msFlash", LOAD_FLASH_OPTIONS, defaults.flash_attention || "on", strict, "Flash attention"),
+      cache_type_k: readLoadSelect("msCacheK", LOAD_CACHE_TYPE_OPTIONS, defaults.cache_type_k || "q8_0", strict, "KV cache K"),
+      cache_type_v: readLoadSelect("msCacheV", LOAD_CACHE_TYPE_OPTIONS, defaults.cache_type_v || "q8_0", strict, "KV cache V"),
+      cache_reuse: parseLoadIntOrDefault("msCacheReuse", "Cache reuse", 0, 1048576, reuseDef, strict),
+      batch_size: parseLoadIntOptional("msBatchSize", "Batch size", 1, 262144, strict),
+      ubatch_size: parseLoadIntOptional("msUbatchSize", "Ubatch size", 1, 262144, strict),
+      threads: parseLoadIntOptional("msThreads", "Threads", 1, 2048, strict),
+      threads_batch: parseLoadIntOptional("msThreadsBatch", "Threads batch", 1, 2048, strict),
+      parallel: parseLoadIntOptional("msParallel", "Parallel slots", 1, 64, strict),
+      n_cpu_moe: parseLoadIntOptional("msNCpuMoe", "CPU MoE layers", 0, 1024, strict),
+      jinja: !!($("msJinja") && $("msJinja").checked),
+      mlock: !!($("msMlock") && $("msMlock").checked),
+      no_mmap: !!($("msNoMmap") && $("msNoMmap").checked),
+      extra_flags: extraFlags,
+    };
+  }
+
+  function updateMsLoadPreview() {
+    if (!$("msModelKey") || !$("msModelKey").value) return;
+    const c = state.msLoad || {};
+    const model = c.model || modelByKey($("msModelKey").value) || {};
+    const defaults = c.defaults || modelLoadDefaults(model);
+    let desired;
+    try {
+      desired = readMsLoadValues(false);
+    } catch {
+      desired = {};
+    }
+    const eff = { ...defaults, ...desired };
+    const flags = loadFlagsPreview(eff);
+    const ctx = Number(desired.context_length ?? defaults.context_length) || Number(defaults.context_length) || 0;
+    const max = Number(model.max_context_length) || 0;
+    const defCtx = Number(defaults.context_length) || 0;
+    const parts = [`ค่าเริ่มต้น ${fmtNum(defCtx)}`];
+    if (max) parts.push(`สูงสุดของโมเดล ${fmtNum(max)}`);
+    if (max && ctx > max) parts.push("⚠ เกิน context สูงสุดของโมเดล");
+    if (!loadValuesEqual(desired.context_length ?? defaults.context_length, defaults.context_length)) {
+      parts.push("แก้ไขจากค่าเริ่มต้น (ยังไม่บันทึก)");
+    }
+    const hint = $("msCtxHint");
+    if (hint) hint.textContent = `${parts.join(" · ")} · flags: ${flags}`;
+    const flagsEl = $("msFlagsPreview");
+    if (flagsEl) flagsEl.textContent = `flags: ${flags}`;
+    scheduleEstimate("ms");
+  }
+
+  function notifyLoadResync(res, prefix) {
+    const r = res && res.resync;
+    if (r && r.ok === false) {
+      const detail = r.error || (r.output ? String(r.output).slice(-180) : "") || "unknown";
+      toast(`${prefix} แต่ resync llama-swap ไม่สำเร็จ: ${detail}`, true);
+    } else if (r && r.ok) {
+      if (res.load_customized) {
+        toast(`${prefix} — resync config llama-swap แล้ว · ใช้ค่าใหม่เมื่อโหลดครั้งถัดไป (ถ้าโหลดอยู่ให้ Unload แล้ว Load ใหม่)`);
+      } else {
+        toast(`${prefix} — กลับเป็นค่าเริ่มต้นและ resync config llama-swap แล้ว`);
+      }
+    } else {
+      toast(prefix);
+    }
+  }
+
+  function openModelSettings(model) {
+    $("msModelKey").value = model.key;
+    $("msModelName").textContent = `${model.display_name || model.key} · ${model.key}`;
+    $("msResult").classList.add("hidden");
+    $("msResult").textContent = "";
+    $("modelSettingsModal").classList.remove("hidden");
+    loadModelSettings();
+  }
+
+  function closeModelSettings() {
+    clearTimeout(state.estTimer);
+    state.estTimer = null;
+    $("modelSettingsModal").classList.add("hidden");
+  }
+
+  function fillModelSettings(res) {
+    const op = res.operation || {};
+    msThinkingKey = "llm.prediction.reasoning.enableThinking";
+    if (!(msThinkingKey in op)) {
+      const custom = Object.keys(op).find((k) => /enableThinking$/i.test(k));
+      if (custom) msThinkingKey = custom;
+    }
+    const thinking = op[msThinkingKey];
+    $("msThinking").value = thinking === true ? "on" : thinking === false ? "off" : "";
+    $("msBudget").value = msNumText(msCheckboxValue(op["llm.prediction.reasoning.budgetTokens"]));
+    $("msSystem").value = op["llm.prediction.systemPrompt"] || "";
+    $("msTemp").value = msNumText(op["llm.prediction.temperature"]);
+    $("msTopP").value = msNumText(msCheckboxValue(op["llm.prediction.topPSampling"]));
+    $("msTopK").value = msNumText(op["llm.prediction.topKSampling"]);
+    $("msMinP").value = msNumText(msCheckboxValue(op["llm.prediction.minPSampling"]));
+    $("msRepeat").value = msNumText(msCheckboxValue(op["llm.prediction.repeatPenalty"]));
+    $("msPresence").value = msNumText(msCheckboxValue(op["llm.prediction.llama.presencePenalty"]));
+    $("msFrequency").value = msNumText(msCheckboxValue(op["llm.prediction.llama.frequencyPenalty"]));
+    $("msMaxTokens").value = msNumText(msCheckboxValue(op["llm.prediction.maxPredictedTokens"]));
+    $("msSeed").value = msNumText(msCheckboxValue(op["llm.prediction.seed"]));
+    $("msOverflow").value = op["llm.prediction.contextOverflowPolicy"] || "";
+    const stops = op["llm.prediction.stopStrings"];
+    $("msStopStrings").value = Array.isArray(stops) ? stops.join("\n") : "";
+    $("msVisionMax").value = msNumText(msCheckboxValue(op["llm.prediction.vision.userMaxImageDimensionPixels"]));
+    const ignore = op["llm.prediction.vision.ignoreModelPreferredMaxImageDimension"];
+    $("msVisionIgnore").value = ignore === true ? "true" : ignore === false ? "false" : "";
+    const pt = op["llm.prediction.promptTemplate"];
+    $("msPromptTemplate").value = pt ? JSON.stringify(pt, null, 2) : "";
+    const extras = {};
+    for (const [k, v] of Object.entries(op)) {
+      if (!MS_MANAGED.has(k)) extras[k] = v;
+    }
+    $("msRawOperation").value = JSON.stringify(extras, null, 2);
+    const modelKey = $("msModelKey").value;
+    const cached = modelByKey(modelKey) || {};
+    const modelMeta = {
+      ...cached,
+      context_length: res.context_length ?? cached.context_length,
+      max_context_length: res.max_context_length ?? cached.max_context_length,
+      default_context_length: res.default_context_length ?? cached.default_context_length,
+      flags: res.flags ?? cached.flags,
+      default_flags: res.default_flags ?? cached.default_flags,
+      load_customized: res.load_customized ?? cached.load_customized,
+    };
+    const defaults = res.load_defaults || modelLoadDefaults(modelMeta);
+    const stored = res.load && typeof res.load === "object" ? res.load : {};
+    const effective = res.effective_load || { ...defaults, ...stored };
+    state.msLoad = { defaults, stored, effective, model: modelMeta };
+    fillQuickLoadFields("ms", effective, defaults);
+    $("msBatchSize").value = msNumText(effective.batch_size);
+    $("msUbatchSize").value = msNumText(effective.ubatch_size);
+    $("msThreads").value = msNumText(effective.threads);
+    $("msThreadsBatch").value = msNumText(effective.threads_batch);
+    $("msParallel").value = msNumText(effective.parallel);
+    $("msNCpuMoe").value = msNumText(effective.n_cpu_moe);
+    $("msExtraFlags").value = effective.extra_flags || "";
+    $("msJinja").checked = effective.jinja !== false;
+    $("msMlock").checked = !!effective.mlock;
+    $("msNoMmap").checked = !!effective.no_mmap;
+    updateExtraFlagsHint("ms");
+    $("msLoadJson").textContent = JSON.stringify({
+      operation: op,
+      load_overrides: stored,
+      effective_load: effective,
+      flags: res.flags || loadFlagsPreview(effective),
+      default_flags: res.default_flags || loadFlagsPreview(defaults),
+      load_customized: !!res.load_customized,
+    }, null, 2);
+    updateMsLoadPreview();
+  }
+
+  async function loadModelSettings() {
+    const model = $("msModelKey").value;
+    if (!model) return;
+    try {
+      const res = await api(`/api/model-settings?model=${encodeURIComponent(model)}`);
+      fillModelSettings(res);
+    } catch (e) {
+      toast(`โหลดค่าตั้งค่าโมเดลไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function saveModelSettings(ev) {
+    ev.preventDefault();
+    const model = $("msModelKey").value;
+    if (!model) return;
+    let extras = {};
+    const rawText = $("msRawOperation").value.trim();
+    if (rawText) {
+      try {
+        extras = JSON.parse(rawText);
+        if (!extras || typeof extras !== "object" || Array.isArray(extras)) {
+          throw new Error("ต้องเป็น JSON object");
+        }
+      } catch (e) {
+        toast(`Operation JSON ไม่ถูกต้อง: ${e.message}`, true);
+        return;
+      }
+    }
+    let promptTemplate = null;
+    const ptText = $("msPromptTemplate").value.trim();
+    if (ptText) {
+      try {
+        promptTemplate = JSON.parse(ptText);
+      } catch (e) {
+        toast(`Prompt template JSON ไม่ถูกต้อง: ${e.message}`, true);
+        return;
+      }
+    }
+    const fields = { ...extras };
+    let loadPayload = {};
+    const num = (id) => {
+      const v = $(id).value.trim();
+      if (v === "") return null;
+      const n = Number(v);
+      if (!Number.isFinite(n)) throw new Error(`${id} ต้องเป็นตัวเลข`);
+      return n;
+    };
+    const checkboxNum = (id) => {
+      const n = num(id);
+      return n === null ? null : { checked: true, value: n };
+    };
+    try {
+      const thinking = $("msThinking").value;
+      const thinkingValue = thinking === "" ? null : thinking === "on";
+      fields["llm.prediction.reasoning.enableThinking"] = thinkingValue;
+      if (msThinkingKey !== "llm.prediction.reasoning.enableThinking") {
+        fields[msThinkingKey] = thinkingValue;
+      }
+      fields["llm.prediction.reasoning.budgetTokens"] = checkboxNum("msBudget");
+      const sys = $("msSystem").value;
+      fields["llm.prediction.systemPrompt"] = sys.trim() ? sys : null;
+      fields["llm.prediction.temperature"] = num("msTemp");
+      fields["llm.prediction.topPSampling"] = checkboxNum("msTopP");
+      fields["llm.prediction.topKSampling"] = num("msTopK");
+      fields["llm.prediction.minPSampling"] = checkboxNum("msMinP");
+      fields["llm.prediction.repeatPenalty"] = checkboxNum("msRepeat");
+      fields["llm.prediction.llama.presencePenalty"] = checkboxNum("msPresence");
+      fields["llm.prediction.llama.frequencyPenalty"] = checkboxNum("msFrequency");
+      fields["llm.prediction.maxPredictedTokens"] = checkboxNum("msMaxTokens");
+      fields["llm.prediction.seed"] = checkboxNum("msSeed");
+      const overflow = $("msOverflow").value;
+      fields["llm.prediction.contextOverflowPolicy"] = overflow || null;
+      const stops = $("msStopStrings").value
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      fields["llm.prediction.stopStrings"] = stops.length ? stops : null;
+      fields["llm.prediction.vision.userMaxImageDimensionPixels"] = checkboxNum("msVisionMax");
+      const ignore = $("msVisionIgnore").value;
+      fields["llm.prediction.vision.ignoreModelPreferredMaxImageDimension"] =
+        ignore === "" ? null : ignore === "true";
+      fields["llm.prediction.promptTemplate"] = promptTemplate;
+      const c = state.msLoad || {};
+      const modelMeta = c.model || modelByKey(model) || {};
+      const defaults = c.defaults || modelLoadDefaults(modelMeta);
+      const stored = c.stored || {};
+      const desiredLoad = readMsLoadValues(true);
+      loadPayload = buildLoadOverridePayload(desiredLoad, defaults, stored, LOAD_ALL_KEYS);
+    } catch (e) {
+      toast(e.message, true);
+      return;
+    }
+
+    $("msSave").disabled = true;
+    $("msSave").textContent = "กำลังบันทึก…";
+    try {
+      const reqBody = { model, operation: fields };
+      if (Object.keys(loadPayload).length) reqBody.load = loadPayload;
+      const res = await api("/api/model-settings", {
+        method: "POST",
+        body: JSON.stringify(reqBody),
+      });
+      fillModelSettings(res);
+      const out = $("msResult");
+      out.textContent = JSON.stringify({
+        operation: res.operation || {},
+        load_overrides: res.load || {},
+        effective_load: res.effective_load || {},
+        flags: res.flags || null,
+        resync: res.resync || null,
+      }, null, 2);
+      out.classList.remove("hidden");
+      if (Object.keys(loadPayload).length) {
+        await refreshModels();
+        notifyLoadResync(res, "บันทึกค่าการโหลดโมเดลแล้ว");
+      } else {
+        toast("บันทึกการตั้งค่าโมเดลแล้ว — llama-swap ใช้ operation fields กับแชทครั้งถัดไป (temperature/system/thinking ฯลฯ)");
+      }
+    } catch (e) {
+      toast(`บันทึกไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      $("msSave").disabled = false;
+      $("msSave").textContent = "บันทึก";
+    }
+  }
+
+  async function resetModelLoad() {
+    const model = $("msModelKey").value;
+    if (!model) return;
+    if (!confirm("คืนค่าการโหลดเริ่มต้นทั้งหมดของโมเดลนี้? (context / GPU layers / flash / KV cache / flags ขั้นสูง — ส่วน operation/chat ไม่ถูกลบ)")) return;
+    const allNull = {};
+    for (const key of LOAD_ALL_KEYS) allNull[key] = null;
+    $("msResetLoad").disabled = true;
+    try {
+      const res = await api("/api/model-settings", {
+        method: "POST",
+        body: JSON.stringify({ model, load: allNull }),
+      });
+      fillModelSettings(res);
+      await refreshModels();
+      notifyLoadResync(res, "คืนค่าโหลดเริ่มต้นแล้ว");
+    } catch (e) {
+      toast(`คืนค่าโหลดไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      $("msResetLoad").disabled = false;
+    }
+  }
+
+  async function resetModelOperation() {
+    const model = $("msModelKey").value;
+    if (!model) return;
+    if (!confirm("ล้าง operation fields ทั้งหมดของโมเดลนี้? (ค่า load ยังอยู่)")) return;
+    try {
+      const res = await api("/api/model-settings", {
+        method: "POST",
+        body: JSON.stringify({ model, reset_operation: true }),
+      });
+      fillModelSettings(res);
+      toast("ล้าง operation fields แล้ว");
+    } catch (e) {
+      toast(`ล้างไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  // ------------------------------------------------------------------ chat (OpenAI-compatible SSE via llama-swap)
+  const CHAT_ROLE_LABEL = { user: "คุณ", assistant: "Assistant", system: "System" };
+
+  function chatTimeLabel() {
+    try {
+      return new Date().toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit" });
+    } catch {
+      return "";
+    }
+  }
+
+  function showChatEmpty() {
+    const el = $("chatEmpty");
+    if (el) el.classList.remove("hidden");
+  }
+
+  function hideChatEmpty() {
+    const el = $("chatEmpty");
+    if (el) el.classList.add("hidden");
+  }
+
+  function chatNearBottom() {
+    const log = $("chatLog");
+    if (!log) return true;
+    return log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  }
+
+  function updateChatScrollBtn() {
+    const btn = $("chatScrollBtn");
+    if (!btn) return;
+    btn.classList.toggle("hidden", !!state.chat.pinned);
+  }
+
+  function scrollChatToEnd(force = false) {
+    const log = $("chatLog");
+    if (!log) return;
+    if (!force && !state.chat.pinned) return;
+    log.scrollTop = log.scrollHeight;
+    state.chat.pinned = true;
+    updateChatScrollBtn();
+  }
+
+  function escapeHtml(s) {
+    return String(s ?? "").replace(/[&<>"']/g, (ch) => (
+      { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
+    ));
+  }
+
+  function inlineMarkdown(text) {
+    let html = escapeHtml(text);
+    html = html.replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>');
+    html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    html = html.replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,!?:;])/g, "$1<em>$2</em>");
+    html = html.replace(/^### (.+)$/gm, '<span class="md-h3">$1</span>');
+    html = html.replace(/^## (.+)$/gm, '<span class="md-h2">$1</span>');
+    html = html.replace(/^# (.+)$/gm, '<span class="md-h1">$1</span>');
+    html = html.replace(/^\s*[-*] (.+)$/gm, '<span class="md-li">• $1</span>');
+    return html;
+  }
+
+  function buildCodeBlock(code, lang) {
+    const block = document.createElement("div");
+    block.className = "code-block";
+    const head = document.createElement("div");
+    head.className = "code-head";
+    const langEl = document.createElement("span");
+    langEl.textContent = lang || "code";
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "code-copy";
+    copy.textContent = "คัดลอก";
+    copy.addEventListener("click", () => {
+      copyText(code);
+      toast("คัดลอกโค้ดแล้ว");
+    });
+    head.append(langEl, copy);
+    const pre = document.createElement("code");
+    pre.textContent = code;
+    block.append(head, pre);
+    return block;
+  }
+
+  // Progressive-friendly markdown: applied only after a reply finishes so
+  // streaming stays a plain text append (cheap + cancellation safe).
+  function renderMessageBody(body, text) {
+    if (!body) return;
+    const src = String(text ?? "");
+    body.textContent = "";
+    const parts = src.split("```");
+    parts.forEach((part, i) => {
+      if (i % 2 === 1) {
+        let lang = "";
+        let code = part;
+        const nl = part.indexOf("\n");
+        if (nl > 0 && nl <= 24) {
+          lang = part.slice(0, nl).trim();
+          code = part.slice(nl + 1);
+        }
+        body.appendChild(buildCodeBlock(code.replace(/\n$/, ""), lang));
+      } else if (part) {
+        const div = document.createElement("div");
+        div.className = "md-text";
+        div.innerHTML = inlineMarkdown(part.replace(/^\n+|\n+$/g, ""));
+        body.appendChild(div);
+      }
+    });
+  }
+
+  function appendMessage(role, text) {
+    hideChatEmpty();
+    const log = $("chatLog");
+    const wrap = document.createElement("div");
+    wrap.className = `msg ${role}`;
+
+    const avatar = document.createElement("div");
+    avatar.className = `msg-avatar ${role}`;
+    avatar.setAttribute("aria-hidden", "true");
+    avatar.textContent = role === "user" ? "YOU" : "AI";
+
+    const content = document.createElement("div");
+    content.className = "msg-content";
+
+    const head = document.createElement("div");
+    head.className = "msg-head";
+    const name = document.createElement("span");
+    name.className = "msg-role";
+    name.textContent = CHAT_ROLE_LABEL[role] || role;
+    const time = document.createElement("span");
+    time.className = "msg-time";
+    time.textContent = chatTimeLabel();
+    head.append(name, time);
+
+    const body = document.createElement("div");
+    body.className = "msg-body";
+    body.textContent = text;
+
+    content.append(head, body);
+
+    if (role === "assistant") {
+      wrap.classList.add("streaming");
+      const actions = document.createElement("div");
+      actions.className = "msg-actions";
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "msg-action";
+      copy.textContent = "คัดลอก";
+      copy.addEventListener("click", () => {
+        copyText(body.textContent || "");
+        toast("คัดลอกข้อความแล้ว");
+      });
+      actions.appendChild(copy);
+      content.appendChild(actions);
+    }
+
+    wrap.append(avatar, content);
+    log.appendChild(wrap);
+    scrollChatToEnd();
+    return body;
+  }
+
+  function newChat() {
+    state.chat.messages = [];
+    state.chat.lastResponseId = null;
+    state.chat.lastPayload = null;
+    state.chat.currentBody = null;
+    state.chat.currentReasoning = null;
+    state.chat.currentReasoningDetails = null;
+    state.chat.currentReasoningSummary = null;
+    state.chat.currentText = "";
+    state.chat.usage = null;
+    state.chat.timings = null;
+    state.chat.pinned = true;
+    const log = $("chatLog");
+    if (log) log.textContent = "";
+    showChatEmpty();
+    updateChatScrollBtn();
+    resetChatStats();
+    updateChatRequestPreview({});
+  }
+
+  function resetChatStats() {
+    for (const id of ["statLoad", "statPrompt", "statPromptTps", "statTtft", "statTps", "statIn", "statOut", "statTotal"]) {
+      const el = $(id);
+      if (el) el.textContent = "—";
+    }
+    $("loadProgressBar").style.width = "0%";
+    $("promptProgressBar").style.width = "0%";
+    $("chatPhase").textContent = "idle";
+  }
+
+  function ensureReasoningBody() {
+    const chat = state.chat;
+    if (chat.currentReasoning) return chat.currentReasoning;
+    hideChatEmpty();
+    const log = $("chatLog");
+
+    const wrap = document.createElement("div");
+    wrap.className = "msg assistant thinking-msg";
+    const avatar = document.createElement("div");
+    avatar.className = "msg-avatar assistant";
+    avatar.setAttribute("aria-hidden", "true");
+    avatar.textContent = "AI";
+
+    const content = document.createElement("div");
+    content.className = "msg-content";
+
+    const details = document.createElement("details");
+    details.className = "thinking";
+    details.open = true;
+    const summary = document.createElement("summary");
+    summary.textContent = "กำลังคิด…";
+    const body = document.createElement("div");
+    body.className = "msg-body reasoning";
+    details.append(summary, body);
+    content.appendChild(details);
+    wrap.append(avatar, content);
+    log.appendChild(wrap);
+
+    chat.currentReasoning = body;
+    chat.currentReasoningDetails = details;
+    chat.currentReasoningSummary = summary;
+    scrollChatToEnd();
+    return body;
+  }
+
+  const openAiText = (v) => {
+    if (typeof v === "string") return v;
+    if (Array.isArray(v)) {
+      return v.map((part) => {
+        if (typeof part === "string") return part;
+        if (part && typeof part === "object") return part.text || part.content || "";
+        return "";
+      }).join("");
+    }
+    return "";
+  };
+
+  function handleOpenAIChunk(data) {
+    const chat = state.chat;
+    const phase = $("chatPhase");
+    if (!data || typeof data !== "object") return;
+    if (data.error) {
+      const msg = typeof data.error === "string" ? data.error : (data.error.message || JSON.stringify(data.error));
+      phase.textContent = "error";
+      toast(`llama-swap error: ${msg}`, true);
+      return;
+    }
+    if (typeof data.model === "string" && data.model) $("chatInstance").textContent = data.model;
+    if (data.usage && typeof data.usage === "object") chat.usage = data.usage;
+    if (data.timings && typeof data.timings === "object") chat.timings = data.timings;
+
+    const choices = Array.isArray(data.choices) ? data.choices : [];
+    for (const choice of choices) {
+      if (!choice || typeof choice !== "object") continue;
+      const delta = choice.delta || {};
+      const reason = openAiText(delta.reasoning_content ?? delta.reasoning);
+      if (reason) {
+        const rb = ensureReasoningBody();
+        rb.textContent += reason;
+        phase.textContent = "thinking…";
+        if (chat.currentReasoningDetails) {
+          chat.currentReasoningSummary.textContent = "กำลังคิด…";
+        }
+        scrollChatToEnd();
+      }
+      const content = openAiText(delta.content);
+      if (content) {
+        if (!chat.currentBody) chat.currentBody = appendMessage("assistant", "");
+        const now = performance.now();
+        if (!chat.firstDelta) {
+          chat.firstDelta = now;
+          $("statTtft").textContent = fmtSec((chat.firstDelta - chat.startTime) / 1000);
+        }
+        chat.deltas++;
+        chat.tokens++;
+        chat.currentText += content;
+        chat.currentBody.textContent += content;
+        const span = (now - chat.firstDelta) / 1000;
+        if (span > 0.3) {
+          const tps = chat.tokens / span;
+          $("statTps").textContent = fmtSpeed(tps);
+          updateLive({
+            tps,
+            ttft: (chat.firstDelta - chat.startTime) / 1000,
+            tokens: chat.tokens,
+            source: ($("chatModel").value || "model").split("/").pop(),
+          });
+        }
+        phase.textContent = "generating…";
+        scrollChatToEnd();
+      }
+      if (choice.finish_reason) phase.textContent = `finish: ${choice.finish_reason}`;
+    }
+  }
+
+  function finalizeChatStats(totalSeconds) {
+    const chat = state.chat;
+    const usage = chat.usage || {};
+    const timings = chat.timings || {};
+    const promptN = usage.prompt_tokens ?? timings.prompt_n;
+    const outN = usage.completion_tokens ?? timings.predicted_n;
+    if (promptN != null) $("statIn").textContent = fmtNum(promptN);
+    if (outN != null) $("statOut").textContent = fmtNum(outN);
+    if (timings.prompt_per_second != null) {
+      $("statPromptTps").textContent = `${Number(timings.prompt_per_second).toFixed(1)} tok/s`;
+    } else if (usage.prompt_tokens_details?.cached_tokens != null && promptN != null) {
+      // leave as — if no prompt speed timing is reported
+    }
+    if (timings.prompt_ms != null) {
+      $("statPrompt").textContent = fmtSec(Number(timings.prompt_ms) / 1000);
+      $("promptProgressBar").style.width = "100%";
+    }
+    const ttft = chat.firstDelta
+      ? (chat.firstDelta - chat.startTime) / 1000
+      : (timings.prompt_ms != null ? Number(timings.prompt_ms) / 1000 : null);
+    if (ttft != null) $("statTtft").textContent = fmtSec(ttft);
+    let tps = timings.predicted_per_second != null ? Number(timings.predicted_per_second) : null;
+    if (!tps && outN && totalSeconds > 0) {
+      const genSpan = totalSeconds - (ttft || 0);
+      if (genSpan > 0) tps = outN / genSpan;
+    }
+    if (tps != null) $("statTps").textContent = fmtSpeed(tps);
+    if (timings.prompt_ms != null || timings.predicted_ms != null) {
+      const computeMs = Number(timings.prompt_ms || 0) + Number(timings.predicted_ms || 0);
+      const loadMs = Math.max(0, totalSeconds * 1000 - computeMs);
+      if (loadMs > 25) {
+        $("statLoad").textContent = fmtSec(loadMs / 1000);
+        $("loadProgressBar").style.width = "100%";
+      }
+    }
+    $("statTotal").textContent = fmtSec(totalSeconds);
+    updateLive({
+      tps: tps || 0,
+      ttft,
+      tokens: outN || chat.tokens || 0,
+      source: ($("chatModel").value || "model").split("/").pop(),
+    });
+  }
+
+  async function sendChat() {
+    if (state.chat.busy) return;
+    const model = $("chatModel").value;
+    const input = $("chatInput").value.trim();
+    if (!model) { toast("เลือกโมเดลก่อน", true); return; }
+    if (!input) return;
+
+    state.chat.busy = true;
+    $("chatSend").disabled = true;
+    $("chatSend2").disabled = true;
+    $("chatStop").disabled = false;
+    $("chatInput").value = "";
+    $("chatInput").style.height = "";
+    $("chatPhase").textContent = "starting…";
+    $("chatInstance").textContent = model;
+    resetChatStats();
+    $("chatPhase").textContent = "starting (llama-swap auto-load)…";
+    $("statLoad").textContent = "auto-load…";
+
+    state.chat.pinned = true;
+    appendMessage("user", input);
+    const prior = state.chat.messages.slice();
+    const userMsg = { role: "user", content: input };
+    state.chat.messages.push(userMsg);
+    state.chat.currentBody = null;
+    state.chat.currentReasoning = null;
+    state.chat.currentReasoningDetails = null;
+    state.chat.currentReasoningSummary = null;
+    state.chat.currentText = "";
+    state.chat.usage = null;
+    state.chat.timings = null;
+    state.chat.startTime = performance.now();
+    state.chat.firstDelta = 0;
+    state.chat.deltas = 0;
+    state.chat.tokens = 0;
+    state.chat.promptStart = 0;
+    state.chat.promptEnd = 0;
+
+    const payloadMessages = [];
+    const sys = $("chatSystem").value.trim();
+    if (sys) payloadMessages.push({ role: "system", content: sys });
+    payloadMessages.push(...prior, userMsg);
+
+    const payload = {
+      model,
+      messages: payloadMessages,
+      stream: true,
+      stream_options: { include_usage: true },
+      temperature: Number($("chatTemp").value) || 0,
+      top_p: Number($("chatTopP").value) || 0.95,
+      max_tokens: Number($("chatMaxTokens").value) || 1024,
+    };
+    const seedRaw = $("chatSeed").value.trim();
+    if (seedRaw !== "") payload.seed = Number(seedRaw);
+    const reasoning = $("chatReasoning").value;
+    if (reasoning) payload.reasoning = reasoning;
+    const setNum = (id, key) => {
+      const v = $(id).value.trim();
+      if (v !== "" && Number.isFinite(Number(v))) payload[key] = Number(v);
+    };
+    setNum("chatTopK", "top_k");
+    setNum("chatMinP", "min_p");
+    setNum("chatRepeat", "repeat_penalty");
+    if (sys) payload.system_prompt = sys;
+    state.chat.lastPayload = payload;
+    updateChatRequestPreview(payload);
+
+    let errorPhase = false;
+    let stopped = false;
+    state.chat.controller = new AbortController();
+    try {
+      const res = await fetch("/api/chat?source=playground", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: state.chat.controller.signal,
+      });
+      if (!res.ok) {
+        let text = "";
+        try { text = await res.text(); } catch {}
+        let msg = text || `HTTP ${res.status}`;
+        try {
+          const obj = JSON.parse(text);
+          msg = obj?.error?.message || obj?.error || msg;
+        } catch {}
+        throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        buffer = buffer.replace(/\r/g, "");
+        let idx;
+        while ((idx = buffer.indexOf("\n\n")) >= 0) {
+          const raw = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          const dataLines = [];
+          for (const line of raw.split("\n")) {
+            if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+          }
+          if (!dataLines.length) continue;
+          const joined = dataLines.join("\n").trim();
+          if (!joined || joined === "[DONE]") continue;
+          let data;
+          try { data = JSON.parse(joined); } catch { continue; }
+          handleOpenAIChunk(data);
+        }
+      }
+      if ($("chatPhase").textContent.startsWith("error")) errorPhase = true;
+      else $("chatPhase").textContent = "done";
+    } catch (e) {
+      if (e.name === "AbortError") {
+        stopped = true;
+        $("chatPhase").textContent = "stopped";
+        toast("หยุด generation แล้ว");
+      } else {
+        errorPhase = true;
+        $("chatPhase").textContent = "error";
+        toast(`Chat error: ${e.message}`, true);
+      }
+    } finally {
+      const totalSeconds = (performance.now() - state.chat.startTime) / 1000;
+      finalizeChatStats(totalSeconds);
+      const assistantText = state.chat.currentText || state.chat.currentBody?.textContent || "";
+      const reasoningText = state.chat.currentReasoning?.textContent || "";
+
+      if (state.chat.currentBody) {
+        try { renderMessageBody(state.chat.currentBody, assistantText); } catch {}
+        const wrap = state.chat.currentBody.closest(".msg");
+        if (wrap) wrap.classList.remove("streaming");
+      }
+      if (state.chat.currentReasoningDetails) {
+        state.chat.currentReasoningDetails.open = false;
+        if (state.chat.currentReasoningSummary) {
+          state.chat.currentReasoningSummary.textContent =
+            `กระบวนการคิด · ${fmtNum(reasoningText.length)} ตัวอักษร`;
+        }
+      }
+
+      if (assistantText) {
+        state.chat.messages.push({ role: "assistant", content: assistantText });
+      } else if (errorPhase || stopped) {
+        // No assistant output — don't keep an unanswered user turn in history.
+        if (reasoningText) {
+          state.chat.messages.push({ role: "assistant", content: `(${reasoningText})` });
+        } else {
+          const last = state.chat.messages[state.chat.messages.length - 1];
+          if (last && last.role === "user") state.chat.messages.pop();
+        }
+      }
+      state.chat.busy = false;
+      state.chat.controller = null;
+      $("chatSend").disabled = false;
+      $("chatSend2").disabled = false;
+      $("chatStop").disabled = true;
+      scrollChatToEnd(true);
+      refreshStatus();
+      if (state.activeTab === "api") loadUsage();
+      pollLiveFromUsage();
+    }
+  }
+
+  function stopChat() {
+    if (state.chat.controller) state.chat.controller.abort();
+    else abortGeneration();
+  }
+
+  function updateChatRequestPreview(payload) {
+    try {
+      $("chatRequestPreview").textContent = JSON.stringify(payload, null, 2);
+    } catch {
+      $("chatRequestPreview").textContent = "—";
+    }
+  }
+
+  function chatCurl() {
+    const payload = state.chat.lastPayload;
+    if (!payload) { toast("ยังไม่มี request", true); return; }
+    const base = (state.api.openaiBase || `${location.origin}/v1`).replace(/\/$/, "");
+    const auth = state.api.require_key ? `  -H "Authorization: Bearer lmsd_YOUR_KEY" \\\n` : "";
+    const curl =
+      `curl -N ${base}/chat/completions \\\n` +
+      `  -H "Content-Type: application/json" \\\n` +
+      auth +
+      `  -d '${JSON.stringify(payload).replace(/'/g, "'\\''")}'`;
+    copyText(curl);
+  }
+
+  // ------------------------------------------------------------------ benchmark
+  async function loadBenchmarks() {
+    try {
+      const res = await api("/api/benchmark");
+      state.bench.items = res.items || [];
+      renderBenchmarks();
+    } catch (e) {
+      const body = $("benchBody");
+      if (body) body.innerHTML = `<tr><td colspan="7" class="muted">โหลดผล benchmark ไม่ได้: ${esc(e.message)}</td></tr>`;
+    }
+  }
+
+  function renderBenchmarks() {
+    const body = $("benchBody");
+    if (!body) return;
+    const items = state.bench.items || [];
+    $("benchCount").textContent = items.length ? `${items.length} ผล` : "";
+    body.textContent = "";
+    if (!items.length) {
+      body.innerHTML = `<tr><td colspan="7" class="muted">ยังไม่มีผล benchmark — กด Run Benchmark ที่หน้าแชท</td></tr>`;
+      return;
+    }
+    for (const it of items) {
+      const tr = document.createElement("tr");
+      const cells = [
+        fmtTime(it.ts),
+        it.model || "—",
+        it.ttft == null ? "—" : `${Number(it.ttft).toFixed(3)}s`,
+        it.tps == null ? "—" : Number(it.tps).toFixed(1),
+        it.peak_vram_mib == null ? "—" : `${(Number(it.peak_vram_mib) / 1024).toFixed(2)} GB`,
+        it.load_time == null ? "—" : `${Number(it.load_time).toFixed(2)}s`,
+        it.output_tokens == null ? "—" : fmtNum(it.output_tokens),
+      ];
+      cells.forEach((v, i) => {
+        const td = document.createElement("td");
+        td.textContent = v;
+        if (i === 1) td.className = "model-name";
+        tr.appendChild(td);
+      });
+      tr.title = it.preview || "";
+      body.appendChild(tr);
+    }
+  }
+
+  async function runBenchmark() {
+    if (state.bench.busy) return;
+    const model = $("chatModel").value;
+    if (!model) { toast("เลือกโมเดลก่อน", true); return; }
+    state.bench.busy = true;
+    $("chatBenchmark").disabled = true;
+    $("chatBenchmark").textContent = "⏳ กำลัง benchmark…";
+    toast(`เริ่ม benchmark ${model} — อาจใช้เวลาหลายนาที`);
+    try {
+      const res = await api("/api/benchmark", {
+        method: "POST",
+        body: JSON.stringify({ model }),
+      });
+      if (res.ok) {
+        toast(`Benchmark: TTFT ${res.ttft == null ? "—" : Number(res.ttft).toFixed(3) + "s"} · ${res.tps == null ? "—" : Number(res.tps).toFixed(1) + " tok/s"} · Peak VRAM ${res.peak_vram_mib ? (Number(res.peak_vram_mib) / 1024).toFixed(2) + " GB" : "—"}`);
+      } else {
+        toast(`Benchmark ไม่สำเร็จ: ${res.error || "unknown"}`, true);
+      }
+      await Promise.all([loadBenchmarks(), refreshStatus()]);
+    } catch (e) {
+      toast(`Benchmark ไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      state.bench.busy = false;
+      $("chatBenchmark").disabled = false;
+      $("chatBenchmark").textContent = "▶ Run Benchmark";
+    }
+  }
+
+  // ------------------------------------------------------------------ API gateway
+  const fmtAgo = (ts) => {
+    if (!ts) return "—";
+    const s = Math.max(0, Date.now() / 1000 - Number(ts));
+    if (s < 60) return "just now";
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+    return `${Math.floor(s / 86400)}d ago`;
+  };
+  const fmtTime = (ts) => {
+    if (!ts) return "—";
+    const d = new Date(Number(ts) * 1000);
+    return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  };
+  const fmtDur = (n) => (n == null || isNaN(n)) ? "—" : `${Number(n).toFixed(2)} s`;
+
+  async function copyText(text) {
+    const value = String(text ?? "");
+    let ok = false;
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(value);
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      // http://LAN-IP is not a secure context — clipboard API is unavailable
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = value;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.top = "-1000px";
+        ta.style.left = "-1000px";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, value.length);
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) toast("คัดลอกแล้ว");
+    else toast("คัดลอกไม่สำเร็จ — เลือกข้อความแล้วกด Ctrl+C", true);
+  }
+
+  async function loadApi() {
+    if (state.apiBusy) return;
+    state.apiBusy = true;
+    try {
+      const d = await api("/api/keys");
+      state.api.enabled = !!d.api_enabled;
+      state.api.require_key = !!d.require_key;
+      state.api.keys = d.keys || [];
+      state.api.openaiBase = d.openai_base || `${location.origin}/v1`;
+      $("apiEnabled").checked = state.api.enabled;
+      $("apiRequireKey").checked = state.api.require_key;
+      $("apiOpenaiBase").textContent = state.api.openaiBase;
+      setBadge(
+        $("apiOverviewStatus"),
+        state.api.enabled ? (state.api.require_key ? "locked" : "open") : "off",
+        state.api.enabled ? (state.api.require_key ? "up" : "warn") : "down"
+      );
+      $("apiOverviewKeys").textContent = fmtNum(state.api.keys.length);
+      renderKeys();
+      updateApiExamples();
+    } catch (e) {
+      toast(`API settings: ${e.message}`, true);
+    } finally {
+      state.apiBusy = false;
+    }
+  }
+
+  function renderKeys() {
+    const body = $("keysBody");
+    if (!body) return;
+    body.textContent = "";
+    const keys = state.api.keys || [];
+    $("keysCount").textContent = `${keys.length} key${keys.length === 1 ? "" : "s"} · ${state.api.require_key ? "auth required" : "open access"}`;
+    if (!keys.length) {
+      body.innerHTML = `<tr><td colspan="6" class="muted">ยังไม่มีคีย์ — สร้างด้านบนได้เลย</td></tr>`;
+      return;
+    }
+    for (const k of keys) {
+      const tr = document.createElement("tr");
+      const name = document.createElement("td");
+      name.className = "model-name";
+      name.textContent = k.name;
+      const prefix = document.createElement("td");
+      const pc = document.createElement("code");
+      pc.textContent = k.prefix;
+      prefix.appendChild(pc);
+      const scope = document.createElement("td");
+      const pill = document.createElement("span");
+      pill.className = `pill ${k.scope === "full" ? "loaded" : "embedding"}`;
+      pill.textContent = k.scope;
+      scope.appendChild(pill);
+      const reqs = document.createElement("td");
+      reqs.textContent = fmtNum(k.requests);
+      const last = document.createElement("td");
+      last.className = "ctx";
+      last.textContent = fmtAgo(k.last_used);
+      const act = document.createElement("td");
+      const wrap = document.createElement("div");
+      wrap.className = "key-actions";
+      if (k.token) {
+        const copy = document.createElement("button");
+        copy.className = "btn ghost small";
+        copy.type = "button";
+        copy.textContent = "คัดลอก";
+        copy.title = "คัดลอก API key นี้";
+        copy.addEventListener("click", () => copyText(k.token));
+        wrap.appendChild(copy);
+      } else {
+        const rotate = document.createElement("button");
+        rotate.className = "btn ghost small";
+        rotate.type = "button";
+        rotate.textContent = "หมุนคีย์";
+        rotate.title = "คีย์เดิมเก็บแบบ hash เท่านั้น — สร้างคีย์ใหม่แทน";
+        rotate.addEventListener("click", () => rotateKey(k));
+        wrap.appendChild(rotate);
+      }
+      const del = document.createElement("button");
+      del.className = "btn danger small";
+      del.type = "button";
+      del.textContent = "Delete";
+      del.addEventListener("click", () => deleteKey(k));
+      wrap.appendChild(del);
+      act.appendChild(wrap);
+      tr.append(name, prefix, scope, reqs, last, act);
+      body.appendChild(tr);
+    }
+  }
+
+  async function createKey() {
+    const name = $("keyName").value.trim() || "default";
+    const scope = $("keyScope").value;
+    $("keyCreate").disabled = true;
+    try {
+      const res = await api("/api/keys", { method: "POST", body: JSON.stringify({ name, scope }) });
+      $("newKeyValue").textContent = res.token;
+      $("newKeyBox").classList.remove("hidden");
+      $("keyName").value = "";
+      toast(`สร้างคีย์ “${name}” แล้ว`);
+      await loadApi();
+    } catch (e) {
+      toast(`Create key failed: ${e.message}`, true);
+    } finally {
+      $("keyCreate").disabled = false;
+    }
+  }
+
+  async function deleteKey(k) {
+    if (!confirm(`ลบคีย์ “${k.name}” ?`)) return;
+    try {
+      await api("/api/keys/delete", { method: "POST", body: JSON.stringify({ id: k.id }) });
+      toast(`ลบคีย์ “${k.name}” แล้ว`);
+      await loadApi();
+    } catch (e) {
+      toast(`Delete failed: ${e.message}`, true);
+    }
+  }
+
+  async function rotateKey(k) {
+    if (!k || !k.id) return;
+    if (!confirm(`หมุนคีย์ “${k.name}” ?\n\nคีย์เดิมจะใช้ไม่ได้ทันที และระบบจะแสดงคีย์ใหม่ให้คัดลอก`)) return;
+    try {
+      const res = await api("/api/keys/rotate", {
+        method: "POST",
+        body: JSON.stringify({ id: k.id }),
+      });
+      $("newKeyValue").textContent = res.token || "";
+      $("newKeyBox").classList.remove("hidden");
+      toast(`หมุนคีย์ “${k.name}” แล้ว — คัดลอกคีย์ใหม่ก่อนปิด`);
+      await loadApi();
+    } catch (e) {
+      toast(`หมุนคีย์ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function logout() {
+    if (!confirm("ออกจากระบบบนอุปกรณ์นี้?")) return;
+    try {
+      await fetch("/api/logout", { method: "POST", headers: { "Content-Type": "application/json" } });
+    } catch {
+      /* ignore */
+    }
+    location.replace("/login");
+  }
+
+  async function loadAuthInfo() {
+    const pre = $("authInfoPre");
+    if (!pre) return;
+    try {
+      const d = await api("/api/auth/status");
+      const lines = [
+        `mode        : single admin password`,
+        `password    : ${d.pin ? "PIN (numeric keypad)" : "text"}`,
+        `remember    : ${d.remember_days} วัน`,
+        `fallback    : ${d.remember_hours} ชั่วโมง (ไม่เลือกจำ)`,
+        `cookie      : HttpOnly · SameSite=Lax · Secure=${location.protocol === "https:" ? "true" : "false"}`,
+        `source      : dashboard/.env`,
+      ];
+      pre.textContent = lines.join("\n");
+    } catch (e) {
+      pre.textContent = `โหลดข้อมูลความปลอดภัยไม่สำเร็จ: ${e.message}`;
+    }
+  }
+
+  async function saveApiToggle() {
+    try {
+      const res = await api("/api/keys/toggle", {
+        method: "POST",
+        body: JSON.stringify({
+          api_enabled: $("apiEnabled").checked,
+          require_key: $("apiRequireKey").checked,
+        }),
+      });
+      state.api.enabled = !!res.api_enabled;
+      state.api.require_key = !!res.require_key;
+      toast(`API ${state.api.enabled ? "enabled" : "disabled"} · key ${state.api.require_key ? "required" : "optional"}`);
+      renderKeys();
+      updateApiExamples();
+    } catch (e) {
+      toast(`Update failed: ${e.message}`, true);
+      loadApi();
+    }
+  }
+
+  async function loadUsage() {
+    if (state.usageBusy) return;
+    state.usageBusy = true;
+    try {
+      const params = new URLSearchParams({
+        range: state.api.range,
+        key: state.api.key || "all",
+      });
+      const d = await api(`/api/usage?${params.toString()}`);
+      renderUsage(d);
+    } catch (e) {
+      toast(`Usage: ${e.message}`, true);
+    } finally {
+      state.usageBusy = false;
+    }
+  }
+
+  function renderUsageKeyFilter(d) {
+    const sel = $("usageKey");
+    const keys = Array.isArray(d.keys) ? d.keys : [];
+    const selected = d.key || "all";
+    state.api.key = selected;
+    if (sel) {
+      const sig = keys.map((k) => `${k.id}:${k.requests}`).join("|");
+      const focused = document.activeElement === sel;
+      if (sel.dataset.sig !== sig && !focused) {
+        sel.textContent = "";
+        const allOpt = document.createElement("option");
+        allOpt.value = "all";
+        allOpt.textContent = "ทุก API / key (รวม)";
+        sel.appendChild(allOpt);
+        const labelCount = new Map();
+        for (const k of keys) {
+          const base = k.label || k.key_name || "key";
+          labelCount.set(base, (labelCount.get(base) || 0) + 1);
+        }
+        for (const k of keys) {
+          const opt = document.createElement("option");
+          opt.value = k.id;
+          const base = k.label || k.key_name || "key";
+          const suffix = labelCount.get(base) > 1 && k.key_id
+            ? ` #${String(k.key_id).replace(/^key_/, "").slice(-4)}`
+            : "";
+          opt.textContent = `${base}${suffix} · ${fmtNum(k.requests)} req`;
+          sel.appendChild(opt);
+        }
+        sel.dataset.sig = sig;
+      }
+      sel.value = selected;
+      if (sel.value !== selected) sel.value = "all";
+    }
+
+    const note = $("usageScopeNote");
+    if (note) {
+      if (selected === "all") {
+        note.textContent = "กราฟและตัวเลขด้านบนแสดงแบบรวมทุก API / key — เลือกคีย์จากเมนูเพื่อดูเฉพาะคีย์นั้น";
+      } else {
+        const hit = keys.find((k) => k.id === selected);
+        const label = hit?.label || hit?.key_name || selected;
+        note.textContent = `กำลังแสดงเฉพาะ “${label}” — ตาราง By API / key ยังแสดงทุกคีย์เพื่อเปรียบเทียบ`;
+      }
+    }
+    const title = $("usageChartTitle");
+    if (title) {
+      const hit = keys.find((k) => k.id === selected);
+      const scope = selected === "all"
+        ? "ทุก API / key"
+        : `เฉพาะ ${hit?.label || hit?.key_name || "key ที่เลือก"}`;
+      title.textContent = `Daily requests (30 days) · ${scope}`;
+    }
+  }
+
+  function renderUsage(d) {
+    renderUsageKeyFilter(d);
+    const t = d.totals || {};
+    $("usageRequests").textContent = fmtNum(t.requests);
+    $("usageIn").textContent = fmtNum(t.input_tokens);
+    $("usageOut").textContent = fmtNum(t.output_tokens);
+    $("usageTotal").textContent = fmtNum(t.total_tokens);
+    $("usageTps").textContent = t.avg_tps == null ? "—" : `${Number(t.avg_tps).toFixed(1)} tok/s`;
+    $("usageTtft").textContent = t.avg_ttft == null ? "—" : `${Number(t.avg_ttft).toFixed(3)} s`;
+    $("usageGenTime").textContent = fmtDur(t.generation_seconds);
+    $("usageLoadTime").textContent = fmtDur(t.load_seconds);
+    $("usageFailed").textContent = fmtNum(t.failed);
+    const ov = $("apiOverviewUsage");
+    if (ov) ov.textContent = `${fmtNum(t.requests)} req · ${fmtNum(t.total_tokens)} tok`;
+
+    const chart = $("usageChart");
+    if (chart) {
+      chart.textContent = "";
+      const days = d.by_day || [];
+      const maxReq = Math.max(1, ...days.map((x) => Number(x.requests) || 0));
+      days.forEach((day, i) => {
+        const col = document.createElement("div");
+        col.className = "chart-col";
+        col.title = `${day.date}: ${day.requests} req · ${fmtNum(day.input_tokens)} in / ${fmtNum(day.output_tokens)} out`;
+        const bar = document.createElement("div");
+        bar.className = "chart-bar";
+        const h = (Number(day.requests) || 0) / maxReq * 100;
+        bar.style.height = `${Math.max(2, h)}%`;
+        bar.style.opacity = Number(day.requests) ? "1" : ".25";
+        const label = document.createElement("div");
+        label.className = "chart-label";
+        label.textContent = i % 5 === 0 ? day.date.slice(5) : "";
+        col.append(bar, label);
+        chart.appendChild(col);
+      });
+    }
+
+    const mb = $("usageModels");
+    if (mb) {
+      mb.textContent = "";
+      const models = d.by_model || [];
+      if (!models.length) {
+        mb.innerHTML = `<tr><td colspan="7" class="muted">ยังไม่มีข้อมูลในช่วงนี้</td></tr>`;
+      }
+      for (const m of models) {
+        const tr = document.createElement("tr");
+        const cells = [
+          m.model,
+          fmtNum(m.requests),
+          fmtNum(m.input_tokens),
+          fmtNum(m.output_tokens),
+          m.avg_tps == null ? "—" : `${Number(m.avg_tps).toFixed(1)}`,
+          m.avg_ttft == null ? "—" : `${Number(m.avg_ttft).toFixed(3)}`,
+          fmtNum(m.failed),
+        ];
+        cells.forEach((v, idx) => {
+          const td = document.createElement("td");
+          td.textContent = v;
+          if (idx === 0) td.className = "model-name";
+          tr.appendChild(td);
+        });
+        mb.appendChild(tr);
+      }
+    }
+
+    const kb = $("usageKeys");
+    if (kb) {
+      kb.textContent = "";
+      const keys = d.by_key || [];
+      if (!keys.length) {
+        kb.innerHTML = `<tr><td colspan="8" class="muted">ยังไม่มีข้อมูลในช่วงนี้</td></tr>`;
+      }
+      for (const k of keys) {
+        const tr = document.createElement("tr");
+        if (k.key_id) tr.title = k.key_id;
+        tr.style.cursor = "pointer";
+        tr.addEventListener("click", () => {
+          const next = k.id || "all";
+          state.api.key = next;
+          const sel = $("usageKey");
+          if (sel) sel.value = next;
+          loadUsage();
+          $("usageChart")?.scrollIntoView({ block: "center", behavior: "smooth" });
+          toast(`กรองเฉพาะ ${k.label || k.key_name || "key"} แล้ว`);
+        });
+        const cells = [
+          k.label || k.key_name || "—",
+          k.scope || "—",
+          fmtNum(k.requests),
+          fmtNum(k.input_tokens),
+          fmtNum(k.output_tokens),
+          k.avg_tps == null ? "—" : `${Number(k.avg_tps).toFixed(1)}`,
+          k.avg_ttft == null ? "—" : `${Number(k.avg_ttft).toFixed(3)}`,
+          fmtNum(k.failed),
+        ];
+        cells.forEach((v, idx) => {
+          const td = document.createElement("td");
+          td.textContent = v;
+          if (idx === 0) td.className = "model-name";
+          tr.appendChild(td);
+        });
+        kb.appendChild(tr);
+      }
+    }
+
+    const rb = $("usageRecent");
+    if (rb) {
+      rb.textContent = "";
+      const recent = d.recent || [];
+      if (!recent.length) {
+        rb.innerHTML = `<tr><td colspan="10" class="muted">ยังไม่มี request</td></tr>`;
+      }
+      for (const r of recent) {
+        const tr = document.createElement("tr");
+        const keyLabel = r.key_label || r.key_name || (
+          (r.key_scope === "dashboard" || r.source === "playground")
+            ? "Playground (dashboard)"
+            : "Anonymous / no key"
+        );
+        const vals = [
+          fmtTime(r.ts),
+          r.source || "—",
+          r.model || "—",
+          keyLabel,
+          fmtNum(r.input_tokens),
+          fmtNum(r.output_tokens),
+          r.tps == null ? "—" : Number(r.tps).toFixed(1),
+          r.ttft == null ? "—" : `${Number(r.ttft).toFixed(3)}s`,
+          r.load_time == null ? "—" : `${Number(r.load_time).toFixed(2)}s`,
+        ];
+        vals.forEach((v, idx) => {
+          const td = document.createElement("td");
+          td.textContent = v;
+          if (idx === 0) td.className = "ctx";
+          if (idx === 2) td.className = "model-name";
+          tr.appendChild(td);
+        });
+        const st = document.createElement("td");
+        const pill = document.createElement("span");
+        pill.className = `pill ${r.status === "ok" ? "loaded" : "bad"}`;
+        pill.textContent = r.status || "ok";
+        st.appendChild(pill);
+        tr.appendChild(st);
+        rb.appendChild(tr);
+      }
+    }
+  }
+
+  function updateApiExamples() {
+    const open = state.api.openaiBase || `${location.origin}/v1`;
+    const auth = state.api.require_key ? '  -H "Authorization: Bearer lmsd_YOUR_KEY" \\\n' : "";
+    const el = $("apiExampleOpenai");
+    if (!el) return;
+    el.textContent =
+      `curl -N ${open}/chat/completions \\\n` +
+      `  -H "Content-Type: application/json" \\\n` +
+      auth +
+      `  -d '{"model":"gemma-4-e4b-it","messages":[{"role":"user","content":"Hello"}],"stream":true,"stream_options":{"include_usage":true}}'`;
+  }
+
+  // ------------------------------------------------------------------ Hugging Face downloads
+  const HF_RECOMMENDED = {
+    model: [
+      "unsloth/gemma-4-26B-A4B-it-GGUF",
+      "unsloth/Qwen3.5-9B-GGUF",
+      "bartowski/Llama-3.3-70B-Instruct-GGUF",
+      "unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF",
+      "bartowski/Mistral-Nemo-Instruct-2407-GGUF",
+    ],
+    checkpoint: [
+      "SG161222/RealVisXL_V5.0",
+      "RunDiffusion/Juggernaut-XL-v9",
+      "Lykon/dreamshaper-xl-v2-turbo",
+      "stabilityai/stable-diffusion-xl-base-1.0",
+      "Runware/Pony_Diffusion_V6_XL",
+      "Laxhar/noobai-XL-1.1",
+      "OnomaAIResearch/Illustrious-xl-early-release-v0",
+      "Kandoo/Juggernaut-XL-Ragnarok",
+    ],
+  };
+
+  function hfKindLabel() {
+    return state.hf.kind === "checkpoint" ? "โมเดลภาพ" : "LLM";
+  }
+
+  function setHfKind(kind) {
+    state.hf.kind = kind === "checkpoint" ? "checkpoint" : "model";
+    try { localStorage.setItem("lmstudio.hf.kind", state.hf.kind); } catch {}
+    document.querySelectorAll("#hfKind .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.kind === state.hf.kind);
+    });
+    const cp = state.hf.kind === "checkpoint";
+    $("hfSearchTitle").textContent = cp ? "ค้นหาโมเดลภาพจาก Hugging Face" : "ค้นหาโมเดล LLM จาก Hugging Face";
+    $("hfSearchHint").textContent = cp
+      ? "กรองเฉพาะไฟล์ .safetensors ระดับบนสุด • ดาวน์โหลดลง ComfyUI/models/checkpoints • SDXL fp16 ~7 GB"
+      : "กรองเฉพาะไฟล์ .gguf • แสดงขนาดและความเข้ากันได้กับ VRAM 12 GB • แนะนำ Q4_K_M";
+    $("hfQuery").placeholder = cp
+      ? "ค้นหา เช่น sdxl, pony, illustrious, juggernaut…"
+      : "ค้นหา เช่น gemma, qwen, llama, deepseek…";
+    $("hfManualUrl").placeholder = cp
+      ? "https://huggingface.co/user/repo/resolve/main/model.safetensors"
+      : "https://huggingface.co/user/repo/resolve/main/model-Q4_K_M.gguf";
+    state.hf.results = [];
+    state.hf.repo = null;
+    state.hf.files = [];
+    $("hfResults").innerHTML = `<p class="muted">พิมพ์คำค้นหรือกดปุ่มด้านบน</p>`;
+    $("hfRepoTitle").textContent = cp ? "ไฟล์โมเดลภาพ" : "ไฟล์โมเดล";
+    $("hfRepoHint").textContent = cp
+      ? "เลือก repo เพื่อดูไฟล์ .safetensors ที่ใช้ได้"
+      : "เลือก repo จากผลค้นหาเพื่อดูไฟล์ .gguf";
+    $("hfFiles").innerHTML = `<p class="muted">ยังไม่ได้เลือก repo</p>`;
+    $("hfRepoLink").classList.add("hidden");
+    ensureHfRecommended(true);
+  }
+
+  function ensureHfRecommended(force = false) {
+    const box = $("hfRecommended");
+    if (!box) return;
+    if (!force && box.dataset.kind === state.hf.kind && box.childElementCount) return;
+    box.dataset.kind = state.hf.kind;
+    box.textContent = "";
+    for (const repo of HF_RECOMMENDED[state.hf.kind] || []) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip";
+      chip.textContent = repo.split("/")[1].replace(/-GGUF$/i, "");
+      chip.title = repo;
+      chip.addEventListener("click", () => openHfRepo(repo));
+      box.appendChild(chip);
+    }
+  }
+
+  async function hfSearch() {
+    const q = $("hfQuery").value.trim();
+    if (!q) { toast("พิมพ์คำค้นก่อน", true); return; }
+    const parsed = parseHfUrl(q);
+    if (parsed) { handleManualHf(q); return; }
+    if (state.hf.searching) return;
+    state.hf.searching = true;
+    $("hfSearchBtn").disabled = true;
+    $("hfSearchBtn").textContent = "กำลังค้นหา…";
+    $("hfResults").innerHTML = `<p class="muted">กำลังค้นหา “${esc(q)}” บน Hugging Face…</p>`;
+    try {
+      const res = await api(`/api/hf/search?q=${encodeURIComponent(q)}&limit=24&kind=${state.hf.kind}`);
+      state.hf.results = res.items || [];
+      renderHfResults();
+    } catch (e) {
+      $("hfResults").innerHTML = `<p class="muted">ค้นหาไม่สำเร็จ: ${esc(e.message)}</p>`;
+    } finally {
+      state.hf.searching = false;
+      $("hfSearchBtn").disabled = false;
+      $("hfSearchBtn").textContent = "ค้นหา";
+    }
+  }
+
+  function renderHfResults() {
+    const box = $("hfResults");
+    if (!box) return;
+    box.textContent = "";
+    const items = state.hf.results || [];
+    if (!items.length) {
+      box.innerHTML = `<p class="muted">ไม่พบโมเดล GGUF ที่ตรงกับคำค้น</p>`;
+      return;
+    }
+    for (const it of items) {
+      const card = document.createElement("div");
+      card.className = "hf-card";
+      const id = document.createElement("div");
+      id.className = "hf-id";
+      id.textContent = it.id;
+      const meta = document.createElement("div");
+      meta.className = "hf-meta";
+      meta.textContent = `⬇ ${fmtCount(it.downloads)} · ♥ ${fmtCount(it.likes)}`;
+      const tags = document.createElement("div");
+      tags.className = "hf-tags";
+      for (const t of (it.tags || []).slice(0, 5)) {
+        const tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = t;
+        tags.appendChild(tag);
+      }
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      const view = document.createElement("button");
+      view.type = "button";
+      view.className = "btn small";
+      view.textContent = "ดูไฟล์ .gguf";
+      view.addEventListener("click", () => openHfRepo(it.id));
+      const open = document.createElement("a");
+      open.className = "btn ghost small";
+      open.href = it.url;
+      open.target = "_blank";
+      open.rel = "noopener";
+      open.textContent = "HF ↗";
+      actions.append(view, open);
+      card.append(id, meta, tags, actions);
+      box.appendChild(card);
+    }
+  }
+
+  async function openHfRepo(repo) {
+    if (!repo || state.hf.loadingRepo) return;
+    state.hf.loadingRepo = true;
+    state.hf.repo = repo;
+    $("hfRepoTitle").textContent = repo;
+    $("hfRepoHint").textContent = "กำลังโหลดรายการไฟล์…";
+    $("hfFiles").innerHTML = `<p class="muted">กำลังโหลด…</p>`;
+    $("hfRepoLink").classList.add("hidden");
+    try {
+      const res = await api(`/api/hf/repo?repo=${encodeURIComponent(repo)}&kind=${state.hf.kind}`);
+      state.hf.files = res.files || [];
+      const cp = state.hf.kind === "checkpoint";
+      $("hfRepoTitle").textContent = repo;
+      $("hfRepoHint").textContent = cp
+        ? `${state.hf.files.length} ไฟล์ .safetensors (ใช้ได้กับ ComfyUI) · เทียบ VRAM ${res.gpu_total_gib || 12} GB`
+        : `${state.hf.files.length} ไฟล์ .gguf · เทียบ VRAM ${res.gpu_total_gib || 12} GB`;
+      const link = $("hfRepoLink");
+      link.href = res.url || `https://huggingface.co/${repo}`;
+      link.classList.remove("hidden");
+      renderHfFiles();
+      $("hfFiles").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (e) {
+      $("hfRepoHint").textContent = "โหลดรายการไฟล์ไม่สำเร็จ";
+      $("hfFiles").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+    } finally {
+      state.hf.loadingRepo = false;
+    }
+  }
+
+  function renderHfFiles() {
+    const box = $("hfFiles");
+    if (!box) return;
+    box.textContent = "";
+    const files = state.hf.files || [];
+    if (!files.length) {
+      box.innerHTML = `<p class="muted">ไม่พบไฟล์ .gguf ใน repo นี้</p>`;
+      return;
+    }
+    for (const f of files) {
+      const row = document.createElement("div");
+      row.className = `hf-file${f.recommended ? " recommended" : ""}`;
+      const left = document.createElement("div");
+      const name = document.createElement("div");
+      name.className = "hf-name";
+      name.textContent = f.path || f.name;
+      const sub = document.createElement("div");
+      sub.className = "hf-sub";
+      sub.textContent = [
+        f.quant || "gguf",
+        f.split ? "split (หลายไฟล์)" : null,
+      ].filter(Boolean).join(" · ");
+      left.append(name, sub);
+      if (f.recommended) {
+        const star = document.createElement("span");
+        star.className = "pill good";
+        star.textContent = state.hf.kind === "checkpoint" ? "★ แนะนำ (SDXL fp16)" : "★ Q4_K_M แนะนำ";
+        star.style.marginTop = "5px";
+        left.appendChild(star);
+      }
+
+      const right = document.createElement("div");
+      right.className = "hf-right";
+      const size = document.createElement("span");
+      size.className = "hf-size";
+      size.textContent = f.size ? `${f.gb} GB` : "—";
+      const fit = document.createElement("span");
+      fit.className = `pill ${f.fit_class || "warn"}`;
+      fit.textContent = f.fit_label || "—";
+      fit.title = "เทียบกับการ์ด RTX 3060 12 GB";
+      right.append(size, fit);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn small";
+      btn.textContent = f.split ? "split — ไม่รองรับ" : "ดาวน์โหลด";
+      btn.disabled = !!f.split;
+      btn.addEventListener("click", () => downloadHf(state.hf.repo, f.path));
+      right.appendChild(btn);
+      row.append(left, right);
+      box.appendChild(row);
+    }
+  }
+
+  const HF_DEST_LABELS = {
+    checkpoint: "ComfyUI/models/checkpoints",
+    unet: "ComfyUI/models/diffusion_models",
+    text_encoder: "ComfyUI/models/text_encoders",
+    vae: "ComfyUI/models/vae",
+    lora: "ComfyUI/models/loras",
+    model: "~/.lmstudio/models",
+  };
+
+  async function downloadHf(repo, file, kind) {
+    if (!repo || !file) return;
+    const k = kind || state.hf.kind;
+    try {
+      const res = await api("/api/hf/download", {
+        method: "POST",
+        body: JSON.stringify({ repo, file, kind: k }),
+      });
+      const job = res.job || {};
+      const dest = HF_DEST_LABELS[k] || "~/.lmstudio/models";
+      toast(`เริ่มดาวน์โหลด ${file.split("/").pop()} → ${dest}`);
+      if (job.job_id) {
+        state.hf.hidden.delete(job.job_id);
+        saveHfHidden();
+      }
+      await loadHfJobs();
+      setTab("downloads");
+    } catch (e) {
+      toast(`ดาวน์โหลดไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function resumeUrlJob(j) {
+    try {
+      const res = await api("/api/download/url", {
+        method: "POST",
+        body: JSON.stringify({ url: j.url, kind: j.kind || "checkpoint" }),
+      });
+      if (res.job?.job_id) { state.hf.hidden.delete(res.job.job_id); saveHfHidden(); }
+      await loadHfJobs();
+    } catch (e) {
+      toast(`ทำต่อไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  function parseHfUrl(text) {
+    let s = String(text || "").trim();
+    if (!s) return null;
+    if (/^[\w.\-]+\/[\w.\-]+$/.test(s)) return { repo: s, file: null };
+    if (!/^https?:\/\//i.test(s)) s = "https://" + s;
+    let u;
+    try { u = new URL(s); } catch { return null; }
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (host !== "huggingface.co" && host !== "hf.co") return null;
+    const parts = u.pathname.split("/").filter(Boolean).map((p) => decodeURIComponent(p));
+    if (parts.length < 2) return null;
+    const repo = `${parts[0]}/${parts[1]}`;
+    const marker = parts.findIndex((p) => p === "resolve" || p === "blob" || p === "tree");
+    let file = null;
+    if (marker >= 0 && parts.length > marker + 2) {
+      file = parts.slice(marker + 2).join("/");
+    }
+    return { repo, file };
+  }
+
+  async function handleManualHf(text) {
+    const raw = String(text || "").trim();
+    if (!raw) { toast("วาง URL ก่อน", true); return; }
+    const kindSel = $("hfManualKind") ? $("hfManualKind").value : "auto";
+    const parsed = parseHfUrl(raw);
+    if (kindSel !== "auto") {
+      if (parsed && parsed.file) {
+        await downloadHf(parsed.repo, parsed.file, kindSel);
+        return;
+      }
+      if (parsed && !parsed.file) {
+        await openHfRepo(parsed.repo);
+        toast("URL ไม่มีชื่อไฟล์ — เลือกไฟล์จากรายการใน repo นั้น");
+        return;
+      }
+      try {
+        const res = await api("/api/download/url", {
+          method: "POST",
+          body: JSON.stringify({ url: raw, kind: kindSel }),
+        });
+        toast(`เริ่มดาวน์โหลด ${res.job?.file || ""} → ${HF_DEST_LABELS[kindSel] || ""}`);
+        if (res.job?.job_id) { state.hf.hidden.delete(res.job.job_id); saveHfHidden(); }
+        await loadHfJobs();
+      } catch (e) {
+        toast(`ดาวน์โหลดไม่สำเร็จ: ${e.message}`, true);
+      }
+      return;
+    }
+    if (!parsed) {
+      const k = state.hf.kind === "checkpoint" ? "checkpoint" : "model";
+      try {
+        const res = await api("/api/download/url", {
+          method: "POST",
+          body: JSON.stringify({ url: raw, kind: k }),
+        });
+        toast(`เริ่มดาวน์โหลด ${res.job?.file || ""} → ${HF_DEST_LABELS[k] || ""}`);
+        if (res.job?.job_id) { state.hf.hidden.delete(res.job.job_id); saveHfHidden(); }
+        await loadHfJobs();
+      } catch (e) {
+        toast(`ดาวน์โหลดไม่สำเร็จ: ${e.message}`, true);
+      }
+      return;
+    }
+    const cp = state.hf.kind === "checkpoint";
+    if (parsed.file) {
+      const okExt = cp
+        ? /\.(safetensors|ckpt|pt|pth)$/i.test(parsed.file)
+        : /\.gguf$/i.test(parsed.file);
+      if (!okExt) {
+        toast(
+          `โหมด ${hfKindLabel()} ต้องการไฟล์ ${cp ? ".safetensors / .ckpt" : ".gguf"} — สลับโหมดหรือแก้ URL`,
+          true
+        );
+        return;
+      }
+      await downloadHf(parsed.repo, parsed.file);
+      return;
+    }
+    await openHfRepo(parsed.repo);
+    toast("ไม่มีชื่อไฟล์ใน URL — เลือกไฟล์ .gguf จากรายการ");
+  }
+
+  let lastCompletedCheckpoints = "";
+  async function loadHfJobs() {
+    try {
+      const res = await api("/api/hf/jobs");
+      state.hf.jobs = res.jobs || [];
+      renderHfJobs();
+      const done = state.hf.jobs
+        .filter((j) => ["checkpoint", "unet", "text_encoder", "vae", "lora"].includes(j.kind) && j.status === "completed")
+        .map((j) => j.job_id)
+        .sort()
+        .join(",");
+      if (done !== lastCompletedCheckpoints) {
+        lastCompletedCheckpoints = done;
+        if (state.activeTab === "images") loadImageModels();
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const HF_STATUS = {
+    queued: ["รอคิว", "warn"],
+    downloading: ["กำลังดาวน์โหลด", "up"],
+    paused: ["หยุดชั่วคราว", "warn"],
+    completed: ["เสร็จสิ้น", "good"],
+    failed: ["ล้มเหลว", "bad"],
+    canceled: ["ยกเลิก", "bad"],
+  };
+
+  function renderHfJobs() {
+    const box = $("hfJobs");
+    if (!box) return;
+    const jobs = (state.hf.jobs || []).filter((j) => !state.hf.hidden.has(j.job_id));
+    $("hfJobsCount").textContent = jobs.length ? `${jobs.length} งาน` : "";
+    box.textContent = "";
+    if (!jobs.length) {
+      box.innerHTML = `<p class="muted">ยังไม่มีงานดาวน์โหลด</p>`;
+      return;
+    }
+    for (const j of jobs) {
+      const status = j.status || "queued";
+      const [label, cls] = HF_STATUS[status] || [status, ""];
+      const item = document.createElement("div");
+      item.className = "download-item";
+
+      const head = document.createElement("div");
+      head.className = "download-head";
+      const name = document.createElement("span");
+      name.className = "mono";
+      name.textContent = (j.file || "").split("/").pop() || j.file || "file";
+      name.title = `${j.repo}/${j.file}`;
+      const pill = document.createElement("span");
+      pill.className = `pill ${cls}`;
+      pill.textContent = label;
+      const kindPill = document.createElement("span");
+      kindPill.className = `pill ${j.kind === "model" ? "loaded" : "embedding"}`;
+      kindPill.textContent = { checkpoint: "ภาพ", unet: "UNET", text_encoder: "TextEnc", vae: "VAE", lora: "LoRA" }[j.kind] || "LLM";
+      head.append(name, kindPill, pill);
+
+      const meta = document.createElement("div");
+      meta.className = "download-meta";
+      const total = Number(j.total_bytes || 0);
+      const done = Number(j.downloaded_bytes || 0);
+      const pct = total ? clamp((done / total) * 100, 0, 100) : 0;
+      const speed = Number(j.speed_bps || 0);
+      meta.textContent = [
+        j.repo,
+        `${fmtBytes(done)}${total ? ` / ${fmtBytes(total)}` : ""}`,
+        speed > 0 ? `${(speed / (1024 * 1024)).toFixed(2)} MB/s` : null,
+        status === "downloading" && j.eta != null ? `ETA ${fmtEta(j.eta)}` : null,
+        status === "failed" && j.error ? `⚠ ${j.error}` : null,
+      ].filter(Boolean).join(" · ");
+
+      const bar = document.createElement("div");
+      bar.className = "bar";
+      const fill = document.createElement("i");
+      fill.style.width = `${status === "completed" ? 100 : pct}%`;
+      bar.appendChild(fill);
+
+      const actions = document.createElement("div");
+      actions.className = "quick";
+      if (status === "queued" || status === "downloading") {
+        const stop = document.createElement("button");
+        stop.type = "button";
+        stop.className = "btn danger-ghost small";
+        stop.textContent = "หยุด";
+        stop.addEventListener("click", () => cancelHf(j.job_id));
+        actions.appendChild(stop);
+      } else if (status === "paused") {
+        const resume = document.createElement("button");
+        resume.type = "button";
+        resume.className = "btn small";
+        resume.textContent = "ทำต่อ";
+        resume.addEventListener("click", () => { if (j.url) resumeUrlJob(j); else downloadHf(j.repo, j.file, j.kind); });
+        const hide = document.createElement("button");
+        hide.type = "button";
+        hide.className = "btn ghost small";
+        hide.textContent = "ซ่อน";
+        hide.addEventListener("click", () => hideHfJob(j.job_id));
+        actions.append(resume, hide);
+      } else if (status === "failed" || status === "canceled") {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "btn small";
+        retry.textContent = "ลองใหม่";
+        retry.addEventListener("click", () => { if (j.url) resumeUrlJob(j); else downloadHf(j.repo, j.file, j.kind); });
+        const hide = document.createElement("button");
+        hide.type = "button";
+        hide.className = "btn ghost small";
+        hide.textContent = "ซ่อน";
+        hide.addEventListener("click", () => hideHfJob(j.job_id));
+        actions.append(retry, hide);
+      } else {
+        if (["checkpoint", "unet", "text_encoder", "vae", "lora"].includes(j.kind) && status === "completed") {
+          const go = document.createElement("button");
+          go.type = "button";
+          go.className = "btn small";
+          go.textContent = "ไปที่รูปภาพ";
+          go.addEventListener("click", () => setTab("images"));
+          actions.appendChild(go);
+        }
+        const hide = document.createElement("button");
+        hide.type = "button";
+        hide.className = "btn ghost small";
+        hide.textContent = "ซ่อน";
+        hide.addEventListener("click", () => hideHfJob(j.job_id));
+        actions.appendChild(hide);
+      }
+
+      item.append(head, meta, bar, actions);
+      box.appendChild(item);
+    }
+  }
+
+  function saveHfHidden() {
+    try { localStorage.setItem("lmstudio.hf.hidden", JSON.stringify([...state.hf.hidden])); } catch {}
+  }
+
+  function hideHfJob(id) {
+    state.hf.hidden.add(id);
+    saveHfHidden();
+    renderHfJobs();
+  }
+
+  async function cancelHf(jobId) {
+    try {
+      await api("/api/hf/cancel", { method: "POST", body: JSON.stringify({ job_id: jobId }) });
+      toast("หยุดดาวน์โหลดแล้ว — กดทำต่อเพื่อ resume");
+      await loadHfJobs();
+    } catch (e) {
+      toast(`หยุดไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  function clearHfFinished() {
+    for (const j of state.hf.jobs || []) {
+      if (["completed", "failed", "canceled"].includes(j.status)) state.hf.hidden.add(j.job_id);
+    }
+    saveHfHidden();
+    renderHfJobs();
+    toast("ล้างงานที่จบแล้ว");
+  }
+
+  // ------------------------------------------------------------------ images
+  async function loadImageModels() {
+    try {
+      const res = await api("/api/images/models");
+      state.images.models = res.models || [];
+      state.images.dir = res.checkpoints_dir || "";
+      setBadge(
+        $("imgStatus"),
+        res.ok ? `ComfyUI: online · ${state.images.models.length} model(s)` : `ComfyUI: offline`,
+        res.ok ? "up" : "down"
+      );
+      try {
+        const cres = await api("/api/images/components");
+        state.images.components = cres.components || {};
+        state.images.dirs = cres.dirs || {};
+      } catch {
+        state.images.components = {};
+      }
+      renderImageModels();
+      renderImageModelManager();
+      renderComponentSelects();
+      renderComponentManager();
+      applyArch($("imgArch") ? $("imgArch").value : "sdxl", false);
+    } catch (e) {
+      setBadge($("imgStatus"), `ComfyUI: ${e.message}`, "down");
+    }
+  }
+
+  function renderImageModelManager() {
+    const box = $("imgModelsList");
+    if (!box) return;
+    const models = state.images.models || [];
+    const count = $("imgModelsCount");
+    if (count) count.textContent = models.length ? `${models.length} โมเดล` : "";
+    const dir = $("imgModelsDir");
+    if (dir) dir.textContent = state.images.dir || "ComfyUI/models/checkpoints";
+    box.textContent = "";
+    if (!models.length) {
+      box.innerHTML = `<p class="muted">ยังไม่มีโมเดลภาพ — กด “ดาวน์โหลดโมเดลภาพ” เพื่อเพิ่ม</p>`;
+      return;
+    }
+    for (const m of models) {
+      const row = document.createElement("div");
+      row.className = "hf-file";
+      const left = document.createElement("div");
+      const name = document.createElement("div");
+      name.className = "hf-name";
+      name.textContent = m.name || m.id;
+      const sub = document.createElement("div");
+      sub.className = "hf-sub";
+      sub.textContent = `${fmtBytes(m.size)} · พร้อมใช้กับ CheckpointLoaderSimple`;
+      left.append(name, sub);
+      const right = document.createElement("div");
+      right.className = "hf-right";
+      const pill = document.createElement("span");
+      pill.className = "pill good";
+      pill.textContent = "พร้อมใช้";
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "btn danger-ghost small";
+      del.textContent = "ลบ";
+      del.addEventListener("click", () => deleteImageModel(m.name || m.id));
+      right.append(pill, del);
+      row.append(left, right);
+      box.appendChild(row);
+    }
+  }
+
+  async function deleteImageModel(name) {
+    if (!name) return;
+    if (!confirm(`ลบโมเดลภาพ “${name}” ออกจากดิสก์ถาวร?\n\nไม่สามารถกู้คืนได้`)) return;
+    try {
+      const res = await api("/api/images/delete", {
+        method: "POST",
+        body: JSON.stringify({ name }),
+      });
+      toast(`ลบ ${name} แล้ว · คืนพื้นที่ ${res.freed_gb ?? "?"} GB`);
+      await loadImageModels();
+      loadComfySettings();
+    } catch (e) {
+      toast(`ลบโมเดลภาพไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function deleteGalleryImage(name) {
+    if (!name) return;
+    if (!confirm(`ลบรูป “${name}” ออกจากแกลเลอรีและดิสก์ถาวร?\n\nไม่สามารถกู้คืนได้`)) return;
+    try {
+      const res = await api("/api/images/delete-file", {
+        method: "POST",
+        body: JSON.stringify({ name }),
+      });
+      toast(`ลบรูปแล้ว · คืนพื้นที่ ${res.freed_gb ?? "?"} GB`);
+      await loadImages();
+    } catch (e) {
+      toast(`ลบรูปไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  function openImageDownloads() {
+    setHfKind("checkpoint");
+    setTab("downloads");
+    toast("เลือก repo โมเดลภาพด้านล่าง แล้วกดดาวน์โหลด — ไฟล์จะลง ComfyUI ทันที");
+  }
+
+  function renderImageModels() {
+    const sel = $("imgModel");
+    const prev = sel.value;
+    sel.textContent = "";
+    if (!state.images.models.length) {
+      const o = document.createElement("option");
+      o.value = "";
+      o.textContent = "— ยังไม่มีโมเดลภาพ —";
+      sel.append(o);
+      return;
+    }
+    for (const m of state.images.models) {
+      const o = document.createElement("option");
+      o.value = m.id;
+      o.textContent = `${m.name} · ${fmtBytes(m.size)}`;
+      sel.append(o);
+    }
+    if (prev && state.images.models.some((m) => m.id === prev)) sel.value = prev;
+  }
+
+  function applyArch(arch, setDefaults = true) {
+    const flux = arch === "flux3";
+    const ff = $("imgFluxFields");
+    if (ff) ff.classList.toggle("hidden", !flux);
+    const mf = $("imgModelField");
+    if (mf) mf.classList.toggle("hidden", flux);
+    if (setDefaults) {
+      if (flux) {
+        $("imgSteps").value = 8;
+        $("imgCfg").value = 1;
+        $("imgSampler").value = "er_sde";
+        $("imgScheduler").value = "simple";
+      } else {
+        $("imgSteps").value = 28;
+        $("imgCfg").value = 6;
+        $("imgSampler").value = "dpmpp_2m";
+        $("imgScheduler").value = "karras";
+      }
+    }
+  }
+
+  function fillComponentSelect(id, items, preferredName) {
+    const sel = $(id);
+    if (!sel) return;
+    const prev = sel.value;
+    sel.textContent = "";
+    for (const m of items || []) {
+      const o = document.createElement("option");
+      o.value = m.name || m.id;
+      o.textContent = `${m.name || m.id} · ${fmtBytes(m.size)}`;
+      sel.append(o);
+    }
+    const names = [...sel.options].map((o) => o.value);
+    if (prev && names.includes(prev)) sel.value = prev;
+    else if (preferredName && names.includes(preferredName)) sel.value = preferredName;
+  }
+
+  function renderComponentSelects() {
+    const c = state.images.components || {};
+    fillComponentSelect(
+      "imgUnet",
+      c.unet,
+      (c.unet || []).find((m) => /\.gguf$/i.test(m.name))?.name
+    );
+    fillComponentSelect(
+      "imgTextEncoder",
+      c.text_encoder,
+      (c.text_encoder || []).find((m) => /\.safetensors$/i.test(m.name))?.name
+    );
+    fillComponentSelect(
+      "imgVae",
+      c.vae,
+      (c.vae || []).find((m) => /^(ae\.|flux2-vae|flux-vae)/i.test(m.name))?.name
+    );
+    const loraSel = $("imgLora");
+    if (loraSel) {
+      const prev = loraSel.value;
+      loraSel.textContent = "";
+      const none = document.createElement("option");
+      none.value = "";
+      none.textContent = "— ไม่ใช้ LoRA —";
+      loraSel.append(none);
+      for (const m of c.lora || []) {
+        const o = document.createElement("option");
+        o.value = m.name || m.id;
+        o.textContent = `${m.name || m.id} · ${fmtBytes(m.size)}`;
+        loraSel.append(o);
+      }
+      if (prev && [...loraSel.options].some((o) => o.value === prev)) loraSel.value = prev;
+      const sf = $("imgLoraStrengthField");
+      if (sf) sf.classList.toggle("hidden", !loraSel.value);
+    }
+  }
+
+  const COMP_KIND_LABELS = {
+    unet: "UNET (FLUX.3)",
+    text_encoder: "Text Encoder",
+    vae: "VAE",
+    lora: "LoRA",
+  };
+
+  function renderComponentManager() {
+    const box = $("imgComponentsList");
+    if (!box) return;
+    const c = state.images.components || {};
+    const dirs = state.images.dirs || {};
+    box.textContent = "";
+    let any = false;
+    for (const kind of ["unet", "text_encoder", "vae", "lora"]) {
+      const items = c[kind] || [];
+      if (!items.length) continue;
+      any = true;
+      const title = document.createElement("div");
+      title.className = "comp-group-title";
+      title.textContent = `${COMP_KIND_LABELS[kind]} · ${dirs[kind] || ""}`;
+      box.append(title);
+      for (const m of items) {
+        const row = document.createElement("div");
+        row.className = "hf-file";
+        const left = document.createElement("div");
+        const name = document.createElement("div");
+        name.className = "hf-name";
+        name.textContent = m.name || m.id;
+        const sub = document.createElement("div");
+        sub.className = "hf-sub";
+        sub.textContent = fmtBytes(m.size);
+        left.append(name, sub);
+        const right = document.createElement("div");
+        right.className = "hf-right";
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "btn danger-ghost small";
+        del.textContent = "ลบ";
+        del.addEventListener("click", () => deleteComponent(kind, m.name || m.id));
+        right.append(del);
+        row.append(left, right);
+        box.append(row);
+      }
+    }
+    if (!any) box.innerHTML = `<p class="muted">ยังไม่มี UNET / Text Encoder / VAE / LoRA — อัปโหลดไฟล์หรือดาวน์โหลดด้วย URL ได้เลย</p>`;
+  }
+
+  async function deleteComponent(kind, name) {
+    if (!name) return;
+    if (!confirm(`ลบไฟล์ ${COMP_KIND_LABELS[kind] || kind} “${name}” ออกจากดิสก์ถาวร?\n\nไม่สามารถกู้คืนได้`)) return;
+    try {
+      const res = await api("/api/images/components/delete", {
+        method: "POST",
+        body: JSON.stringify({ kind, name }),
+      });
+      toast(`ลบ ${name} แล้ว · คืนพื้นที่ ${res.freed_gb ?? "?"} GB`);
+      await loadImageModels();
+    } catch (e) {
+      toast(`ลบไฟล์ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  function uploadModelFile() {
+    const input = $("imgUploadFile");
+    const file = input && input.files ? input.files[0] : null;
+    if (!file) { toast("เลือกไฟล์ก่อน", true); return; }
+    const kind = $("imgUploadKind").value;
+    const prog = $("imgUploadProg");
+    const status = $("imgUploadStatus");
+    const btn = $("imgUploadBtn");
+    const url = `/api/images/upload?kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(file.name)}`;
+    const xhr = new XMLHttpRequest();
+    prog.classList.remove("hidden");
+    prog.value = 0;
+    btn.disabled = true;
+    status.textContent = `กำลังอัปโหลด ${file.name} (${fmtBytes(file.size)})…`;
+    xhr.upload.addEventListener("progress", (e) => {
+      if (e.lengthComputable) prog.value = Math.min(100, Math.round((e.loaded / e.total) * 100));
+    });
+    xhr.addEventListener("load", async () => {
+      btn.disabled = false;
+      let data = {};
+      try { data = JSON.parse(xhr.responseText || "{}"); } catch {}
+      if (xhr.status >= 200 && xhr.status < 300 && data.ok) {
+        prog.value = 100;
+        status.textContent = `เสร็จ: ${data.name} พร้อมใช้ทันที`;
+        toast(`อัปโหลด ${data.name} แล้ว — พร้อมใช้เลย ไม่ต้องรีสตาร์ท`);
+        input.value = "";
+        await loadImageModels();
+      } else {
+        status.textContent = data.error || `อัปโหลดไม่สำเร็จ (HTTP ${xhr.status})`;
+        toast(`อัปโหลดไม่สำเร็จ: ${status.textContent}`, true);
+      }
+    });
+    xhr.addEventListener("error", () => {
+      btn.disabled = false;
+      status.textContent = "อัปโหลดไม่สำเร็จ — การเชื่อมต่อขัดข้อง";
+      toast("อัปโหลดไม่สำเร็จ", true);
+    });
+    xhr.open("POST", url);
+    xhr.send(file);
+  }
+
+  function clearSourceImage() {
+    state.images.source = "";
+    state.images.sourceUploading = false;
+    const f = $("imgSourceFile");
+    if (f) f.value = "";
+    const w = $("imgSourcePreviewWrap");
+    if (w) w.classList.add("hidden");
+    const p = $("imgSourcePreview");
+    if (p) p.removeAttribute("src");
+    const n = $("imgSourceName");
+    if (n) n.textContent = "";
+  }
+
+  function uploadInputImage(file) {
+    if (!file) return;
+    const nameEl = $("imgSourceName");
+    const wrap = $("imgSourcePreviewWrap");
+    const prev = $("imgSourcePreview");
+    prev.src = URL.createObjectURL(file);
+    wrap.classList.remove("hidden");
+    nameEl.textContent = `กำลังอัปโหลด ${file.name}…`;
+    state.images.sourceUploading = true;
+    const xhr = new XMLHttpRequest();
+    xhr.addEventListener("load", () => {
+      state.images.sourceUploading = false;
+      let data = {};
+      try { data = JSON.parse(xhr.responseText || "{}"); } catch {}
+      if (xhr.status >= 200 && xhr.status < 300 && data.ok) {
+        state.images.source = data.name;
+        nameEl.textContent = `แนบรูปแล้ว: ${file.name} — ใส่ prompt แล้วกดสร้างรูปได้เลย`;
+      } else {
+        state.images.source = "";
+        nameEl.textContent = data.error || `อัปโหลดไม่สำเร็จ (HTTP ${xhr.status})`;
+        toast(`แนบรูปไม่สำเร็จ: ${nameEl.textContent}`, true);
+      }
+    });
+    xhr.addEventListener("error", () => {
+      state.images.sourceUploading = false;
+      state.images.source = "";
+      nameEl.textContent = "อัปโหลดไม่สำเร็จ — เครือข่ายขัดข้อง";
+    });
+    xhr.open("POST", `/api/images/input?name=${encodeURIComponent(file.name)}`);
+    xhr.send(file);
+  }
+
+  function applySizePreset() {
+    const v = $("imgSizePreset").value;
+    if (v === "custom") return;
+    const [w, h] = v.split("x").map(Number);
+    if (w && h) {
+      $("imgWidth").value = w;
+      $("imgHeight").value = h;
+    }
+  }
+
+  async function generateImage() {
+    if (state.images.busy) return;
+    if (state.images.sourceUploading) {
+      toast("รออัปโหลดรูปต้นฉบับให้เสร็จก่อน แล้วค่อยกดสร้างรูป", true);
+      return;
+    }
+    const prompt = $("imgPrompt").value.trim();
+    if (!prompt) { toast("ใส่ prompt ก่อน", true); return; }
+    const arch = $("imgArch") ? $("imgArch").value : "sdxl";
+    const flux = arch === "flux3";
+    const body = {
+      arch,
+      model: $("imgModel").value,
+      prompt,
+      negative_prompt: $("imgNegative").value.trim(),
+      width: Number($("imgWidth").value) || 1024,
+      height: Number($("imgHeight").value) || 1024,
+      steps: Number($("imgSteps").value) || (flux ? 8 : 28),
+      cfg: Number($("imgCfg").value) || (flux ? 1 : 6),
+      n: Number($("imgN").value) || 1,
+      sampler: $("imgSampler").value,
+      scheduler: $("imgScheduler").value,
+    };
+    if (flux) {
+      body.unet = $("imgUnet").value;
+      body.text_encoder = $("imgTextEncoder").value;
+      body.vae = $("imgVae").value;
+    }
+    if ($("imgLora") && $("imgLora").value) {
+      body.lora = $("imgLora").value;
+      body.lora_strength = Number($("imgLoraStrength").value) || 1;
+    }
+    if (state.images.source) {
+      body.source_image = state.images.source;
+      body.denoise = Number($("imgDenoise").value) || 0.55;
+    }
+    const seedVal = $("imgSeed").value.trim();
+    if (seedVal !== "") body.seed = Number(seedVal);
+
+    state.images.busy = true;
+    $("imgGenerate").disabled = true;
+    $("imgGenerate").textContent = "กำลังสร้าง…";
+    $("imgResult").classList.add("hidden");
+    setBadge($("imgStatus"), "ComfyUI: กำลังสร้างรูป…", "warn");
+    try {
+      const res = await api("/api/images/generate", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      toast(`สร้างรูปเสร็จ ${res.files?.length || 0} รูป`);
+      const out = $("imgResult");
+      out.textContent = JSON.stringify(
+        { model: res.model, seed: res.seed, steps: res.steps, files: res.files },
+        null,
+        2
+      );
+      out.classList.remove("hidden");
+      await loadImages();
+    } catch (e) {
+      toast(`สร้างรูปไม่สำเร็จ: ${e.message}`, true);
+      const out = $("imgResult");
+      out.textContent = e.message;
+      out.classList.remove("hidden");
+    } finally {
+      state.images.busy = false;
+      $("imgGenerate").disabled = false;
+      $("imgGenerate").textContent = "สร้างรูปภาพ";
+      loadImageModels();
+    }
+  }
+
+  async function loadImages() {
+    try {
+      const res = await api("/api/images");
+      state.images.items = res.items || [];
+      renderGallery();
+    } catch (e) {
+      $("imgGallery").innerHTML = `<p class="muted">โหลดรูปไม่สำเร็จ: ${esc(e.message)}</p>`;
+    }
+  }
+
+  function renderGallery() {
+    const box = $("imgGallery");
+    const items = state.images.items || [];
+    const count = items.reduce((n, it) => n + (it.files?.length || 0), 0);
+    $("imgCount").textContent = count ? `${count} รูป` : "";
+    if (!count) {
+      box.innerHTML = `<p class="muted">ยังไม่มีรูป — สร้างรูปแรกได้เลย</p>`;
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      for (const f of item.files || []) {
+        const fig = document.createElement("figure");
+        fig.className = "gallery-item";
+        const img = document.createElement("img");
+        img.loading = "lazy";
+        img.src = f.url;
+        img.alt = item.prompt || "generated image";
+        img.addEventListener("click", () => window.open(f.url, "_blank", "noopener"));
+        const cap = document.createElement("figcaption");
+        const model = (item.model || "").replace(/\.(safetensors|ckpt|gguf)$/i, "");
+        const archTag = item.arch === "flux3" ? "FLUX.3 · " : "";
+        const loraTag = item.lora ? " + LoRA" : "";
+        const editTag = item.source_image ? " · แก้จากรูปต้นฉบับ" : "";
+        cap.innerHTML = `<b>${esc(archTag + model + loraTag + editTag)}</b><br>${item.width}×${item.height} · ${item.steps} steps · seed ${item.seed}`;
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn danger-ghost small gallery-del";
+        delBtn.textContent = "ลบรูป";
+        delBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          deleteGalleryImage(f.name);
+        });
+        fig.append(img, cap, delBtn);
+        frag.append(fig);
+      }
+    }
+    box.textContent = "";
+    box.append(frag);
+  }
+
+  async function interruptImages() {
+    try {
+      await api("/api/images/interrupt", { method: "POST", body: "{}" });
+      toast("ส่งคำสั่งหยุดไปที่ ComfyUI แล้ว");
+    } catch (e) {
+      toast(`หยุดไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function freeImageVram() {
+    try {
+      const res = await api("/api/images/free", { method: "POST", body: "{}" });
+      const g = (res.gpu || [])[0];
+      toast(g ? `คืน VRAM แล้ว · ใช้ ${Math.round(g.mem_used)} MiB` : "คืน VRAM แล้ว");
+      refreshStatus();
+    } catch (e) {
+      toast(`คืน VRAM ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function syncOpenWebUI() {
+    $("imgSync").disabled = true;
+    $("imgSync").textContent = "กำลังซิงก์…";
+    try {
+      const res = await api("/api/images/sync-openwebui", { method: "POST", body: "{}" });
+      toast(`ซิงก์ Open WebUI แล้ว · ${res.models?.length || 0} โมเดล`);
+    } catch (e) {
+      toast(`ซิงก์ไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      $("imgSync").disabled = false;
+      $("imgSync").textContent = "ซิงก์กับ Open WebUI";
+    }
+  }
+
+  // ------------------------------------------------------------------ logs
+  async function loadLogs() {
+    if (state.logsBusy) return;
+    state.logsBusy = true;
+    try {
+      const lines = Number($("logLines").value) || 200;
+      const data = await api(`/api/logs?lines=${lines}`);
+      $("logFile").textContent = data.file || "(no log file yet)";
+      const pre = $("logPre");
+      const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
+      pre.textContent = (data.lines || []).join("");
+      if (atBottom) pre.scrollTop = pre.scrollHeight;
+    } catch (e) {
+      $("logPre").textContent = `Cannot load logs: ${e.message}`;
+    } finally {
+      state.logsBusy = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ settings
+  async function loadConfig() {
+    try {
+      const data = await api("/api/config");
+      const base = data.llama_swap_url || "http://127.0.0.1:1234";
+      $("apiBase").textContent = `${base}/v1`;
+    } catch (e) {
+      $("apiBase").textContent = `Cannot load config: ${e.message}`;
+    }
+  }
+
+  async function loadLmSettings() {
+    try {
+      const res = await api("/api/settings/lmstudio");
+      const info = res.info || res.config || res || {};
+      $("lmRawConfig").value = JSON.stringify(info, null, 2);
+      const ver = info.version?.version || "?";
+      $("lmConfigPath").textContent =
+        `config: ${info.config_path || "—"} · registry: ${info.registry_path || "—"} · runtime: ${info.runtime || "—"}`;
+      setBadge($("lmSettingsStatus"), `llama-swap ${ver} · ${info.models_count ?? "?"} models`, "up");
+    } catch (e) {
+      setBadge($("lmSettingsStatus"), `โหลดไม่ได้: ${e.message}`, "down");
+    }
+  }
+
+  async function resyncLlamaSwap() {
+    const btn = $("lmResyncBtn");
+    if (btn) btn.disabled = true;
+    toast("กำลังสแกน GGUF และอัปเดต config/registry ของ llama-swap…");
+    try {
+      const res = await api("/api/settings/lmstudio", {
+        method: "POST",
+        body: JSON.stringify({ action: "resync" }),
+      });
+      toast(res.ok ? `Resync สำเร็จ (${res.method || "scan"})` : `Resync ไม่สำเร็จ: ${res.error || res.output || "unknown"}`, !res.ok);
+      await Promise.allSettled([loadLmSettings(), refreshModels(), refreshStatus()]);
+    } catch (e) {
+      toast(`Resync ไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function loadIdle() {
+    try {
+      const res = await api("/api/settings/idle");
+      state.idle = res;
+      $("idleEnabled").value = res.enabled ? "on" : "off";
+      const mins = String(res.minutes ?? 15);
+      const sel = $("idleMinutes");
+      if (![...sel.options].some((o) => o.value === mins)) {
+        const o = document.createElement("option");
+        o.value = mins;
+        o.textContent = `${mins} นาที`;
+        sel.append(o);
+      }
+      sel.value = mins;
+      setBadge($("idleStatus"), res.enabled ? `เปิด · ${res.minutes} นาที` : "ปิดอยู่", res.enabled ? "up" : "");
+    } catch (e) {
+      setBadge($("idleStatus"), `โหลดไม่ได้`, "down");
+    }
+  }
+
+  async function saveIdle() {
+    try {
+      const res = await api("/api/settings/idle", {
+        method: "POST",
+        body: JSON.stringify({
+          enabled: $("idleEnabled").value === "on",
+          minutes: Number($("idleMinutes").value) || 15,
+        }),
+      });
+      state.idle = res;
+      setBadge($("idleStatus"), res.enabled ? `เปิด · ${res.minutes} นาที` : "ปิดอยู่", res.enabled ? "up" : "");
+      toast(res.enabled ? `เปิด auto-unload หลัง idle ${res.minutes} นาที` : "ปิด auto-unload แล้ว");
+    } catch (e) {
+      toast(`บันทึกไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function exportBackup() {
+    try {
+      const data = await api("/api/backup");
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+      a.href = url;
+      a.download = `local-ai-backup-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      setBadge($("backupStatus"), "Export แล้ว", "up");
+      toast("Export backup แล้ว — เก็บไฟล์ไว้ในที่ปลอดภัย");
+    } catch (e) {
+      toast(`Export ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function importBackup(file) {
+    if (!file) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch (e) {
+      toast(`ไฟล์ JSON ไม่ถูกต้อง: ${e.message}`, true);
+      return;
+    }
+    if (!confirm("Import backup นี้? ค่า presets / API keys / model settings ที่มีอยู่จะถูกเขียนทับ")) return;
+    try {
+      const res = await api("/api/restore", {
+        method: "POST",
+        body: JSON.stringify({ backup: parsed }),
+      });
+      const s = res.summary || {};
+      setBadge($("backupStatus"), "Import แล้ว", "up");
+      toast(`Import สำเร็จ · presets ${s.presets ?? 0} · keys ${s.api_keys ?? 0} · model configs ${s.model_configs ?? 0}`);
+      await Promise.allSettled([loadPresets(), loadApi(), loadIdle(), loadLmSettings(), loadBenchmarks()]);
+    } catch (e) {
+      toast(`Import ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function loadOwImageSettings() {
+    try {
+      const res = await api("/api/settings/openwebui-images");
+      const v = res.values || {};
+      $("setOwEnable").checked = !!v.enable;
+      $("setOwPromptEnable").checked = !!v.prompt_enable;
+      $("setOwSteps").value = v.steps ?? 28;
+      const sel = $("setOwDefaultModel");
+      sel.textContent = "";
+      const empty = document.createElement("option");
+      empty.value = "";
+      empty.textContent = "— ใช้ค่าเริ่มต้นของ connection —";
+      sel.append(empty);
+      for (const m of res.models || []) {
+        const o = document.createElement("option");
+        o.value = `comfyui-local:${m}`;
+        o.textContent = m;
+        sel.append(o);
+      }
+      sel.value = v.default_model || "";
+      const size = $("setOwSize");
+      if (size.querySelector(`option[value="${v.size}"]`)) {
+        size.value = v.size;
+      } else if (v.size) {
+        const o = document.createElement("option");
+        o.value = v.size;
+        o.textContent = v.size;
+        size.append(o);
+        size.value = v.size;
+      }
+      setBadge($("owImagesStatus"), "โหลดแล้ว", "up");
+    } catch (e) {
+      setBadge($("owImagesStatus"), `โหลดไม่ได้: ${e.message}`, "down");
+    }
+  }
+
+  async function saveOwImageSettings() {
+    try {
+      await api("/api/settings/openwebui-images", {
+        method: "POST",
+        body: JSON.stringify({
+          enable: $("setOwEnable").checked,
+          prompt_enable: $("setOwPromptEnable").checked,
+          default_model: $("setOwDefaultModel").value,
+          size: $("setOwSize").value,
+          steps: Number($("setOwSteps").value),
+        }),
+      });
+      toast("บันทึกการตั้งค่ารูปภาพ Open WebUI แล้ว");
+      loadOwImageSettings();
+    } catch (e) {
+      toast(`บันทึกไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function loadComfySettings() {
+    try {
+      const [res, svc] = await Promise.all([
+        api("/api/images/models"),
+        api("/api/service/comfyui/status").catch(() => ({})),
+      ]);
+      const svcEl = $("comfySvcState");
+      if (svcEl) {
+        svcEl.textContent = `${svc.active ? "active" : "stopped"} · ${svc.ready ? "ready" : "not ready"}${svc.enabled ? " · enabled" : ""}`;
+      }
+      $("comfyUrl").textContent = res.comfyui_url || "—";
+      $("comfyDir").textContent = res.checkpoints_dir || "—";
+      $("comfyModelCount").textContent = `${(res.models || []).length} model(s)`;
+      const lines = (res.models || []).map(
+        (m) => `${res.ok ? "●" : "○"} ${m.id}  (${fmtBytes(m.size)})`
+      );
+      $("comfyModelsPre").textContent = lines.join("\n") || "ไม่พบโมเดลภาพ";
+      const st = $("imgStatus");
+      if (st) {
+        st.classList.remove("badge");
+        st.classList.add("badge");
+        setBadge(st, `ComfyUI: ${res.ok ? "online" : "offline"}`, res.ok ? "up" : "down");
+      }
+    } catch (e) {
+      $("comfyModelsPre").textContent = `โหลดไม่ได้: ${e.message}`;
+    }
+  }
+
+  async function loadSystemSettings() {
+    try {
+      const res = await api("/api/settings/system");
+      setBadge($("bootTarget"), `boot: ${res.boot_target || "?"}`, "up");
+      $("pathsPre").textContent = JSON.stringify(res.paths || {}, null, 2);
+      const box = $("servicesList");
+      box.textContent = "";
+      for (const [name, s] of Object.entries(res.services || {})) {
+        const row = document.createElement("div");
+        row.className = "service-row";
+        const label = document.createElement("span");
+        label.textContent = name;
+        const badges = document.createElement("span");
+        badges.className = "badges";
+        const act = document.createElement("span");
+        act.className = `badge ${s.active ? "up" : "down"}`;
+        act.textContent = s.active ? "active" : "inactive";
+        const en = document.createElement("span");
+        en.className = `badge ${s.enabled ? "up" : "warn"}`;
+        en.textContent = s.enabled ? "enabled" : "disabled";
+        badges.append(act, en);
+        row.append(label, badges);
+        box.append(row);
+      }
+      const rgbOff = (res.services || {})["rgb-off"];
+      setBadge(
+        $("rgbBootStatus"),
+        rgbOff?.enabled ? "ปิดไฟอัตโนมัติตอนบูต: เปิด" : "ยังไม่ตั้งปิดตอนบูต",
+        rgbOff?.enabled ? "up" : "warn"
+      );
+    } catch (e) {
+      $("servicesList").textContent = `โหลดไม่ได้: ${e.message}`;
+    }
+  }
+
+  // Multi-tab web terminal (up to 3 independent PTY sessions)
+  let _termInit = false;
+
+  function _termActive() {
+    const st = state.terminal;
+    return st.tabs.find((t) => t.id === st.activeId) || null;
+  }
+
+  function termMsg(text) {
+    const m = $("termMsg");
+    if (m) m.textContent = text || "";
+  }
+
+  function _termUpdateUi() {
+    const st = state.terminal;
+    const tab = _termActive();
+    const badge = $("termStatus");
+    if (!tab) {
+      setBadge(badge, "ยังไม่เชื่อมต่อ", "down");
+    } else if (tab.connected) {
+      setBadge(badge, `${tab.label} · เชื่อมต่ออยู่`, "up");
+    } else {
+      setBadge(badge, `${tab.label} · ไม่ได้เชื่อมต่อ`, "down");
+    }
+    if ($("termConnect")) $("termConnect").disabled = !tab || !!tab.ws;
+    if ($("termDisconnect")) $("termDisconnect").disabled = !tab || !tab.ws;
+    if ($("termCloseTab")) $("termCloseTab").disabled = !tab;
+    if ($("termNewTab")) $("termNewTab").disabled = st.tabs.length >= 3;
+  }
+
+  function _termRenderTabs() {
+    const strip = $("termTabs");
+    const st = state.terminal;
+    if (!strip) return;
+    strip.textContent = "";
+    strip.classList.toggle("hidden", !st.tabs.length);
+    for (const tab of st.tabs) {
+      const wrap = document.createElement("div");
+      wrap.className = `term-tab${tab.id === st.activeId ? " active" : ""}`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "term-tab-btn";
+      btn.dataset.id = tab.id;
+      const dot = document.createElement("span");
+      dot.className = `term-dot ${tab.connected ? "up" : "down"}`;
+      const label = document.createElement("span");
+      label.textContent = tab.label;
+      btn.append(dot, label);
+      btn.addEventListener("click", () => _termSelectTab(tab.id));
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "term-tab-close";
+      close.textContent = "✕";
+      close.title = "ปิด tab นี้";
+      close.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        _termCloseTab(tab.id);
+      });
+      wrap.append(btn, close);
+      strip.appendChild(wrap);
+    }
+    _termUpdateUi();
+  }
+
+  function _termSelectTab(id, skipFit = false) {
+    const st = state.terminal;
+    const tab = st.tabs.find((t) => t.id === id);
+    if (!tab) return;
+    st.activeId = id;
+    for (const t of st.tabs) {
+      if (t.pane) t.pane.classList.toggle("active", t.id === id);
+    }
+    _termRenderTabs();
+    if (!skipFit) {
+      setTimeout(() => {
+        try { tab.fit?.fit(); tab.term?.focus(); } catch {}
+      }, 50);
+    }
+    if (tab.connected) termMsg("เชื่อมต่อแล้ว — พิมพ์คำสั่งได้เลย (Ctrl+C หยุดโปรเซส, exit ออกจากเชลล์)");
+    else if (tab.closedReason) termMsg(tab.closedReason);
+    else termMsg("กด “เชื่อมต่อ” เพื่อเปิดเชลล์ใหม่ใน tab นี้ (เปิดได้สูงสุด 3 tab)");
+  }
+
+  function _termCreateTab(connectNow = false) {
+    const st = state.terminal;
+    if (typeof Terminal === "undefined") {
+      termMsg("โหลดตัวแสดง Terminal ไม่สำเร็จ — ตรวจว่าไฟล์ /static/vendor/xterm.min.js โหลดได้");
+      return null;
+    }
+    if (st.tabs.length >= 3) {
+      toast("เปิด Terminal ได้สูงสุด 3 tab พร้อมกัน", true);
+      return null;
+    }
+    st.seq += 1;
+    const id = `term-${st.seq}`;
+    const pane = document.createElement("div");
+    pane.className = "term-pane";
+    pane.dataset.tabId = id;
+    $("terminalBox").appendChild(pane);
+    const term = new Terminal({
+      cursorBlink: true,
+      fontSize: 14,
+      fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+      theme: { background: "#0b0d10", foreground: "#e5e7eb", cursor: "#e5e7eb" },
+      allowProposedApi: true,
+    });
+    const fit = typeof FitAddon !== "undefined" ? new FitAddon.FitAddon() : null;
+    if (fit) term.loadAddon(fit);
+    term.open(pane);
+    const tab = {
+      id,
+      label: `Tab ${st.seq}`,
+      sid: null,
+      ws: null,
+      term,
+      fit,
+      pane,
+      connected: false,
+      closing: false,
+      closedReason: "",
+    };
+    term.onData((data) => {
+      if (tab.ws && tab.ws.readyState === 1) tab.ws.send(data);
+    });
+    term.onResize(({ cols, rows }) => {
+      if (tab.ws && tab.ws.readyState === 1) {
+        tab.ws.send("\x01" + JSON.stringify({ type: "resize", cols, rows }));
+      }
+    });
+    st.tabs.push(tab);
+    _termSelectTab(id, true);
+    setTimeout(() => {
+      try {
+        if (st.activeId === id) { tab.fit?.fit(); tab.term?.focus(); }
+      } catch {}
+    }, 80);
+    if (connectNow) connectTerminal();
+    return tab;
+  }
+
+  function initTerminal() {
+    if (!_termInit) {
+      _termInit = true;
+      if (typeof Terminal === "undefined") {
+        termMsg("โหลดตัวแสดง Terminal ไม่สำเร็จ — ตรวจว่าไฟล์ /static/vendor/xterm.min.js โหลดได้");
+        return;
+      }
+      window.addEventListener("resize", () => {
+        const tab = _termActive();
+        if (state.activeTab === "terminal" && tab) {
+          try { tab.fit?.fit(); } catch {}
+        }
+      });
+    }
+    if (!state.terminal.tabs.length) {
+      _termCreateTab(false);
+    } else {
+      _termRenderTabs();
+      const tab = _termActive();
+      setTimeout(() => { try { tab?.fit?.fit(); } catch {} }, 60);
+    }
+  }
+
+  async function connectTerminal() {
+    initTerminal();
+    const tab = _termActive();
+    if (!tab) return;
+    if (tab.ws && tab.ws.readyState <= 1) return;
+    if ($("termConnect")) $("termConnect").disabled = true;
+    tab.closedReason = "";
+    try {
+      const res = await api("/api/terminal/start", { method: "POST", body: "{}" });
+      tab.sid = res.id;
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${proto}//${location.host}/api/terminal/ws?id=${encodeURIComponent(tab.sid)}`);
+      ws.binaryType = "arraybuffer";
+      tab.ws = ws;
+      ws.onopen = () => {
+        tab.connected = true;
+        _termRenderTabs();
+        termMsg("เชื่อมต่อแล้ว — พิมพ์คำสั่งได้เลย (Ctrl+C หยุดโปรเซส, exit ออกจากเชลล์)");
+        try { tab.fit?.fit(); tab.term?.focus(); } catch {}
+      };
+      ws.onmessage = (ev) => {
+        if (ev.data instanceof ArrayBuffer) tab.term.write(new Uint8Array(ev.data));
+        else tab.term.write(String(ev.data));
+      };
+      ws.onclose = () => {
+        const sid = tab.sid;
+        tab.ws = null;
+        tab.sid = null;
+        tab.connected = false;
+        if (sid && !tab.closing) {
+          api("/api/terminal/stop", { method: "POST", body: JSON.stringify({ id: sid }) }).catch(() => {});
+        }
+        tab.closedReason = "การเชื่อมต่อปิดลง — กดเชื่อมต่อเพื่อเปิดเชลล์ใหม่";
+        _termRenderTabs();
+        if (_termActive() === tab) termMsg(tab.closedReason);
+      };
+      ws.onerror = () => {
+        if (_termActive() === tab) termMsg("เชื่อมต่อ WebSocket ไม่สำเร็จ");
+      };
+    } catch (e) {
+      if ($("termConnect")) $("termConnect").disabled = false;
+      termMsg(e.message);
+      toast(`เปิด Terminal ไม่สำเร็จ: ${e.message}`, true);
+      _termUpdateUi();
+    }
+  }
+
+  function _termDisconnectTab(tab, remove = false) {
+    if (!tab) return;
+    tab.closing = true;
+    const ws = tab.ws;
+    const sid = tab.sid;
+    tab.ws = null;
+    tab.sid = null;
+    tab.connected = false;
+    if (ws) {
+      try { ws.onclose = null; ws.close(); } catch {}
+    }
+    if (sid) {
+      api("/api/terminal/stop", { method: "POST", body: JSON.stringify({ id: sid }) }).catch(() => {});
+    }
+    if (!remove) {
+      tab.closedReason = "ตัดการเชื่อมต่อแล้ว — กดเชื่อมต่อเพื่อเปิดเชลล์ใหม่";
+      _termRenderTabs();
+      if (_termActive() === tab) termMsg(tab.closedReason);
+    }
+  }
+
+  function disconnectTerminal() {
+    const tab = _termActive();
+    if (!tab) return;
+    _termDisconnectTab(tab, false);
+    if ($("termConnect")) $("termConnect").disabled = false;
+  }
+
+  function _termCloseTab(id) {
+    const st = state.terminal;
+    const tab = st.tabs.find((t) => t.id === id);
+    if (!tab) return;
+    _termDisconnectTab(tab, true);
+    try { tab.term?.dispose(); } catch {}
+    try { tab.pane?.remove(); } catch {}
+    const idx = st.tabs.findIndex((t) => t.id === id);
+    st.tabs = st.tabs.filter((t) => t.id !== id);
+    if (st.activeId === id) {
+      const next = st.tabs[Math.min(idx, st.tabs.length - 1)] || null;
+      st.activeId = next ? next.id : null;
+      if (next) _termSelectTab(next.id, true);
+      else {
+        _termRenderTabs();
+        termMsg("ไม่มี tab ที่เปิดอยู่ — กด “＋ Tab ใหม่” เพื่อเปิดเชลล์");
+      }
+    } else {
+      _termRenderTabs();
+    }
+    _termUpdateUi();
+  }
+
+  function secMsg(id, text, isErr) {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = text || "";
+    el.style.color = isErr ? "var(--bad)" : "";
+  }
+
+  async function loadSecurity() {
+    const badge = $("secStatus");
+    try {
+      const res = await api("/api/settings/2fa");
+      const on = !!res.enabled;
+      if (badge) setBadge(badge, on ? "2FA: เปิดอยู่" : "2FA: ปิดอยู่", on ? "up" : "warn");
+      const st = $("totpState");
+      if (st) st.textContent = on
+        ? "เปิดอยู่ — ตอนเข้าสู่ระบบต้องกรอกรหัสจากแอป Authenticator (หรือรหัสกู้คืน) เพิ่มจากรหัสผ่าน"
+        : "ปิดอยู่ — เปิดใช้เพื่อเพิ่มชั้นป้องกันอีกชั้นเวลาเข้าสู่ระบบ";
+      $("totpOnBox")?.classList.toggle("hidden", !on);
+      $("totpOffBox")?.classList.toggle("hidden", on);
+      if (on) $("totpSetupBox")?.classList.add("hidden");
+    } catch (e) {
+      if (badge) badge.textContent = "โหลดสถานะไม่สำเร็จ";
+    }
+  }
+
+  async function changePasswordFromUi() {
+    const cur = $("secCurPw").value;
+    const nw = $("secNewPw").value;
+    const cf = $("secConfirmPw").value;
+    if (!cur || !nw || !cf) { secMsg("secPwMsg", "กรอกให้ครบทั้ง 3 ช่อง", true); return; }
+    if (nw !== cf) { secMsg("secPwMsg", "รหัสใหม่กับยืนยันไม่ตรงกัน", true); return; }
+    $("secChangePwBtn").disabled = true;
+    try {
+      await api("/api/settings/password", {
+        method: "POST",
+        body: JSON.stringify({ current_password: cur, new_password: nw, confirm_password: cf }),
+      });
+      $("secCurPw").value = "";
+      $("secNewPw").value = "";
+      $("secConfirmPw").value = "";
+      secMsg("secPwMsg", "เปลี่ยนรหัสเรียบร้อย — เซสชันอื่นถูกยกเลิกหมดแล้ว เครื่องนี้ยังเข้าใช้งานต่อได้ด้วยเซสชันใหม่");
+      toast("เปลี่ยนรหัสผ่านเรียบร้อย");
+    } catch (e) {
+      secMsg("secPwMsg", e.message, true);
+    } finally {
+      $("secChangePwBtn").disabled = false;
+    }
+  }
+
+  async function startTotpSetup() {
+    const pw = $("totpSetupPw").value;
+    if (!pw) { secMsg("totpMsg", "กรอกรหัสผ่านปัจจุบันก่อน", true); return; }
+    try {
+      const res = await api("/api/settings/2fa/setup", {
+        method: "POST",
+        body: JSON.stringify({ password: pw }),
+      });
+      $("totpSetupPw").value = "";
+      $("totpSecret").value = res.secret || "";
+      $("totpUri").value = res.otpauth_uri || "";
+      $("totpSetupBox").classList.remove("hidden");
+      secMsg("totpMsg", "เพิ่ม secret ในแอป Authenticator แล้วกรอกรหัส 6 หลักจากแอปที่ช่องด้านล่าง");
+      $("totpEnableCode").focus();
+    } catch (e) {
+      secMsg("totpMsg", e.message, true);
+    }
+  }
+
+  async function enableTotp() {
+    const code = $("totpEnableCode").value.trim();
+    if (!code) { secMsg("totpMsg", "กรอกรหัส 6 หลักจากแอปก่อน", true); return; }
+    try {
+      const res = await api("/api/settings/2fa/enable", {
+        method: "POST",
+        body: JSON.stringify({ code }),
+      });
+      $("totpEnableCode").value = "";
+      $("totpSetupBox").classList.add("hidden");
+      $("totpRecoveryCodes").value = (res.recovery_codes || []).join("\n");
+      $("totpRecoveryBox").classList.remove("hidden");
+      secMsg("totpMsg", "เปิด 2FA เรียบร้อย — ครั้งต่อไปตอนเข้าสู่ระบบต้องใช้รหัสจากแอปด้วย เก็บรหัสกู้คืนไว้ก่อนออกจากหน้านี้");
+      toast("เปิด 2FA เรียบร้อย");
+      await loadSecurity();
+    } catch (e) {
+      secMsg("totpMsg", e.message, true);
+    }
+  }
+
+  async function disableTotp() {
+    const pw = $("totpDisablePw").value;
+    const code = $("totpDisableCode").value.trim();
+    if (!pw || !code) { secMsg("totpMsg", "กรอกรหัสผ่านและรหัส 2FA/กู้คืนก่อนปิด", true); return; }
+    if (!confirm("ปิด 2FA? การเข้าสู่ระบบครั้งต่อไปจะใช้แค่รหัสผ่าน")) return;
+    try {
+      await api("/api/settings/2fa/disable", {
+        method: "POST",
+        body: JSON.stringify({ password: pw, code }),
+      });
+      $("totpDisablePw").value = "";
+      $("totpDisableCode").value = "";
+      $("totpRecoveryBox").classList.add("hidden");
+      secMsg("totpMsg", "ปิด 2FA แล้ว");
+      toast("ปิด 2FA แล้ว");
+      await loadSecurity();
+    } catch (e) {
+      secMsg("totpMsg", e.message, true);
+    }
+  }
+
+  async function loadSettings() {
+    await Promise.allSettled([
+      loadConfig(),
+      loadLmSettings(),
+      loadIdle(),
+      loadOwImageSettings(),
+      loadComfySettings(),
+      loadSystemSettings(),
+    ]);
+  }
+
+  async function restartLm() {
+    if (!confirm("Restart llama-swap service? โมเดลที่โหลดอยู่จะถูก unload และ VRAM ถูกคืน")) return;
+    $("restartLmBtn").disabled = true;
+    toast("กำลัง restart llama-swap…");
+    try {
+      const res = await api("/api/service/restart", { method: "POST", body: "{}" });
+      toast(res.ok ? `Restart llama-swap แล้ว${res.method ? ` (${res.method})` : ""}` : `Restart failed: ${res.error || res.output || "unknown"}`, !res.ok);
+      setTimeout(() => { refreshStatus(); refreshModels(); loadLmSettings(); }, 1500);
+    } catch (e) {
+      toast(`Restart failed: ${e.message}`, true);
+    } finally {
+      $("restartLmBtn").disabled = false;
+    }
+  }
+
+  async function rebootMachine() {
+    const phrase = $("rebootPhrase").value.trim();
+    const confirmed = $("rebootConfirm").checked;
+    const msg = $("rebootMsg");
+    if (!confirmed) {
+      toast("กรุณาติ๊กยืนยันก่อนรีบูต", true);
+      return;
+    }
+    if (phrase !== "REBOOT") {
+      toast("ต้องพิมพ์ REBOOT (ตัวพิมพ์ใหญ่ทั้งหมด) เพื่อยืนยัน", true);
+      if (msg) msg.textContent = "ยังไม่ได้ส่งคำสั่ง — พิมพ์ REBOOT ให้ตรง";
+      return;
+    }
+    if (!confirm("ยืนยันรีบูตเครื่องนี้ทันที?\n\nทุกบริการและงานที่กำลังทำงานจะหยุดชั่วคราว และการเชื่อมต่อจะหลุด")) return;
+    $("rebootBtn").disabled = true;
+    try {
+      const res = await api("/api/system/reboot", {
+        method: "POST",
+        body: JSON.stringify({ confirm: true, phrase }),
+      });
+      const text = res.message || "ส่งคำสั่งรีบูตแล้ว";
+      toast(text);
+      if (msg) msg.textContent = text;
+    } catch (e) {
+      toast(`รีบูตไม่สำเร็จ: ${e.message}`, true);
+      if (msg) msg.textContent = e.message;
+    } finally {
+      $("rebootBtn").disabled = false;
+    }
+  }
+
+  async function restartService(name) {
+    const label = name === "open-webui" ? "Open WebUI" : "ComfyUI";
+    if (!confirm(`Restart ${label}?`)) return;
+    const path = name === "open-webui" ? "/api/service/restart-openwebui" : "/api/service/restart-comfyui";
+    toast(`กำลัง restart ${label}…`);
+    try {
+      const res = await api(path, { method: "POST", body: "{}" });
+      toast(res.ok ? `Restart ${label} แล้ว` : `Restart ${label} ไม่สำเร็จ`, !res.ok);
+      setTimeout(() => {
+        if (name === "open-webui") loadOwImageSettings();
+        else { loadComfySettings(); loadComfyStatus(true); }
+        loadSystemSettings();
+        refreshStatus();
+      }, 3000);
+    } catch (e) {
+      toast(`Restart ${label} ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function setRgb(on, color) {
+    const hex = String(color || (on ? "FFF1D6" : "000000"))
+      .replace("#", "")
+      .toUpperCase();
+    try {
+      const res = await api("/api/rgb", {
+        method: "POST",
+        body: JSON.stringify({ on, color: hex }),
+      });
+      const okCount = (res.results || []).filter((r) => r.ok).length;
+      toast(on ? `เปิดไฟ RGB แล้ว (${okCount} อุปกรณ์)` : `ปิดไฟ RGB แล้ว (${okCount} อุปกรณ์)`, !res.ok);
+      const out = $("rgbStatus");
+      out.textContent = JSON.stringify({ devices: res.devices, results: res.results }, null, 2);
+      out.classList.remove("hidden");
+    } catch (e) {
+      toast(`สั่งไฟ RGB ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function loadRgbDevices() {
+    try {
+      const res = await api("/api/rgb");
+      const out = $("rgbStatus");
+      out.textContent = (res.devices || []).join("\n") || "ไม่พบอุปกรณ์ RGB";
+      out.classList.remove("hidden");
+    } catch (e) {
+      toast(`ตรวจ RGB ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  // ------------------------------------------------------------------ bind / init
+  function bind() {
+    applyTheme(currentTheme(), false);
+    $("themeBtn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleThemeMenu();
+    });
+    document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyTheme(btn.dataset.themeChoice);
+        closeThemeMenu();
+        toast(`ใช้ธีม ${THEME_LABELS[currentTheme()]} แล้ว`);
+      });
+    });
+    document.addEventListener("click", (e) => {
+      const menu = $("themeMenu");
+      if (menu && !menu.contains(e.target)) closeThemeMenu();
+    });
+
+    document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+    document.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", (e) => {
+      e.preventDefault();
+      setTab(b.dataset.goto);
+    }));
+
+    $("refreshBtn").addEventListener("click", () => { refreshStatus(); refreshModels(); });
+    $("overviewRefresh").addEventListener("click", () => { state.signatures.loaded = ""; refreshStatus(); refreshModels(); });
+    $("unloadAllBtn").addEventListener("click", () => unloadAllModels());
+    $("unloadAllBtn2").addEventListener("click", () => unloadAllModels());
+    $("abortBtnOverview").addEventListener("click", abortGeneration);
+
+    $("modelSearch").addEventListener("input", renderModels);
+    $("modelType").addEventListener("change", renderModels);
+    $("modelLoadedOnly").addEventListener("change", renderModels);
+    $("modelsRefresh").addEventListener("click", refreshModels);
+
+    $("loadForm").addEventListener("submit", submitLoad);
+    $("loadClose").addEventListener("click", closeLoadModal);
+    $("loadCancel").addEventListener("click", closeLoadModal);
+    $("loadModal").addEventListener("click", (e) => { if (e.target === $("loadModal")) closeLoadModal(); });
+    $("vramEstimateBtn").addEventListener("click", () => estimateVram("load"));
+    bindLoadPresetPair("loadCtxPreset", "loadContext", handleLoadQuickContextChange);
+    bindLoadPresetPair("loadGpuPreset", "loadGpuLayers", updateLoadQuickPreview);
+    for (const id of ["loadFlash", "loadCacheReuse", "loadCacheK", "loadCacheV", "loadNCpuMoe"]) {
+      const el = $(id);
+      if (!el) continue;
+      el.addEventListener("input", updateLoadQuickPreview);
+      el.addEventListener("change", updateLoadQuickPreview);
+    }
+    if ($("loadExtraFlags")) {
+      $("loadExtraFlags").addEventListener("input", () => {
+        updateExtraFlagsHint("load", false);
+        updateLoadQuickPreview();
+      });
+      $("loadExtraFlags").addEventListener("change", () => {
+        normalizeExtraFlagsField("load");
+        updateLoadQuickPreview();
+      });
+    }
+    $("loadOpenSettings")?.addEventListener("click", openModelSettingsFromLoad);
+    $("loadResetDefaults")?.addEventListener("click", resetLoadQuickDefaults);
+
+    $("msForm").addEventListener("submit", saveModelSettings);
+    $("msClose").addEventListener("click", closeModelSettings);
+    $("msCancel").addEventListener("click", closeModelSettings);
+    $("msReload").addEventListener("click", loadModelSettings);
+    $("msResetOperation").addEventListener("click", resetModelOperation);
+    $("msResetLoad")?.addEventListener("click", resetModelLoad);
+    bindLoadPresetPair("msCtxPreset", "msContext", updateMsLoadPreview);
+    bindLoadPresetPair("msGpuPreset", "msGpuLayers", updateMsLoadPreview);
+    for (const id of [
+      "msFlash", "msCacheReuse", "msCacheK", "msCacheV",
+      "msBatchSize", "msUbatchSize", "msThreads", "msThreadsBatch",
+      "msParallel", "msNCpuMoe", "msJinja", "msMlock", "msNoMmap",
+    ]) {
+      const el = $(id);
+      if (!el) continue;
+      el.addEventListener("input", updateMsLoadPreview);
+      el.addEventListener("change", updateMsLoadPreview);
+    }
+    if ($("msExtraFlags")) {
+      $("msExtraFlags").addEventListener("input", () => {
+        updateExtraFlagsHint("ms", false);
+        updateMsLoadPreview();
+      });
+      $("msExtraFlags").addEventListener("change", () => {
+        normalizeExtraFlagsField("ms");
+        updateMsLoadPreview();
+      });
+    }
+    $("msVramEstimateBtn")?.addEventListener("click", () => estimateVram("ms"));
+    $("msOpenLoad").addEventListener("click", () => {
+      const m = modelByKey($("msModelKey").value);
+      closeModelSettings();
+      if (m) openLoadModal(m);
+    });
+    $("modelSettingsModal").addEventListener("click", (e) => {
+      if (e.target === $("modelSettingsModal")) closeModelSettings();
+    });
+
+    $("presetManageBtn").addEventListener("click", () => {
+      $("presetModal").classList.remove("hidden");
+      loadPresets();
+    });
+    $("presetClose").addEventListener("click", () => $("presetModal").classList.add("hidden"));
+    $("presetCancel").addEventListener("click", () => $("presetModal").classList.add("hidden"));
+    $("presetModal").addEventListener("click", (e) => {
+      if (e.target === $("presetModal")) $("presetModal").classList.add("hidden");
+    });
+    $("presetForm").addEventListener("submit", savePreset);
+    $("presetReset").addEventListener("click", resetPresets);
+
+    $("imgRefresh").addEventListener("click", () => { loadImageModels(); loadImages(); });
+    if ($("imgArch")) $("imgArch").addEventListener("change", () => applyArch($("imgArch").value));
+    if ($("imgLora")) $("imgLora").addEventListener("change", () => {
+      const sf = $("imgLoraStrengthField");
+      if (sf) sf.classList.toggle("hidden", !$("imgLora").value);
+    });
+    if ($("imgUploadBtn")) $("imgUploadBtn").addEventListener("click", uploadModelFile);
+    if ($("imgSourceFile")) $("imgSourceFile").addEventListener("change", () => {
+      const f = $("imgSourceFile").files[0];
+      if (f) uploadInputImage(f);
+    });
+    if ($("imgSourceClear")) $("imgSourceClear").addEventListener("click", clearSourceImage);
+    $("imgSizePreset").addEventListener("change", applySizePreset);
+    $("imgGenerate").addEventListener("click", generateImage);
+    $("imgInterrupt").addEventListener("click", interruptImages);
+    $("imgFree").addEventListener("click", freeImageVram);
+    $("imgSync").addEventListener("click", syncOpenWebUI);
+
+    $("chatSend").addEventListener("click", sendChat);
+    $("chatSend2").addEventListener("click", sendChat);
+    $("chatStop").addEventListener("click", stopChat);
+    $("chatNew").addEventListener("click", newChat);
+    $("chatBenchmark").addEventListener("click", runBenchmark);
+    $("benchRefresh").addEventListener("click", loadBenchmarks);
+    $("chatInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        sendChat();
+      }
+    });
+    $("chatInput").addEventListener("input", () => {
+      const el = $("chatInput");
+      el.style.height = "auto";
+      el.style.height = `${Math.min(220, el.scrollHeight)}px`;
+    });
+    $("chatLog")?.addEventListener("scroll", () => {
+      state.chat.pinned = chatNearBottom();
+      updateChatScrollBtn();
+    });
+    $("chatScrollBtn")?.addEventListener("click", () => scrollChatToEnd(true));
+    document.querySelectorAll(".suggest").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const prompt = btn.dataset.prompt || "";
+        if (!prompt) return;
+        $("chatInput").value = prompt;
+        $("chatInput").dispatchEvent(new Event("input"));
+        sendChat();
+      });
+    });
+    $("chatModel").addEventListener("change", () => {
+      const m = modelByKey($("chatModel").value);
+      if (m?.max_context_length) {
+        $("chatContext").value = clamp(Math.min(Number(m.max_context_length), 8192), 128, 1048576);
+      }
+      state.chat.lastResponseId = null;
+    });
+    $("chatModelSettings").addEventListener("click", () => {
+      const m = modelByKey($("chatModel").value);
+      if (m) openModelSettings(m);
+    });
+    $("chatCopyCurl").addEventListener("click", chatCurl);
+
+    $("hfSearchBtn").addEventListener("click", hfSearch);
+    document.querySelectorAll("#hfKind .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => setHfKind(b.dataset.kind || "model"));
+    });
+    $("imgModelsRefresh").addEventListener("click", loadImageModels);
+    $("imgModelsDownload").addEventListener("click", openImageDownloads);
+    $("hfQuery").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); hfSearch(); } });
+    $("hfManualBtn").addEventListener("click", () => handleManualHf($("hfManualUrl").value));
+    $("hfManualUrl").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); handleManualHf($("hfManualUrl").value); } });
+    $("hfJobsRefresh").addEventListener("click", loadHfJobs);
+    $("hfJobsClear").addEventListener("click", clearHfFinished);
+
+    $("keyCreate").addEventListener("click", createKey);
+    $("newKeyCopy").addEventListener("click", () => copyText($("newKeyValue").textContent));
+    $("apiEnabled").addEventListener("change", saveApiToggle);
+    $("apiRequireKey").addEventListener("change", saveApiToggle);
+    document.querySelectorAll("[data-copy]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const el = $(b.dataset.copy);
+        if (el) copyText(el.textContent);
+      });
+    });
+    document.querySelectorAll("#usageRange .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        document.querySelectorAll("#usageRange .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        state.api.range = b.dataset.range || "today";
+        loadUsage();
+      });
+    });
+    $("usageKey")?.addEventListener("change", () => {
+      state.api.key = $("usageKey").value || "all";
+      loadUsage();
+    });
+    $("usageRefresh").addEventListener("click", loadUsage);
+    $("usageClear").addEventListener("click", async () => {
+      if (!confirm("ล้าง usage ทั้งหมด?")) return;
+      try {
+        await api("/api/usage/clear", { method: "POST", body: "{}" });
+        toast("ล้าง usage แล้ว");
+        loadUsage();
+      } catch (e) {
+        toast(`Clear failed: ${e.message}`, true);
+      }
+    });
+
+    $("logRefresh").addEventListener("click", loadLogs);
+    $("logLines").addEventListener("change", loadLogs);
+    $("logAuto").addEventListener("change", () => { if ($("logAuto").checked) loadLogs(); });
+    $("logAbort").addEventListener("click", abortGeneration);
+
+    $("copyApiBtn").addEventListener("click", () => copyText($("apiBase").textContent));
+    for (const id of ["logoutBtn", "topLogoutBtn"]) {
+      const el = $(id);
+      if (el) el.addEventListener("click", logout);
+    }
+    $("restartLmBtn").addEventListener("click", restartLm);
+    $("lmResyncBtn")?.addEventListener("click", resyncLlamaSwap);
+    $("termNewTab")?.addEventListener("click", () => {
+      initTerminal();
+      _termCreateTab(true);
+    });
+    $("termConnect")?.addEventListener("click", connectTerminal);
+    $("termDisconnect")?.addEventListener("click", disconnectTerminal);
+    $("termCloseTab")?.addEventListener("click", () => {
+      const tab = _termActive();
+      if (tab) _termCloseTab(tab.id);
+    });
+    $("secChangePwBtn")?.addEventListener("click", changePasswordFromUi);
+    $("totpSetupBtn")?.addEventListener("click", startTotpSetup);
+    $("totpEnableBtn")?.addEventListener("click", enableTotp);
+    $("totpDisableBtn")?.addEventListener("click", disableTotp);
+    $("totpRecoveryCopy")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText($("totpRecoveryCodes").value);
+        toast("คัดลอกรหัสกู้คืนแล้ว");
+      } catch {
+        toast("คัดลอกไม่สำเร็จ — เลือกข้อความแล้วกด Ctrl+C / ค้างเพื่อคัดลอก", true);
+      }
+    });
+    $("reloadLmSettings")?.addEventListener("click", loadLmSettings);
+    $("saveIdle").addEventListener("click", saveIdle);
+    $("idleUnloadNow").addEventListener("click", () => unloadAllModels(true));
+    $("backupExport").addEventListener("click", exportBackup);
+    $("backupImport").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      await importBackup(file);
+    });
+    $("saveOwImages").addEventListener("click", saveOwImageSettings);
+    $("syncOwImages").addEventListener("click", async () => { await syncOpenWebUI(); loadOwImageSettings(); loadComfySettings(); });
+    $("restartOwuiBtn").addEventListener("click", () => restartService("open-webui"));
+    $("comfyRefreshBtn").addEventListener("click", () => { loadComfySettings(); loadImageModels(); loadComfyStatus(true); });
+    $("comfyFreeBtn").addEventListener("click", async () => { await freeImageVram(); loadComfySettings(); });
+    $("restartComfyBtn").addEventListener("click", () => comfyAction("restart"));
+    for (const id of ["imgComfyStartBtn", "comfyStartBtn"]) {
+      $(id)?.addEventListener("click", () => comfyAction("start"));
+    }
+    for (const id of ["imgComfyStopBtn", "comfyStopBtn"]) {
+      $(id)?.addEventListener("click", () => comfyAction("stop"));
+    }
+    $("rebootBtn")?.addEventListener("click", rebootMachine);
+    $("rgbOffBtn").addEventListener("click", () => setRgb(false));
+    $("rgbOnBtn").addEventListener("click", () => setRgb(true));
+    $("rgbApplyColor").addEventListener("click", () => setRgb(true, $("rgbColor").value));
+    $("rgbStatusBtn").addEventListener("click", loadRgbDevices);
+
+    document.querySelectorAll("#serviceSwitch .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.service = b.dataset.service || "comfyui";
+        try { localStorage.setItem("lmstudio.service", state.service); } catch {}
+        state.signatures.service = "";
+        renderService();
+      });
+    });
+
+    window.addEventListener("resize", () => { clearTimeout(bind.resizeT); bind.resizeT = setTimeout(redrawSparks, 160); });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      closeThemeMenu();
+      for (const id of ["loadModal", "modelSettingsModal", "presetModal"]) {
+        const el = $(id);
+        if (el && !el.classList.contains("hidden")) el.classList.add("hidden");
+      }
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) { refreshStatus(); redrawSparks(); }
+    });
+  }
+
+  async function init() {
+    bind();
+    const webuiUrl = `${location.protocol}//${location.hostname}:3000`;
+    for (const id of ["openWebuiBtn", "heroOpenWebui"]) {
+      const el = $(id);
+      if (el) el.href = webuiUrl;
+    }
+    setHfKind(state.hf.kind);
+    let savedTab = null;
+    try { savedTab = localStorage.getItem("lmstudio.tab"); } catch {}
+    const initial = ["overview", "models", "chat", "images", "downloads", "api", "logs", "terminal", "settings"].includes(savedTab) ? savedTab : "overview";
+    setTab(initial);
+
+    await Promise.allSettled([
+      refreshStatus(),
+      refreshModels(),
+      loadConfig(),
+      loadApi(),
+      loadUsage(),
+      loadPresets(),
+      loadBenchmarks(),
+      loadIdle(),
+      loadAuthInfo(),
+    ]);
+    renderLive();
+    loadLogs();
+
+    setInterval(refreshStatus, 1000);
+    setInterval(() => {
+      if (!document.hidden && ["models", "chat"].includes(state.activeTab)) refreshModels();
+    }, 15000);
+    setInterval(() => {
+      if (!document.hidden && state.activeTab === "logs" && $("logAuto").checked) loadLogs();
+    }, 2500);
+    setInterval(() => {
+      if (!document.hidden && state.activeTab === "api") loadUsage();
+    }, 10000);
+    setInterval(() => {
+      if (!document.hidden && state.activeTab === "overview") pollLiveFromUsage();
+    }, 5000);
+    setInterval(() => {
+      if (!document.hidden && state.activeTab === "downloads") loadHfJobs();
+    }, 2000);
+    setInterval(() => {
+      if (!document.hidden && state.activeTab === "images") loadHfJobs();
+    }, 5000);
+    setInterval(() => {
+      if (!document.hidden && state.activeTab === "overview") {
+        loadComfyStatus().then(() => { state.signatures.service = ""; renderService(); });
+      }
+    }, 25000);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();

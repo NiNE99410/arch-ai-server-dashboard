@@ -1,0 +1,17 @@
+[Unit]
+Description=llama-swap (temporary user-level, staging config)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/local-ai-headless/bin/llama-swap -listen 0.0.0.0:1234 -config %h/local-ai-headless/llama-swap-config.yaml -watch-config=true
+Restart=always
+RestartSec=3
+TimeoutStopSec=25
+KillMode=mixed
+Environment=HOME=%h
+Environment=LD_LIBRARY_PATH=/opt/cuda/lib64
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

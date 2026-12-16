@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#08080a">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("lmstudio.theme") === "classic" ? "classic" : "minimal";
+        document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "minimal");
+      }
+    })();
+  </script>
+  <meta name="robots" content="noindex, nofollow">
+  <title>เข้าสู่ระบบ · LM Studio Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="login-body">
+<main class="login-wrap">
+  <section class="login-card panel" aria-labelledby="loginTitle">
+    <div class="login-logo" aria-hidden="true">LM</div>
+    <h1 id="loginTitle">LM Studio <em>Dashboard</em></h1>
+    <p class="login-sub">ใส่รหัสผ่านแอดมินเพื่อเข้าใช้งาน</p>
+
+    <form id="loginForm" method="post" action="/api/login" novalidate>
+      <label class="field login-field">
+        <span>รหัสผ่าน</span>
+        <input
+          id="loginPassword"
+          class="input login-input"
+          type="password"
+          inputmode="numeric"
+          autocomplete="current-password"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          enterkeyhint="go"
+          required
+          autofocus
+        >
+      </label>
+
+      <label class="field login-field hidden" id="totpField">
+        <span>รหัส 2FA จากแอป Authenticator (หรือรหัสกู้คืน)</span>
+        <input
+          id="loginTotp"
+          class="input login-input"
+          type="text"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          placeholder="123456"
+          enterkeyhint="go"
+        >
+      </label>
+
+      <label class="check login-remember">
+        <input id="loginRemember" type="checkbox" checked>
+        <span>จำการเข้าสู่ระบบไว้ 30 วัน</span>
+      </label>
+
+      <button id="loginSubmit" class="btn login-btn" type="submit">เข้าสู่ระบบ</button>
+      <p id="loginError" class="login-error hidden" role="alert"></p>
+    </form>
+
+    <p class="login-foot">
+      Single admin password (+ 2FA) · เปลี่ยนรหัสได้ที่แท็บ <b>ตั้งค่า → ความปลอดภัย</b> หรือ <code>dashboard/.env</code>
+      <br>รองรับ iPad / มือถือผ่าน Tailscale (HTTP)
+    </p>
+  </section>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  const form = document.getElementById("loginForm");
+  const input = document.getElementById("loginPassword");
+  const remember = document.getElementById("loginRemember");
+  const submit = document.getElementById("loginSubmit");
+  const errorBox = document.getElementById("loginError");
+  const totpField = document.getElementById("totpField");
+  const totpInput = document.getElementById("loginTotp");
+  let busy = false;
+  let totpNeeded = false;
+
+  function requireTotp() {
+    totpNeeded = true;
+    totpField.classList.remove("hidden");
+    submit.textContent = "ยืนยันรหัส 2FA";
+    totpInput.focus();
+  }
+
+  function showError(msg) {
+    errorBox.textContent = String(msg || "เข้าสู่ระบบไม่สำเร็จ");
+    errorBox.classList.remove("hidden");
+  }
+  function clearError() {
+    errorBox.textContent = "";
+    errorBox.classList.add("hidden");
+  }
+
+  // Numeric keypad only when the configured password really is a PIN.
+  fetch("/api/auth/status", { headers: { Accept: "application/json" } })
+    .then((r) => r.json())
+    .then((d) => {
+      if (d && d.authenticated) {
+        location.replace("/");
+        return;
+      }
+      if (d && (d.first_run || d.setup_required)) {
+        location.replace("/setup");
+        return;
+      }
+      if (d && d.remember_days) {
+        const box = remember.parentElement;
+        if (box) {
+          box.childNodes.forEach((n) => {
+            if (n.nodeType === 3 && n.textContent.includes("30")) {
+              n.textContent = ` จำการเข้าสู่ระบบไว้ ${d.remember_days} วัน`;
+            }
+          });
+        }
+      }
+      if (d && d.totp_enabled) requireTotp();
+      if (d && d.pin) {
+        input.setAttribute("inputmode", "numeric");
+        input.setAttribute("pattern", "[0-9]*");
+        input.setAttribute("autocomplete", "off");
+      } else {
+        input.setAttribute("inputmode", "text");
+        input.removeAttribute("pattern");
+      }
+    })
+    .catch(() => {
+      input.setAttribute("inputmode", "numeric");
+    });
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    clearError();
+    const password = input.value;
+    if (!password) {
+      showError("กรุณากรอกรหัสผ่าน");
+      input.focus();
+      return;
+    }
+    if (totpNeeded && !totpInput.value.trim()) {
+      showError("กรอกรหัส 2FA จากแอป หรือรหัสกู้คืน");
+      totpInput.focus();
+      return;
+    }
+    busy = true;
+    submit.disabled = true;
+    submit.textContent = "กำลังเข้าสู่ระบบ…";
+    try {
+      const res = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          password,
+          remember: !!remember.checked,
+          ...(totpNeeded ? { totp: totpInput.value.trim() } : {}),
+        }),
+      });
+      let data = {};
+      try { data = await res.json(); } catch { data = {}; }
+      if (data.totp_required) {
+        requireTotp();
+        showError("รหัสผ่านถูกต้อง — กรอกรหัส 2FA เพื่อยืนยันตัวตน");
+        return;
+      }
+      if (data.first_run || data.setup) {
+        location.replace("/setup");
+        return;
+      }
+      if (res.ok && data.ok) {
+        location.replace("/");
+        return;
+      }
+      const wait = Number(data.retry_after) || 0;
+      showError(
+        wait > 0
+          ? `ลองผิดหลายครั้งเกินไป — รออีก ${wait} วินาที`
+          : (data.error || "รหัสผ่านไม่ถูกต้อง")
+      );
+      (totpNeeded ? totpInput : input).select();
+    } catch (err) {
+      showError("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — ตรวจสอบ Wi-Fi / Tailscale");
+    } finally {
+      busy = false;
+      submit.disabled = false;
+      submit.textContent = totpNeeded ? "ยืนยันรหัส 2FA" : "เข้าสู่ระบบ";
+    }
+  });
+
+  input.addEventListener("input", clearError);
+})();
+</script>
+</body>
+</html>

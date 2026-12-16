@@ -1,0 +1,18 @@
+[Unit]
+Description=LM Studio Dashboard (web UI + telemetry)
+Documentation=https://lmstudio.ai/docs/developer/rest
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/local-ai-headless/dashboard/server.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=10
+Environment=HOME=%h
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%U/bus
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,7384 @@
+#!/usr/bin/env python3
+"""Local AI Dashboard — dependency-free backend.
+
+Serves a small web UI, manages llama-swap (OpenAI-compatible llama.cpp CUDA
+router) models, streams OpenAI chat completions, and provides an authenticated
+local API gateway with usage metering (tokens, tok/s, TTFT) plus a playground.
+
+No third-party packages are required.
+"""
+from __future__ import annotations
+
+import base64
+import fcntl
+import glob
+import hashlib
+import hmac
+import json
+import os
+import pty
+import re
+import secrets
+import select
+import shlex
+import shutil
+import signal
+import struct
+import subprocess
+import termios
+import threading
+import time
+from http.cookies import SimpleCookie
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
+from urllib.request import Request, urlopen
+
+# --------------------------------------------------------------------------
+# .env configuration layer
+# --------------------------------------------------------------------------
+# Everything machine-specific or secret lives in dashboard/.env (never in git).
+# Real environment variables always win over the .env file, which keeps the
+# systemd unit / one-off `KEY=value python3 server.py` testing easy.
+DASHBOARD_DIR = os.path.dirname(os.path.abspath(__file__))
+ENV_FILE = os.environ.get("DASHBOARD_ENV_FILE") or os.path.join(DASHBOARD_DIR, ".env")
+
+
+def load_env_file(path: str) -> dict:
+    data = {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                if key.startswith("export "):
+                    key = key[len("export "):].strip()
+                val = val.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                    val = val[1:-1]
+                if key:
+                    data[key] = val
+    except OSError:
+        pass
+    return data
+
+
+ENV = load_env_file(ENV_FILE)
+
+
+def env(name: str, default=None):
+    value = os.environ.get(name)
+    if value is None or value == "":
+        value = ENV.get(name)
+    if value is None or value == "":
+        return default
+    return value
+
+
+def env_bool(name: str, default: bool = False) -> bool:
+    raw = str(env(name, "true" if default else "false")).strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def env_int(name: str, default: int) -> int:
+    try:
+        return int(str(env(name, default)).strip())
+    except Exception:
+        return default
+
+
+HOME = os.path.expanduser(str(env("DASHBOARD_HOME") or "~"))
+LLAMA_SWAP = str(
+    env("LLAMA_SWAP_URL", env("LMSTUDIO_URL", "http://127.0.0.1:1234"))
+).rstrip("/")
+LLAMA_SWAP_BASE = str(env("LLAMA_SWAP_BASE", os.path.join(HOME, "local-ai-headless")))
+LLAMA_SWAP_RUNTIME = str(
+    env("LLAMA_SWAP_RUNTIME", os.path.join(LLAMA_SWAP_BASE, "llama.cpp", "llama-server"))
+)
+LLAMA_SWAP_CONFIG_ROOT = str(env("LLAMA_SWAP_CONFIG", "/etc/llama-swap/config.yaml"))
+LLAMA_SWAP_REGISTRY_ROOT = str(env("LLAMA_SWAP_REGISTRY", "/etc/llama-swap/models.json"))
+LLAMA_SWAP_CONFIG_STAGE = str(
+    env("LLAMA_SWAP_CONFIG_STAGE", os.path.join(LLAMA_SWAP_BASE, "llama-swap-config.yaml"))
+)
+LLAMA_SWAP_REGISTRY_STAGE = str(
+    env("LLAMA_SWAP_REGISTRY_STAGE", os.path.join(LLAMA_SWAP_BASE, "llama-swap-models.json"))
+)
+LLAMA_SWAP_SCAN_STAGE = str(
+    env("LLAMA_SWAP_SCAN", os.path.join(LLAMA_SWAP_BASE, "llama-swap-scan.py"))
+)
+LLAMA_SWAP_SYNC_ROOT = str(env("LLAMA_SWAP_SYNC", "/usr/local/bin/llama-swap-sync"))
+LLAMA_SWAP_FLAGS_SMALL = str(
+    env("LLAMA_SWAP_FLAGS_SMALL", "-ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 16384 --jinja")
+)
+LLAMA_SWAP_FLAGS_LARGE = str(
+    env(
+        "LLAMA_SWAP_FLAGS_LARGE",
+        "-ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 12288 --cache-reuse 256 --jinja",
+    )
+)
+OLLAMA = str(env("OLLAMA_URL", "http://127.0.0.1:11434")).rstrip("/")
+BIND = str(env("DASHBOARD_BIND", "0.0.0.0"))
+PORT = env_int("DASHBOARD_PORT", 3001)
+STATIC = os.path.join(DASHBOARD_DIR, "static")
+STATE_DIR = str(env("DASHBOARD_STATE", os.path.join(DASHBOARD_DIR, "state")))
+KEYS_FILE = os.path.join(STATE_DIR, "api-keys.json")
+USAGE_FILE = os.path.join(STATE_DIR, "usage.jsonl")
+MODELS_ROOT = str(env("MODELS_ROOT", os.path.join(HOME, ".lmstudio", "models")))
+COMFY = str(env("COMFYUI_URL", "http://127.0.0.1:8188")).rstrip("/")
+COMFY_CHECKPOINTS = str(
+    env(
+        "COMFYUI_CHECKPOINTS",
+        os.path.join(HOME, "model local ai", "ComfyUI", "models", "checkpoints"),
+    )
+)
+IMAGE_DIR = os.path.join(STATE_DIR, "images")
+OPENRGB = str(env("OPENRGB_BIN", "/usr/bin/openrgb"))
+
+# ---- new feature state files -------------------------------------------------
+PRESETS_FILE = os.path.join(STATE_DIR, "presets.json")
+IDLE_FILE = os.path.join(STATE_DIR, "idle.json")
+BENCH_FILE = os.path.join(STATE_DIR, "benchmarks.json")
+HF_JOBS_FILE = os.path.join(STATE_DIR, "hf-jobs.json")
+MODEL_ROOTS = [
+    p for p in (str(x).strip() for x in str(env("MODEL_ROOTS", "")).split(",")) if p
+] or [
+    MODELS_ROOT,
+    os.path.join(HOME, ".lmstudio", "hub", "models"),
+]
+HF_API = "https://huggingface.co/api"
+HF_HOST = "https://huggingface.co"
+HF_UA = "lmstudio-dashboard/2.0 (+local headless control panel)"
+
+# ---- single-admin auth -------------------------------------------------------
+SESSION_SECRET_FILE = os.path.join(STATE_DIR, "session-secret")
+TOTP_FILE = os.path.join(STATE_DIR, "totp.json")
+ADMIN_FILE = os.path.join(STATE_DIR, "admin.json")
+_totp_lock = threading.RLock()
+AUTH_COOKIE = "lmsd_session"
+DASHBOARD_PASSWORD = ""  # kept for compatibility; the PBKDF2 hash is authoritative
+ADMIN_PW_HASH = ""
+ADMIN_USERNAME = str(env("DASHBOARD_USERNAME", "admin"))
+FIRST_RUN = False
+SETUP_PENDING = False
+SESSION_SECRET = ""
+SESSION_DAYS = env_int("DASHBOARD_SESSION_DAYS", 30)
+SESSION_HOURS = env_int("DASHBOARD_SESSION_HOURS", 12)
+# Cookie policy: false (default, plain HTTP over LAN/Tailscale) | true | auto
+COOKIE_SECURE = str(env("COOKIE_SECURE", "false")).strip().lower()
+PBKDF2_ITERATIONS = max(100_000, env_int("PBKDF2_ITERATIONS", 210_000))
+LOGIN_MAX_FAILS = max(3, env_int("LOGIN_MAX_FAILS", 6))
+LOGIN_WINDOW = max(60, env_int("LOGIN_WINDOW", 300))
+LOGIN_BLOCK = max(30, env_int("LOGIN_BLOCK", 300))
+TOTP_MAX_FAILS = max(3, env_int("TOTP_MAX_FAILS", 5))
+TOTP_WINDOW = max(60, env_int("TOTP_WINDOW", 300))
+TOTP_BLOCK = max(60, env_int("TOTP_BLOCK", 900))
+TOTP_ISSUER = str(env("TOTP_ISSUER", "LM Studio Dashboard"))
+SETUP_REQUIRE_2FA = env_bool("SETUP_REQUIRE_2FA", True)
+_login_guard = threading.Lock()
+_login_state: dict = {}
+_totp_guard = threading.Lock()
+_totp_state: dict = {}
+
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+USAGE_MAX_BYTES = 12 * 1024 * 1024
+
+_lock = threading.Lock()
+_state_lock = threading.Lock()
+_usage_lock = threading.Lock()
+_last_cpu: tuple[int, int] | None = None
+_status_cache: dict = {"t": 0.0, "data": None}
+_status_gen = 0
+
+_gateway_state: dict = {
+    "api_enabled": True,
+    "require_key": True,
+    "keys": [],
+}
+
+
+def invalidate_status_cache() -> None:
+    """Drop the short status cache after load/unload/config mutations."""
+    global _status_gen
+    with _lock:
+        _status_gen += 1
+        _status_cache["t"] = 0.0
+        _status_cache["data"] = None
+
+
+# --------------------------------------------------------------------------
+# small file helpers
+# --------------------------------------------------------------------------
+def read_json(path: str, default=None):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def write_json(path: str, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+
+
+def write_private(path: str, text: str):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+
+
+# --------------------------------------------------------------------------
+# llama-swap adapter (OpenAI-compatible llama.cpp CUDA router on port 1234)
+# --------------------------------------------------------------------------
+def llama_swap_config_path() -> str:
+    if os.path.isfile(LLAMA_SWAP_CONFIG_ROOT):
+        return LLAMA_SWAP_CONFIG_ROOT
+    return LLAMA_SWAP_CONFIG_STAGE
+
+
+def llama_swap_registry_path() -> str:
+    if os.path.isfile(LLAMA_SWAP_REGISTRY_ROOT):
+        return LLAMA_SWAP_REGISTRY_ROOT
+    return LLAMA_SWAP_REGISTRY_STAGE
+
+
+_registry_cache: dict = {"t": 0.0, "path": None, "data": None}
+_registry_lock = threading.Lock()
+
+
+def load_registry(force: bool = False) -> dict:
+    """Load llama-swap-scan.py's generated registry (model metadata + paths)."""
+    path = llama_swap_registry_path()
+    now = time.time()
+    if not force:
+        with _registry_lock:
+            if (
+                _registry_cache["data"] is not None
+                and _registry_cache["path"] == path
+                and now - _registry_cache["t"] < 5.0
+            ):
+                return _registry_cache["data"]
+    data = read_json(path, None)
+    if not isinstance(data, dict):
+        data = {"models": [], "skipped": []}
+    models = [
+        m
+        for m in (data.get("models") or [])
+        if isinstance(m, dict) and m.get("id")
+    ]
+    index = {str(m["id"]): m for m in models}
+    out = {
+        **data,
+        "models": models,
+        "index": index,
+        "config_path": llama_swap_config_path(),
+        "registry_path": path,
+    }
+    with _registry_lock:
+        _registry_cache.update({"t": now, "path": path, "data": out})
+    return out
+
+
+def registry_model(model_id: str):
+    model_id = str(model_id or "").strip()
+    if not model_id:
+        return None
+    return load_registry()["index"].get(model_id)
+
+
+def llama_api(method: str, path: str, payload=None, timeout: float = 10.0):
+    return http_json(method, LLAMA_SWAP + path, payload, timeout)
+
+
+def llama_running(timeout: float = 5.0):
+    code, data = llama_api("GET", "/running", timeout=timeout)
+    if code != 200:
+        return code, [], data
+    items = data.get("running") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        items = []
+    return code, items, data
+
+
+def llama_version() -> dict:
+    code, data = llama_api("GET", "/api/version", timeout=2)
+    if code == 200 and isinstance(data, dict):
+        return data
+    return {}
+
+
+def llama_swap_ready(timeout: float = 15.0) -> bool:
+    deadline = time.time() + max(1.0, timeout)
+    while time.time() < deadline:
+        code, _data = llama_api("GET", "/api/version", timeout=2)
+        if code == 200:
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def fetch_text(url: str, timeout: float = 5.0):
+    try:
+        req = Request(url, headers={"Accept": "text/plain, */*"}, method="GET")
+        with urlopen(req, timeout=timeout) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except HTTPError as e:
+        try:
+            raw = e.read().decode("utf-8", "replace")
+        except Exception:
+            raw = str(e)
+        return e.code, raw
+    except (URLError, TimeoutError, OSError) as e:
+        return 0, str(e)
+
+
+def _load_override_files_have_fields() -> bool:
+    """True when any per-model config stores non-empty load overrides."""
+    overrides_dir = os.path.join(STATE_DIR, "model-configs")
+    try:
+        names = os.listdir(overrides_dir)
+    except Exception:
+        return False
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        try:
+            data = read_json(os.path.join(overrides_dir, name), {}) or {}
+        except Exception:
+            continue
+        load = data.get("load") if isinstance(data, dict) else None
+        fields = load.get("fields") if isinstance(load, dict) else load
+        if isinstance(fields, dict) and any(
+            v not in (None, "", [], {})
+            for k, v in fields.items()
+            if not str(k).startswith("_")
+        ):
+            return True
+    return False
+
+
+def _system_sync_supports_overrides() -> bool:
+    """Check that installed root helper copies understand per-model overrides."""
+    markers = (
+        ("/usr/local/bin/llama-swap-sync", "OVERRIDES_DIR"),
+        ("/usr/local/bin/llama-swap-scan", "read_load_overrides"),
+    )
+    for path, marker in markers:
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                if marker not in f.read():
+                    return False
+        except Exception:
+            return False
+    return True
+
+
+def resync_llama_swap(reason: str = "") -> dict:
+    """Rescan GGUFs + refresh llama-swap config, keeping disk files untouched."""
+    started = time.time()
+    sudo_err = None
+    if (
+        _load_override_files_have_fields()
+        and os.path.isfile(LLAMA_SWAP_SYNC_ROOT)
+        and os.access(LLAMA_SWAP_SYNC_ROOT, os.X_OK)
+        and not _system_sync_supports_overrides()
+    ):
+        return {
+            "ok": False,
+            "method": "system",
+            "reason": reason,
+            "error": (
+                "ตัวช่วยระบบ llama-swap-sync/scan ยังเป็นเวอร์ชันเก่าที่ยังไม่รองรับ "
+                "per-model load overrides — กรุณารัน: "
+                f"sudo bash {os.path.join(LLAMA_SWAP_BASE, 'install-llama-swap-root.sh')}"
+            ),
+        }
+    if os.path.isfile(LLAMA_SWAP_SYNC_ROOT) and os.access(
+        LLAMA_SWAP_SYNC_ROOT, os.X_OK
+    ):
+        try:
+            p = subprocess.run(
+                ["sudo", "-n", LLAMA_SWAP_SYNC_ROOT],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                env={**os.environ, "HOME": HOME},
+                stdin=subprocess.DEVNULL,
+            )
+            if p.returncode == 0:
+                load_registry(force=True)
+                return {
+                    "ok": True,
+                    "method": "system",
+                    "reason": reason,
+                    "elapsed_seconds": round(time.time() - started, 3),
+                    "output": ANSI.sub(
+                        "", (p.stdout or "") + (p.stderr or "")
+                    ).strip()[-800:],
+                }
+            sudo_err = ANSI.sub(
+                "", (p.stdout or "") + (p.stderr or "")
+            ).strip()[-400:]
+        except Exception as e:
+            sudo_err = str(e)
+    # Fallback used before the root installer is run: user staging config.
+    scanner = LLAMA_SWAP_SCAN_STAGE
+    if not os.path.isfile(scanner):
+        return {
+            "ok": False,
+            "method": "user-scan",
+            "reason": reason,
+            "error": "ไม่พบตัวสแกนโมเดล",
+            "sudo_error": sudo_err,
+        }
+    try:
+        p = subprocess.run(
+            [
+                scanner,
+                "--models-root",
+                MODELS_ROOT,
+                "--runtime",
+                LLAMA_SWAP_RUNTIME,
+                "--overrides-dir",
+                os.path.join(STATE_DIR, "model-configs"),
+                "--config",
+                LLAMA_SWAP_CONFIG_STAGE,
+                "--registry",
+                LLAMA_SWAP_REGISTRY_STAGE,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env={**os.environ, "HOME": HOME},
+            stdin=subprocess.DEVNULL,
+        )
+        ok = p.returncode == 0
+        load_registry(force=True)
+        return {
+            "ok": ok,
+            "method": "user-scan",
+            "reason": reason,
+            "elapsed_seconds": round(time.time() - started, 3),
+            "sudo_error": sudo_err,
+            "output": ANSI.sub(
+                "", (p.stdout or "") + (p.stderr or "")
+            ).strip()[-800:],
+            **({"error": "model scan failed"} if not ok else {}),
+        }
+    except Exception as e:
+        return {
+            "ok": False,
+            "method": "user-scan",
+            "reason": reason,
+            "error": str(e),
+            "sudo_error": sudo_err,
+        }
+
+
+def llama_swap_info() -> dict:
+    reg = load_registry()
+    sync_helper = (
+        LLAMA_SWAP_SYNC_ROOT
+        if os.path.isfile(LLAMA_SWAP_SYNC_ROOT)
+        else os.path.join(LLAMA_SWAP_BASE, "llama-swap-sync.sh")
+    )
+    return {
+        "backend": "llama-swap",
+        "url": LLAMA_SWAP,
+        "config_path": llama_swap_config_path(),
+        "registry_path": reg.get("registry_path") or llama_swap_registry_path(),
+        "runtime": LLAMA_SWAP_RUNTIME,
+        "sync_helper": sync_helper,
+        "models_count": len(reg.get("models") or []),
+        "watch_config": True,
+        "version": llama_version(),
+        "flags": {
+            "small_le_14b": LLAMA_SWAP_FLAGS_SMALL,
+            "large_gt_14b": LLAMA_SWAP_FLAGS_LARGE,
+        },
+    }
+
+
+def list_llama_models() -> dict:
+    """Merge /v1/models + /running + registry into dashboard model cards."""
+    reg = load_registry()
+    code, data = llama_api("GET", "/v1/models", timeout=10)
+    server_ok = code == 200
+    api_models = data.get("data") if isinstance(data, dict) else []
+    if not isinstance(api_models, list):
+        api_models = []
+    rcode, running, _rraw = llama_running(timeout=5)
+    running_by_id = {}
+    for r in running:
+        if isinstance(r, dict):
+            mid = r.get("model") or r.get("id")
+            if mid:
+                running_by_id[str(mid)] = r
+    status_by_id = {}
+    for am in api_models:
+        if isinstance(am, dict) and am.get("id"):
+            status_by_id[str(am["id"])] = am.get("status") or {}
+    merged = []
+    seen = set()
+    for mid, reg_m in reg["index"].items():
+        seen.add(mid)
+        run = running_by_id.get(mid)
+        status = status_by_id.get(mid, {})
+        loaded = bool(run) or (
+            isinstance(status, dict) and status.get("value") == "loaded"
+        )
+        ctx = reg_m.get("context_length") or reg_m.get("max_context_length")
+        quant = reg_m.get("quantization") or {
+            "name": reg_m.get("quant") or "GGUF",
+            "level": reg_m.get("quant") or "GGUF",
+        }
+        merged.append(
+            {
+                "key": mid,
+                "id": mid,
+                "display_name": reg_m.get("display_name") or mid,
+                "type": "llm",
+                "publisher": reg_m.get("publisher") or "local",
+                "quantization": quant,
+                "quant": reg_m.get("quant"),
+                "params_string": reg_m.get("params_string") or "?",
+                "params_b": reg_m.get("params_b"),
+                "size_bytes": reg_m.get("size_bytes"),
+                "max_context_length": reg_m.get("max_context_length") or ctx,
+                "context_length": ctx,
+                "default_context_length": reg_m.get("default_context_length") or ctx,
+                "size_class": reg_m.get("size_class"),
+                "flags": reg_m.get("flags"),
+                "default_flags": reg_m.get("default_flags") or reg_m.get("flags"),
+                "default_load": load_defaults_for_model(mid, reg_m),
+                "load_overrides": reg_m.get("load_overrides")
+                if isinstance(reg_m.get("load_overrides"), dict)
+                else {},
+                "load_customized": bool(reg_m.get("load_customized")),
+                "architecture": reg_m.get("architecture"),
+                "path": reg_m.get("path"),
+                "link_path": reg_m.get("link_path"),
+                "rel_path": reg_m.get("rel_path"),
+                "is_symlink": bool(reg_m.get("is_symlink")),
+                "state": "loaded" if loaded else "unloaded",
+                "loaded": loaded,
+                "status": status,
+                "loaded_instances": (
+                    [
+                        {
+                            "id": mid,
+                            "config": {
+                                "context_length": ctx,
+                                "parallel": 1,
+                                "flash_attention": True,
+                                "flags": reg_m.get("flags"),
+                                "state": (run or {}).get("state"),
+                                "proxy": (run or {}).get("proxy"),
+                                "ttl": (run or {}).get("ttl"),
+                                "cmd": (run or {}).get("cmd"),
+                            },
+                        }
+                    ]
+                    if loaded
+                    else []
+                ),
+                "source": "llama-swap",
+            }
+        )
+    for am in api_models:
+        if not isinstance(am, dict):
+            continue
+        mid = str(am.get("id") or "")
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        run = running_by_id.get(mid)
+        status = am.get("status") or {}
+        loaded = bool(run) or (
+            isinstance(status, dict) and status.get("value") == "loaded"
+        )
+        merged.append(
+            {
+                "key": mid,
+                "id": mid,
+                "display_name": mid,
+                "type": "llm",
+                "publisher": am.get("owned_by") or "llama-swap",
+                "quantization": {"name": "GGUF", "level": "GGUF"},
+                "params_string": "?",
+                "size_bytes": None,
+                "max_context_length": None,
+                "context_length": None,
+                "state": "loaded" if loaded else "unloaded",
+                "loaded": loaded,
+                "status": status,
+                "loaded_instances": (
+                    [
+                        {
+                            "id": mid,
+                            "config": {
+                                "context_length": None,
+                                "parallel": 1,
+                                "flash_attention": True,
+                                "state": (run or {}).get("state"),
+                                "proxy": (run or {}).get("proxy"),
+                                "ttl": (run or {}).get("ttl"),
+                            },
+                        }
+                    ]
+                    if loaded
+                    else []
+                ),
+                "source": "llama-swap",
+            }
+        )
+    return {
+        "ok": server_ok,
+        "models": merged,
+        "server": {
+            "ok": server_ok,
+            "url": LLAMA_SWAP,
+            "version": llama_version(),
+            "error": None
+            if server_ok
+            else (
+                data.get("error")
+                if isinstance(data, dict)
+                else f"HTTP {code}"
+            ),
+        },
+        "registry": reg.get("registry_path") or llama_swap_registry_path(),
+        "config": llama_swap_config_path(),
+    }
+
+
+
+# --------------------------------------------------------------------------
+# admin store (PBKDF2 password hash + TOTP) — no plaintext secret on disk
+# --------------------------------------------------------------------------
+def _b64e(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _b64d(txt: str) -> bytes:
+    return base64.urlsafe_b64decode(txt + "=" * (-len(txt) % 4))
+
+
+def hash_password(password: str, salt: bytes | None = None) -> str:
+    """Return pbkdf2_sha256$<iters>$<salt_b64>$<hash_b64>."""
+    salt = salt or secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", str(password).encode("utf-8"), salt, PBKDF2_ITERATIONS
+    )
+    return "pbkdf2_sha256${}${}${}".format(
+        PBKDF2_ITERATIONS, _b64e(salt), _b64e(digest)
+    )
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        algo, iters, salt_b64, hash_b64 = str(stored or "").split("$", 3)
+        if algo != "pbkdf2_sha256":
+            return False
+        salt = _b64d(salt_b64)
+        want = _b64d(hash_b64)
+        got = hashlib.pbkdf2_hmac(
+            "sha256", str(password).encode("utf-8"), salt, max(100_000, int(iters))
+        )
+        return hmac.compare_digest(got, want)
+    except Exception:
+        return False
+
+
+def load_admin() -> dict:
+    data = read_json(ADMIN_FILE, {}) or {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_admin(data: dict) -> None:
+    data = dict(data or {})
+    data["version"] = 1
+    data["updated_at"] = time.time()
+    write_json(ADMIN_FILE, data)
+
+
+def create_admin(
+    username: str, password: str, totp_secret: str = "", setup_pending: bool = False
+) -> dict:
+    """Create/overwrite the single admin account (used by setup + reset tooling)."""
+    global ADMIN_USERNAME, ADMIN_PW_HASH, DASHBOARD_PASSWORD, FIRST_RUN, SETUP_PENDING
+    username = (username or "admin").strip() or "admin"
+    record = {
+        "username": username,
+        "password_hash": hash_password(password),
+        "totp": {
+            "enabled": False,
+            "secret": totp_secret or "",
+            "pending_secret": "",
+            "recovery_hashes": [],
+        },
+        "setup_pending": bool(setup_pending),
+        "created_at": time.time(),
+    }
+    save_admin(record)
+    ADMIN_USERNAME = username
+    ADMIN_PW_HASH = record["password_hash"]
+    DASHBOARD_PASSWORD = ""
+    FIRST_RUN = False
+    SETUP_PENDING = bool(setup_pending)
+    return record
+
+
+def setup_required() -> bool:
+    return bool(FIRST_RUN or SETUP_PENDING)
+
+
+def init_auth():
+    """Load the admin account, migrate legacy .env password, prepare sessions."""
+    global SESSION_SECRET, SESSION_DAYS, SESSION_HOURS
+    global ADMIN_USERNAME, ADMIN_PW_HASH, DASHBOARD_PASSWORD, FIRST_RUN
+
+    secret = str(env("DASHBOARD_SESSION_SECRET") or "").strip()
+    if not secret:
+        try:
+            with open(SESSION_SECRET_FILE, "r", encoding="utf-8") as f:
+                secret = f.read().strip()
+        except OSError:
+            secret = ""
+    if len(secret) < 16:
+        secret = secrets.token_hex(32)
+        try:
+            write_private(SESSION_SECRET_FILE, secret + "\n")
+        except OSError as e:
+            print(f"[auth] could not write session secret: {e}", flush=True)
+    SESSION_SECRET = secret
+
+    SESSION_DAYS = max(1, min(365, env_int("DASHBOARD_SESSION_DAYS", 30)))
+    SESSION_HOURS = max(1, min(720, env_int("DASHBOARD_SESSION_HOURS", 12)))
+
+    admin = load_admin()
+    if admin.get("password_hash"):
+        ADMIN_USERNAME = str(admin.get("username") or "admin")
+        ADMIN_PW_HASH = str(admin["password_hash"])
+        FIRST_RUN = False
+        globals()["SETUP_PENDING"] = bool(admin.get("setup_pending"))
+    else:
+        # One-time migration: hash the legacy plaintext .env password so the
+        # existing installation keeps working, then drop the plaintext.
+        legacy = str(env("DASHBOARD_PASSWORD") or "").strip()
+        if legacy:
+            create_admin(ADMIN_USERNAME, legacy)
+            try:
+                lines = []
+                for raw in open(ENV_FILE, "r", encoding="utf-8"):
+                    if raw.strip().startswith("DASHBOARD_PASSWORD="):
+                        lines.append(
+                            "# migrated to state/admin.json (PBKDF2) — value removed\n"
+                        )
+                    else:
+                        lines.append(raw)
+                write_private(ENV_FILE, "".join(lines))
+            except OSError:
+                pass
+            print("[auth] migrated plaintext DASHBOARD_PASSWORD → state/admin.json", flush=True)
+        else:
+            FIRST_RUN = True
+            print("[auth] no admin account yet — first-run setup required", flush=True)
+
+    mode = "first-run setup pending" if FIRST_RUN else "login enabled"
+    print(
+        f"[auth] single-admin {mode} (user={ADMIN_USERNAME}, remember={SESSION_DAYS}d, "
+        f"cookie_secure={COOKIE_SECURE})",
+        flush=True,
+    )
+    return ADMIN_PW_HASH
+
+
+def _password_fp() -> str:
+    """Session fingerprint — changes whenever the password hash changes."""
+    return hashlib.sha256(("admin:" + ADMIN_PW_HASH).encode("utf-8")).hexdigest()[:16]
+
+
+def make_session(days: float):
+    now = int(time.time())
+    expires = now + max(60, int(days * 86400))
+    payload = {"sub": "admin", "iat": now, "exp": expires, "fp": _password_fp()}
+    msg = _b64e(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    sig = hmac.new(SESSION_SECRET.encode("utf-8"), msg.encode("ascii"), hashlib.sha256).digest()
+    return msg + "." + _b64e(sig), expires
+
+
+def verify_session(token: str):
+    if not token or "." not in token:
+        return None
+    try:
+        msg, sig = token.split(".", 1)
+        want = hmac.new(
+            SESSION_SECRET.encode("utf-8"), msg.encode("ascii"), hashlib.sha256
+        ).digest()
+        if not hmac.compare_digest(_b64d(sig), want):
+            return None
+        payload = json.loads(_b64d(msg).decode("utf-8"))
+        if not isinstance(payload, dict):
+            return None
+        if int(payload.get("exp") or 0) < time.time():
+            return None
+        if payload.get("fp") != _password_fp():
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+def login_block_seconds(ip: str) -> int:
+    now = time.time()
+    with _login_guard:
+        st = _login_state.get(ip)
+        if not st:
+            return 0
+        if st.get("block_until", 0) > now:
+            return int(st["block_until"] - now) + 1
+        if now - st.get("first", 0) > LOGIN_WINDOW:
+            _login_state.pop(ip, None)
+        return 0
+
+
+def login_failed(ip: str):
+    now = time.time()
+    with _login_guard:
+        st = _login_state.get(ip)
+        if not st or now - st.get("first", 0) > LOGIN_WINDOW:
+            st = {"count": 0, "first": now, "block_until": 0}
+        st["count"] = int(st.get("count") or 0) + 1
+        if st["count"] >= LOGIN_MAX_FAILS:
+            st["block_until"] = now + LOGIN_BLOCK
+            st["count"] = 0
+            st["first"] = now
+        _login_state[ip] = st
+
+
+def login_ok(ip: str):
+    with _login_guard:
+        _login_state.pop(ip, None)
+
+
+def _current_pw_ok(pw) -> bool:
+    if not ADMIN_PW_HASH or not pw:
+        return False
+    return verify_password(str(pw), ADMIN_PW_HASH)
+
+
+def _totp_guard_wait(ip: str) -> int:
+    now = time.time()
+    with _totp_guard:
+        st = _totp_state.get(ip)
+        if not st:
+            return 0
+        if st.get("block_until", 0) > now:
+            return int(st["block_until"] - now) + 1
+        if now - st.get("first", 0) > TOTP_WINDOW:
+            _totp_state.pop(ip, None)
+        return 0
+
+
+def _totp_failed(ip: str) -> None:
+    now = time.time()
+    with _totp_guard:
+        st = _totp_state.get(ip)
+        if not st or now - st.get("first", 0) > TOTP_WINDOW:
+            st = {"count": 0, "first": now, "block_until": 0}
+        st["count"] = int(st.get("count") or 0) + 1
+        if st["count"] >= TOTP_MAX_FAILS:
+            st["block_until"] = now + TOTP_BLOCK
+            st["count"] = 0
+            st["first"] = now
+        _totp_state[ip] = st
+
+
+def _totp_ok(ip: str) -> None:
+    with _totp_guard:
+        _totp_state.pop(ip, None)
+
+
+def _b32decode(text: str) -> bytes:
+    s = re.sub(r"[^A-Z2-7]", "", (text or "").upper())
+    return base64.b32decode(s + "=" * (-len(s) % 8))
+
+
+def _totp_code(secret_b32: str, at=None) -> str:
+    counter = int((time.time() if at is None else at) // 30)
+    digest = hmac.new(
+        _b32decode(secret_b32), counter.to_bytes(8, "big"), hashlib.sha1
+    ).digest()
+    off = digest[-1] & 0x0F
+    val = struct.unpack(">I", digest[off : off + 4])[0] & 0x7FFFFFFF
+    return str(val % 1000000).zfill(6)
+
+
+def _load_totp() -> dict:
+    data = read_json(TOTP_FILE, {}) or {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_totp(data: dict):
+    write_private(TOTP_FILE, json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+
+
+def _verify_totp(code, secret_b32: str) -> bool:
+    digits = re.sub(r"\D", "", str(code or ""))
+    if len(digits) != 6 or not secret_b32:
+        return False
+    now = time.time()
+    return any(
+        hmac.compare_digest(digits, _totp_code(secret_b32, now + delta))
+        for delta in (-30, 0, 30)
+    )
+
+
+def _verify_recovery(code, data: dict) -> bool:
+    norm = re.sub(r"[^A-Z0-9]", "", str(code or "").upper())
+    if len(norm) < 8:
+        return False
+    h = hashlib.sha256(norm.encode("utf-8")).hexdigest()
+    hashes = data.get("recovery_hashes") or []
+    if not any(hmac.compare_digest(h, x) for x in hashes):
+        return False
+    data["recovery_hashes"] = [x for x in hashes if not hmac.compare_digest(h, x)]
+    _save_totp(data)
+    return True
+
+
+def _gen_recovery_codes(count: int = 10):
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    codes = []
+    for _ in range(count):
+        raw = "".join(secrets.choice(alphabet) for _ in range(16))
+        codes.append(raw[:8] + "-" + raw[8:])
+    return codes
+
+
+def new_totp_secret() -> str:
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def otpauth_uri(secret: str, account: str = "") -> str:
+    label = quote(f"{TOTP_ISSUER}:{account or ADMIN_USERNAME}")
+    query = urlencode(
+        {
+            "secret": secret,
+            "issuer": TOTP_ISSUER,
+            "algorithm": "SHA1",
+            "digits": 6,
+            "period": 30,
+        }
+    )
+    return f"otpauth://totp/{label}?{query}"
+
+
+def qr_svg(text: str, scale: int = 5) -> str:
+    """Render a QR code as inline SVG (qrencode, no Python dependency)."""
+    if not text:
+        return ""
+    exe = shutil.which("qrencode") or "/usr/bin/qrencode"
+    try:
+        proc = subprocess.run(
+            [exe, "-t", "SVG", "-o", "-", "-m", "1", "-s", str(scale), "-l", "M", text],
+            capture_output=True,
+            timeout=8,
+        )
+        out = proc.stdout.decode("utf-8", "replace")
+        if proc.returncode == 0 and "<svg" in out:
+            return out.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _pw_policy(new_pw: str):
+    if len(new_pw) < 8:
+        return "รหัสผ่านใหม่ต้องยาวอย่างน้อย 8 ตัวอักษร"
+    if len(new_pw) > 128:
+        return "รหัสผ่านยาวเกินไป"
+    if _current_pw_ok(new_pw):
+        return "รหัสใหม่ต้องไม่ซ้ำกับรหัสเดิม"
+    return None
+
+
+def _write_env_password(new_pw: str):
+    """Persist a new password as a PBKDF2 hash (never plaintext)."""
+    global ADMIN_PW_HASH, DASHBOARD_PASSWORD
+    admin = load_admin()
+    admin["password_hash"] = hash_password(new_pw)
+    admin.setdefault("username", ADMIN_USERNAME)
+    save_admin(admin)
+    ADMIN_PW_HASH = admin["password_hash"]
+    DASHBOARD_PASSWORD = ""
+    # TOTP lives in state/totp.json (0600) — no change needed here.
+
+
+def _scrub_secrets(obj):
+    """Defense in depth: never serialise passwords / tokens into backups."""
+    blocked = {
+        "password",
+        "dashboard_password",
+        "session_secret",
+        "session-secret",
+        "sessionsecret",
+        "secret",
+        "token",
+        "api_token",
+        "authorization",
+    }
+    if isinstance(obj, dict):
+        return {k: _scrub_secrets(v) for k, v in obj.items() if str(k).lower() not in blocked}
+    if isinstance(obj, list):
+        return [_scrub_secrets(v) for v in obj]
+    return obj
+
+
+# --------------------------------------------------------------------------
+# activity tracking / in-flight stream abort / idle auto-unload
+# --------------------------------------------------------------------------
+_activity = {"last": time.time()}
+_activity_lock = threading.Lock()
+_active_streams: dict = {}
+_active_lock = threading.Lock()
+
+
+def touch_activity():
+    with _activity_lock:
+        _activity["last"] = time.time()
+
+
+def register_stream(upstream=None):
+    sid = "stream_" + secrets.token_hex(6)
+    event = threading.Event()
+    with _active_lock:
+        _active_streams[sid] = {"event": event, "upstream": upstream}
+    return sid, event
+
+
+def unregister_stream(sid):
+    with _active_lock:
+        _active_streams.pop(sid, None)
+
+
+def abort_all_streams():
+    with _active_lock:
+        items = list(_active_streams.values())
+    for item in items:
+        try:
+            item["event"].set()
+        except Exception:
+            pass
+        up = item.get("upstream")
+        if up is not None:
+            try:
+                up.close()
+            except Exception:
+                pass
+    return len(items)
+
+
+def _active_stream_count():
+    with _active_lock:
+        return len(_active_streams)
+
+
+def idle_settings():
+    data = read_json(IDLE_FILE, {}) or {}
+    try:
+        minutes = int(data.get("minutes") or 15)
+    except Exception:
+        minutes = 15
+    return {
+        "enabled": bool(data.get("enabled", False)),
+        "minutes": max(1, min(24 * 60, minutes)),
+        "last_activity": _activity.get("last"),
+    }
+
+
+def save_idle_settings(enabled, minutes):
+    try:
+        minutes = int(minutes)
+    except Exception:
+        minutes = 15
+    minutes = max(1, min(24 * 60, minutes))
+    write_json(IDLE_FILE, {"enabled": bool(enabled), "minutes": minutes})
+    return idle_settings()
+
+
+def unload_all_models():
+    """Unload every loaded model from llama-swap and reclaim GPU VRAM.
+
+    The dashboard contract calls POST /unload first. llama-swap v283 responds
+    405 to that method and documents POST /api/models/unload instead, so on
+    404/405/501 we transparently retry the compatible endpoint.
+    """
+    _rcode, before, _rraw = llama_running(timeout=10)
+    count = len([r for r in before if isinstance(r, dict)])
+    code, data = llama_api("POST", "/unload", {}, timeout=120)
+    method = "POST /unload"
+    if code in (404, 405, 501):
+        code, data = llama_api("POST", "/api/models/unload", {}, timeout=120)
+        method = "POST /api/models/unload"
+    ok = code == 200
+    _rcode2, after, _raw2 = llama_running(timeout=10)
+    invalidate_status_cache()
+    errors = []
+    error = None
+    if not ok:
+        if isinstance(data, dict):
+            error = str(data.get("error") or data.get("msg") or f"HTTP {code}")
+        else:
+            error = str(data or f"HTTP {code}")
+        errors.append(error[:300])
+    return {
+        "ok": ok,
+        "unloaded": count if ok else 0,
+        "remaining": len([r for r in after if isinstance(r, dict)]),
+        "method": method,
+        "status": code,
+        "running": after,
+        "errors": errors,
+        **({"error": error} if error else {}),
+        "gpu": gpu_info(),
+    }
+
+
+def idle_watchdog():
+    """Background thread: unload models when nothing has used the LLM for N minutes."""
+    while True:
+        try:
+            time.sleep(20)
+            cfg = idle_settings()
+            if not cfg.get("enabled"):
+                continue
+            if _active_stream_count():
+                continue
+            idle_for = time.time() - float(_activity.get("last") or time.time())
+            if idle_for < cfg["minutes"] * 60:
+                continue
+            code, running, _raw = llama_running(timeout=10)
+            if code != 200:
+                continue
+            loaded = any(isinstance(r, dict) for r in running)
+            if loaded:
+                res = unload_all_models()
+                write_json(
+                    os.path.join(STATE_DIR, "idle-last.json"),
+                    {
+                        "at": time.time(),
+                        "idle_for": round(idle_for),
+                        "minutes": cfg["minutes"],
+                        "result": res,
+                    },
+                )
+                touch_activity()
+        except Exception:
+            pass
+
+
+# --------------------------------------------------------------------------
+# quick presets
+# --------------------------------------------------------------------------
+DEFAULT_PRESETS = [
+    {
+        "id": "preset_chat",
+        "name": "Chat ทั่วไป",
+        "emoji": "💬",
+        "model": "gemma-4-e4b-it",
+        "context_length": 16384,
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "reasoning": "",
+        "system_prompt": "",
+        "unload_all": False,
+        "keep_embedding": False,
+        "goto_chat": True,
+    },
+    {
+        "id": "preset_coding",
+        "name": "Coding",
+        "emoji": "⌨️",
+        "model": "qwen2.5-coder-7b-instruct-q4-k-m",
+        "context_length": 16384,
+        "temperature": 0.2,
+        "top_p": 0.9,
+        "reasoning": "",
+        "system_prompt": "You are a precise senior software engineer. Give correct, runnable code and concise explanations.",
+        "unload_all": False,
+        "keep_embedding": False,
+        "goto_chat": True,
+    },
+    {
+        "id": "preset_free",
+        "name": "คืน VRAM ทั้งหมด",
+        "emoji": "🧹",
+        "model": "",
+        "context_length": 0,
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "reasoning": "",
+        "system_prompt": "",
+        "unload_all": True,
+        "keep_embedding": False,
+        "goto_chat": False,
+    },
+]
+
+# Old LM Studio model keys from earlier dashboard presets -> llama-swap IDs.
+LEGACY_PRESET_MODEL_MAP = {
+    "google/gemma-4-e4b": "gemma-4-e4b-it",
+    "google/gemma-4-26b-a4b-qat": "gemma-4-26b-a4b-it-qat",
+}
+
+
+def _clean_preset(p: dict) -> dict:
+    out = {
+        "id": str(p.get("id") or ("preset_" + secrets.token_hex(4)))[:80],
+        "name": str(p.get("name") or "Preset")[:80],
+        "emoji": str(p.get("emoji") or "⚡")[:8],
+        "model": str(p.get("model") or "")[:200],
+        "context_length": 0,
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "reasoning": str(p.get("reasoning") or "")[:20],
+        "system_prompt": str(p.get("system_prompt") or "")[:8000],
+        "unload_all": bool(p.get("unload_all")),
+        "keep_embedding": bool(p.get("keep_embedding")),
+        "goto_chat": bool(p.get("goto_chat", True)),
+    }
+    for key, default, lo, hi in (
+        ("context_length", 8192, 0, 10_000_000),
+        ("temperature", 0.7, 0.0, 5.0),
+        ("top_p", 0.95, 0.0, 1.0),
+    ):
+        try:
+            val = float(p.get(key, default))
+        except Exception:
+            val = default
+        out[key] = max(lo, min(hi, val))
+    out["context_length"] = int(out["context_length"])
+    return out
+
+
+def load_presets():
+    data = read_json(PRESETS_FILE, None)
+    if not isinstance(data, list) or not data:
+        presets = [_clean_preset(p) for p in DEFAULT_PRESETS]
+        write_json(PRESETS_FILE, presets)
+        return presets
+    presets = []
+    changed = False
+    for p in data:
+        if not isinstance(p, dict):
+            continue
+        clean = _clean_preset(p)
+        mapped = LEGACY_PRESET_MODEL_MAP.get(clean.get("model") or "")
+        if mapped:
+            clean["model"] = mapped
+            changed = True
+        presets.append(clean)
+    if changed:
+        write_json(PRESETS_FILE, presets)
+    return presets
+
+
+def save_presets(presets):
+    write_json(PRESETS_FILE, [_clean_preset(p) for p in presets])
+
+
+# --------------------------------------------------------------------------
+# VRAM estimate (registry heuristic; no external CLI required)
+# --------------------------------------------------------------------------
+_estimate_cache: dict = {}
+_estimate_lock = threading.Lock()
+
+# Characters users sometimes type instead of an ASCII dot inside -ot regexes.
+DOT_LOOKALIKE_CHARS = "•·∙⋅●○◦▪▫‣⁃･・。｡．․‥"
+_DOT_LOOKALIKE_TABLE = str.maketrans({ch: "." for ch in DOT_LOOKALIKE_CHARS})
+
+KV_CACHE_FACTORS = {
+    "auto": 2.0,
+    "f32": 4.0,
+    "f16": 2.0,
+    "bf16": 2.0,
+    "q8_0": 1.0,
+    "q5_1": 0.6875,
+    "q5_0": 0.6875,
+    "q4_1": 0.5625,
+    "q4_0": 0.5625,
+    "iq4_nl": 0.5625,
+}
+FLASH_KV_FACTORS = {"on": 1.0, "auto": 1.05, "off": 1.15}
+MOE_EXPERT_FRACTION = 0.80
+
+
+def normalize_extra_flags_dots(text) -> tuple[str, int]:
+    """Replace bullet/middle-dot lookalikes with ASCII '.' in extra flags."""
+    s = str(text or "")
+    if not s:
+        return "", 0
+    count = sum(s.count(ch) for ch in DOT_LOOKALIKE_CHARS)
+    if not count:
+        return s, 0
+    return s.translate(_DOT_LOOKALIKE_TABLE), count
+
+
+def _split_extra_flags(text: str) -> list[str]:
+    text = str(text or "").strip()
+    if not text:
+        return []
+    try:
+        return shlex.split(text)
+    except Exception:
+        return [
+            m.group(0).strip("\"'")
+            for m in re.finditer(r'"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\'|\S+', text)
+        ]
+
+
+def _is_moe_model(reg_m: dict) -> bool:
+    if _i(reg_m.get("expert_count")) > 0:
+        return True
+    arch = str(reg_m.get("architecture") or "").lower()
+    if re.search(r"(moe|mixtral|deepseek2|jamba|granitemoe|phimoe|gpt-oss|qwen\w*exp)", arch):
+        return True
+    return False
+
+
+def _system_ram_gib():
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    kb = float(line.split()[1])
+                    return round(kb / (1024 * 1024), 2)
+    except Exception:
+        pass
+    return None
+
+
+def _parse_extra_load_flags(extra_flags: str, gpu_layers: int, n_cpu_moe: int, block_count: int = 0) -> dict:
+    """Extract memory-relevant GPU/MoE CPU-offload flags from Extra Flags."""
+    tokens = _split_extra_flags(extra_flags)
+    out = {
+        "gpu_layers": gpu_layers,
+        "n_cpu_moe": n_cpu_moe,
+        "cpu_moe_flag": False,
+        "cpu_expert_override": False,
+        "reasons": [],
+    }
+
+    def parse_override_tensor(value: str):
+        val = str(value or "").strip()
+        if "=" not in val:
+            return
+        pattern, target = val.rsplit("=", 1)
+        target_clean = target.strip().upper()
+        if not (
+            target_clean == "CPU"
+            or target_clean.startswith("CPU:")
+            or target_clean.startswith("CPU,")
+        ):
+            return
+        pat_l = pattern.strip().lower()
+        # Only expert/MoE tensors trigger the MoE CPU-offload estimate; dense
+        # ffn_up/ffn_down overrides are a different (non-MoE) memory pattern.
+        if any(k in pat_l for k in ("exps", "expert", "moe")):
+            out["cpu_expert_override"] = True
+            out["reasons"].append(f"-ot {val}")
+
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("-ngl", "--n-gpu-layers", "--gpu-layers"):
+            if i + 1 < len(tokens):
+                try:
+                    out["gpu_layers"] = max(0, min(999, int(float(tokens[i + 1]))))
+                except Exception:
+                    pass
+            i += 2
+            continue
+        if tok.startswith("--n-gpu-layers=") or tok.startswith("--gpu-layers="):
+            try:
+                out["gpu_layers"] = max(
+                    0, min(999, int(float(tok.split("=", 1)[1])))
+                )
+            except Exception:
+                pass
+            i += 1
+            continue
+        if tok == "--n-cpu-moe":
+            if i + 1 < len(tokens):
+                try:
+                    n = max(0, min(1024, int(float(tokens[i + 1]))))
+                    out["n_cpu_moe"] = n
+                    if n > 0:
+                        out["reasons"].append(f"--n-cpu-moe {n}")
+                except Exception:
+                    pass
+            i += 2
+            continue
+        if tok.startswith("--n-cpu-moe="):
+            try:
+                n = max(0, min(1024, int(float(tok.split("=", 1)[1]))))
+                out["n_cpu_moe"] = n
+                if n > 0:
+                    out["reasons"].append(f"--n-cpu-moe {n}")
+            except Exception:
+                pass
+            i += 1
+            continue
+        if tok in ("--cpu-moe", "-cmoe"):
+            out["cpu_moe_flag"] = True
+            out["n_cpu_moe"] = max(out["n_cpu_moe"], block_count or 99)
+            out["reasons"].append(tok)
+            i += 1
+            continue
+        if tok in ("-ot", "--override-tensor", "--override-tensor-draft"):
+            if i + 1 < len(tokens):
+                parse_override_tensor(tokens[i + 1])
+            i += 2
+            continue
+        if tok.startswith("--override-tensor=") or tok.startswith(
+            "--override-tensor-draft="
+        ):
+            parse_override_tensor(tok.split("=", 1)[1])
+            i += 1
+            continue
+        i += 1
+    return out
+
+
+def estimate_model_vram(model: str, context: int, params: dict | None = None):
+    ctx = max(128, min(10_000_000, int(context or 8192)))
+    p = params if isinstance(params, dict) else {}
+
+    def clamp_int(key, default, lo, hi):
+        v = p.get(key, default)
+        if isinstance(v, bool) or v is None or v == "":
+            return default
+        try:
+            return max(lo, min(hi, int(float(v))))
+        except Exception:
+            return default
+
+    gpu_layers_in = clamp_int("gpu_layers", 99, 0, 999)
+    n_cpu_moe_in = clamp_int("n_cpu_moe", 0, 0, 1024)
+    flash = str(p.get("flash_attention") or "on").strip().lower()
+    if flash not in LOAD_FLASH_VALUES:
+        flash = "on"
+    ctk = str(p.get("cache_type_k") or "q8_0").strip().lower()
+    if ctk not in LOAD_CACHE_TYPES:
+        ctk = "q8_0"
+    ctv = str(p.get("cache_type_v") or "q8_0").strip().lower()
+    if ctv not in LOAD_CACHE_TYPES:
+        ctv = "q8_0"
+    extra_raw = str(p.get("extra_flags") or "").strip()[:2000]
+    extra_norm, dot_fixed = normalize_extra_flags_dots(extra_raw)
+    reg_m = registry_model(model) or {}
+    block_count = _i(reg_m.get("block_count"))
+    extra_info = _parse_extra_load_flags(
+        extra_norm, gpu_layers_in, n_cpu_moe_in, block_count
+    )
+    gpu_layers = extra_info["gpu_layers"]
+    n_cpu_moe = extra_info["n_cpu_moe"]
+
+    key = json.dumps(
+        {
+            "model": model,
+            "ctx": ctx,
+            "gpu_layers": gpu_layers,
+            "n_cpu_moe": n_cpu_moe,
+            "flash": flash,
+            "ctk": ctk,
+            "ctv": ctv,
+            "extra": extra_norm,
+            "size": reg_m.get("size_bytes"),
+            "blocks": block_count,
+            "experts": reg_m.get("expert_count"),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    now = time.time()
+    with _estimate_lock:
+        hit = _estimate_cache.get(key)
+        if hit and now - hit["t"] < 900:
+            return hit["data"]
+
+    gpu = gpu_info()
+    gpu_total_mib = float((gpu[0].get("mem_total") if gpu else 0) or 0)
+    gpu_total_gib = round(gpu_total_mib / 1024, 2) if gpu_total_mib else None
+    system_ram_gib = _system_ram_gib()
+    data = {
+        "model": model,
+        "context_length": ctx,
+        "gpu_gib": None,
+        "vram_gib": None,
+        "ram_gib": None,
+        "estimated_ram_gib": None,
+        "total_gib": None,
+        "gpu_total_gib": gpu_total_gib,
+        "system_ram_gib": system_ram_gib,
+        "source": "heuristic",
+        "gpu_layers": gpu_layers,
+        "n_cpu_moe": n_cpu_moe,
+        "flash_attention": flash,
+        "cache_type_k": ctk,
+        "cache_type_v": ctv,
+        "extra_flags": extra_norm,
+        "dot_lookalikes_fixed": dot_fixed,
+    }
+    if not reg_m:
+        data["error"] = "ไม่พบโมเดลใน registry (ตรวจสอบชื่อหรือสแกน/resync)"
+    else:
+        size = int(reg_m.get("size_bytes") or 0)
+        size_gib = size / (1024 ** 3)
+        moe = _is_moe_model(reg_m)
+        # Report the effective value after Extra Flags overrides, not just the
+        # form field value.
+        reasons = [
+            r for r in extra_info["reasons"] if not r.startswith("--n-cpu-moe")
+        ]
+        if n_cpu_moe > 0:
+            reasons.insert(0, f"--n-cpu-moe {n_cpu_moe}")
+        cpu_moe_offload = bool(
+            moe
+            and (
+                n_cpu_moe > 0
+                or extra_info["cpu_moe_flag"]
+                or extra_info["cpu_expert_override"]
+            )
+        )
+        expert_fraction = MOE_EXPERT_FRACTION if cpu_moe_offload else 0.0
+        total_layers = block_count or max(
+            1, int(round((_f(reg_m.get("params_b")) or 7.0) * 3))
+        )
+        gpu_frac = (
+            1.0
+            if gpu_layers >= total_layers
+            else max(0.0, min(1.0, gpu_layers / float(total_layers)))
+        )
+        resident_fraction = 1.0 - expert_fraction
+        weights_vram = (
+            size_gib * resident_fraction * gpu_frac * 1.06
+        )
+        weights_ram = (
+            size_gib * resident_fraction * (1.0 - gpu_frac) * 1.06
+            + size_gib * expert_fraction
+        )
+        kv_factor = (
+            KV_CACHE_FACTORS.get(ctk, 1.0) + KV_CACHE_FACTORS.get(ctv, 1.0)
+        ) / 2.0
+        flash_factor = FLASH_KV_FACTORS.get(flash, 1.0)
+        kv_total = ctx * 0.00013 * kv_factor * flash_factor
+        kv_vram = kv_total * gpu_frac
+        kv_ram = kv_total * (1.0 - gpu_frac)
+        vram = weights_vram + kv_vram
+        ram = weights_ram + kv_ram
+        total = vram + ram
+        data.update(
+            {
+                "gpu_gib": round(vram, 2),
+                "vram_gib": round(vram, 2),
+                "ram_gib": round(ram, 2),
+                "estimated_ram_gib": round(ram, 2),
+                "total_gib": round(total, 2),
+                "size_gib": round(size_gib, 2),
+                "params_string": reg_m.get("params_string"),
+                "quantization": (reg_m.get("quantization") or {}).get("name")
+                or reg_m.get("quant"),
+                "flags": reg_m.get("flags"),
+                "config_context_length": reg_m.get("context_length"),
+                "max_context_length": reg_m.get("max_context_length"),
+                "moe": moe,
+                "moe_cpu_offload": cpu_moe_offload,
+                "moe_offload_reasons": reasons,
+                "moe_expert_fraction": round(expert_fraction, 2) if moe else 0.0,
+                "gpu_offload_fraction": round(gpu_frac, 3),
+                "weights_vram_gib": round(weights_vram, 2),
+                "weights_ram_gib": round(weights_ram, 2),
+                "kv_gib": round(kv_total, 2),
+                "kv_vram_gib": round(kv_vram, 2),
+                "kv_ram_gib": round(kv_ram, 2),
+                "fits_vram": bool(gpu_total_mib and vram * 1024 <= gpu_total_mib)
+                if gpu_total_mib
+                else None,
+                "fits_ram": bool(system_ram_gib and ram <= system_ram_gib)
+                if system_ram_gib
+                else None,
+            }
+        )
+        if cpu_moe_offload:
+            data["note"] = (
+                f"MoE CPU offload: ย้าย routed experts ~{int(expert_fraction * 100)}% "
+                "ไป System RAM · เหลือ attention/shared/embeddings + KV cache บน VRAM"
+            )
+        elif gpu_total_mib and vram * 1024 > gpu_total_mib:
+            data["note"] = "ค่าประมาณเกิน VRAM การ์ด — อาจต้องลด context หรือใช้ RAM ช่วย"
+        elif gpu_frac < 1.0:
+            data["note"] = (
+                f"GPU layers {gpu_layers}/{total_layers} — ส่วนที่เหลือคำนวณไว้ใน System RAM"
+            )
+        else:
+            data["note"] = "ค่าประมาณจากขนาดไฟล์ GGUF + KV cache ตามชนิด cache/context"
+    with _estimate_lock:
+        if len(_estimate_cache) > 300:
+            _estimate_cache.clear()
+        _estimate_cache[key] = {"t": now, "data": data}
+    return data
+
+
+# --------------------------------------------------------------------------
+# quick benchmark
+# --------------------------------------------------------------------------
+def read_benchmarks():
+    data = read_json(BENCH_FILE, []) or []
+    return data if isinstance(data, list) else []
+
+
+def run_benchmark(model: str, prompt: str | None = None, max_tokens: int = 220):
+    prompt = (
+        prompt
+        or "Explain in about 6 sentences why the sky is blue, then give one short summary sentence."
+    )
+    try:
+        max_tokens = max(32, min(2048, int(max_tokens)))
+    except Exception:
+        max_tokens = 220
+    peak = {"mib": 0.0}
+    stop = threading.Event()
+
+    def sampler():
+        while not stop.is_set():
+            try:
+                g = gpu_info()
+                used = float((g[0].get("mem_used") if g else 0) or 0)
+                peak["mib"] = max(peak["mib"], used)
+            except Exception:
+                pass
+            time.sleep(0.2)
+
+    _rcode, running_before, _rraw = llama_running(timeout=5)
+    was_loaded = any(
+        isinstance(r, dict) and (r.get("model") or r.get("id")) == model
+        for r in running_before
+    )
+    th = threading.Thread(target=sampler, daemon=True)
+    th.start()
+    started = time.time()
+    code, data = llama_api(
+        "POST",
+        "/v1/chat/completions",
+        {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": max_tokens,
+            "temperature": 0.2,
+            "stream": False,
+        },
+        timeout=900,
+    )
+    stop.set()
+    elapsed = round(time.time() - started, 3)
+    if code != 200:
+        err = (data or {}).get("error") if isinstance(data, dict) else None
+        if isinstance(err, dict):
+            err = err.get("message") or json.dumps(err, ensure_ascii=False)
+        return {
+            "ok": False,
+            "error": str(err or f"HTTP {code}")[:500],
+            "model": model,
+            "elapsed_seconds": elapsed,
+        }
+    result = data if isinstance(data, dict) else {}
+    choices = result.get("choices") or []
+    preview = ""
+    if choices and isinstance(choices[0], dict):
+        msg = choices[0].get("message") or {}
+        preview = str(
+            msg.get("content") or msg.get("reasoning_content") or ""
+        )[:400]
+    usage = result.get("usage") or {}
+    timings = result.get("timings") or {}
+    prompt_n = _i(usage.get("prompt_tokens")) or _i(timings.get("prompt_n"))
+    out_n = _i(usage.get("completion_tokens")) or _i(
+        timings.get("predicted_n")
+    )
+    tps = _f(timings.get("predicted_per_second")) or None
+    prompt_ms = _f(timings.get("prompt_ms"))
+    pred_ms = _f(timings.get("predicted_ms"))
+    load_time = None
+    if not was_loaded and (prompt_ms or pred_ms):
+        load_time = round(
+            max(0.0, elapsed - (prompt_ms + pred_ms) / 1000.0), 3
+        )
+    ttft = (
+        round((load_time or 0.0) + prompt_ms / 1000.0, 3)
+        if prompt_ms > 0
+        else None
+    )
+    if not tps and out_n:
+        gen_span = elapsed - (ttft or 0.0)
+        if gen_span > 0:
+            tps = round(out_n / gen_span, 2)
+    comp_details = usage.get("completion_tokens_details") or {}
+    record = {
+        "ok": True,
+        "model": model,
+        "ts": time.time(),
+        "elapsed_seconds": elapsed,
+        "ttft": ttft,
+        "tps": round(tps, 2) if tps else None,
+        "prompt_tps": round(_f(timings.get("prompt_per_second")), 2)
+        if timings.get("prompt_per_second")
+        else None,
+        "input_tokens": prompt_n,
+        "output_tokens": out_n,
+        "reasoning_tokens": _i(comp_details.get("reasoning_tokens")) or None,
+        "load_time": load_time,
+        "peak_vram_mib": round(peak["mib"], 1) if peak["mib"] else None,
+        "preview": preview,
+    }
+    items = read_benchmarks()
+    items.insert(0, record)
+    write_json(BENCH_FILE, items[:200])
+    return record
+
+
+# --------------------------------------------------------------------------
+# model deletion
+# --------------------------------------------------------------------------
+def _dir_size(path: str) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+def delete_model(model_key: str):
+    """Delete one exact registry GGUF file, never folders or symlink targets.
+
+    Models linked to Ollama blobs (/var/lib/ollama/b... -> sha256-*) and any
+    other symlinked model are refused so shared storage is never removed.
+    After a successful delete the llama-swap config + registry are rescanned.
+    """
+    model_key = str(model_key or "").strip()
+    if not model_key:
+        raise ValueError("model is required")
+    _rcode, running, _rraw = llama_running(timeout=10)
+    if any(
+        isinstance(r, dict) and (r.get("model") == model_key or r.get("id") == model_key)
+        for r in running
+    ):
+        raise ValueError("โมเดลนี้กำลังโหลดอยู่ — กด Unload ก่อนลบ")
+    entry = registry_model(model_key)
+    if not entry:
+        raise ValueError("ไม่พบโมเดลนี้ใน registry ของ llama-swap")
+    link_path = str(entry.get("link_path") or "")
+    is_link = bool(entry.get("is_symlink")) or (
+        bool(link_path) and os.path.islink(link_path)
+    )
+    if is_link:
+        target = os.path.realpath(link_path or str(entry.get("path") or ""))
+        if target.startswith("/var/lib/ollama/") or "/ollama/" in target:
+            raise ValueError(
+                "โมเดลนี้เป็น symlink ไปยัง Ollama blob (/var/lib/ollama) — "
+                "ไม่ลบอัตโนมัติเพื่อความปลอดภัย"
+            )
+        raise ValueError(
+            "โมเดลนี้เป็น symlink — ระบบลบอัตโนมัติเฉพาะไฟล์ GGUF ปกติ "
+            "(ไม่ลบ symlink หรือไฟล์เป้าหมาย)"
+        )
+    real = os.path.realpath(str(entry.get("path") or ""))
+    if not real or not os.path.isfile(real):
+        raise ValueError("ไม่พบไฟล์โมเดลบนดิสก์")
+    if os.path.isdir(real):
+        raise ValueError("พาธเป็นโฟลเดอร์ — ไม่ลบโฟลเดอร์แบบ recursive")
+    if not real.lower().endswith(".gguf"):
+        raise ValueError("ไฟล์โมเดลไม่ใช่ .gguf — ยกเลิก")
+    allowed = False
+    for root in MODEL_ROOTS:
+        root_real = os.path.realpath(root)
+        if real.startswith(root_real + os.sep):
+            allowed = True
+            break
+    if not allowed:
+        raise ValueError("พาธโมเดลอยู่นอกโฟลเดอร์โมเดลที่อนุญาต")
+    freed = os.path.getsize(real)
+    os.remove(real)
+    try:
+        cfg_path = model_config_path(model_key)
+        if os.path.isfile(cfg_path):
+            os.remove(cfg_path)
+    except Exception:
+        pass
+    sync = resync_llama_swap(reason=f"delete:{model_key}")
+    return {
+        "ok": True,
+        "model": model_key,
+        "path": real,
+        "freed_bytes": freed,
+        "freed_gb": round(freed / (1024 ** 3), 2),
+        "resync": sync,
+    }
+
+
+# --------------------------------------------------------------------------
+# backup / restore
+# --------------------------------------------------------------------------
+def collect_backup():
+    configs = {}
+    try:
+        for root, _dirs, files in os.walk(MODEL_CONFIG_DIR):
+            for f in files:
+                if not f.endswith(".json"):
+                    continue
+                full = os.path.join(root, f)
+                rel = os.path.relpath(full, MODEL_CONFIG_DIR)
+                configs[rel] = read_json(full, {})
+    except Exception:
+        pass
+    backup_keys = []
+    for k in _gateway_state["keys"]:
+        # Hashes are needed to restore keys; plaintext tokens and secrets are not.
+        backup_keys.append(
+            {
+                "id": k["id"],
+                "name": k["name"],
+                "prefix": k["prefix"],
+                "hash": k["hash"],
+                "scope": k["scope"],
+                "created_at": k["created_at"],
+                "last_used": k.get("last_used"),
+                "requests": int(k.get("requests") or 0),
+            }
+        )
+    keys_state = {
+        "api_enabled": _gateway_state["api_enabled"],
+        "require_key": _gateway_state["require_key"],
+        "keys": backup_keys,
+    }
+    data = {
+        "version": 3,
+        "exported_at": time.time(),
+        "secrets_included": False,
+        "presets": load_presets(),
+        "gateway": keys_state,
+        "model_configs": configs,
+        "llama_swap": {
+            "backend": "llama-swap",
+            "url": LLAMA_SWAP,
+            "config_path": llama_swap_config_path(),
+            "registry_path": llama_swap_registry_path(),
+            "runtime": LLAMA_SWAP_RUNTIME,
+        },
+        "idle": idle_settings(),
+        "benchmarks": read_json(BENCH_FILE, []) or [],
+    }
+    return _scrub_secrets(data)
+
+
+def restore_backup(data: dict):
+    if not isinstance(data, dict):
+        raise ValueError("backup must be a JSON object")
+    summary = {}
+    if isinstance(data.get("presets"), list):
+        save_presets(data["presets"])
+        summary["presets"] = len(data["presets"])
+    gw = data.get("gateway")
+    if isinstance(gw, dict):
+        keys = gw.get("keys")
+        if isinstance(keys, list):
+            with _state_lock:
+                existing = {k["id"]: dict(k) for k in _gateway_state["keys"]}
+            clean = []
+            for k in keys:
+                if not isinstance(k, dict) or not k.get("id") or not k.get("hash"):
+                    continue
+                entry = {
+                    "id": str(k.get("id"))[:80],
+                    "name": str(k.get("name") or "key")[:80],
+                    "prefix": str(k.get("prefix") or "lmsd_…")[:24],
+                    "hash": str(k.get("hash")),
+                    "scope": "full" if k.get("scope") == "full" else "chat",
+                    "created_at": float(k.get("created_at") or time.time()),
+                    "last_used": k.get("last_used"),
+                    "requests": int(k.get("requests") or 0),
+                }
+                prev = existing.get(entry["id"])
+                if prev and prev.get("hash") == entry["hash"] and prev.get("token"):
+                    entry["token"] = prev["token"]
+                clean.append(entry)
+            with _state_lock:
+                _gateway_state["keys"] = clean
+                if "api_enabled" in gw:
+                    _gateway_state["api_enabled"] = bool(gw.get("api_enabled"))
+                if "require_key" in gw:
+                    _gateway_state["require_key"] = bool(gw.get("require_key"))
+            save_gateway_state()
+            summary["api_keys"] = len(clean)
+    configs = data.get("model_configs")
+    if isinstance(configs, dict):
+        count = 0
+        for rel, cfg in configs.items():
+            rel = str(rel).replace("\\", "/")
+            parts = [p for p in rel.split("/") if p]
+            if not parts or ".." in parts or not rel.endswith(".json"):
+                continue
+            path = os.path.join(MODEL_CONFIG_DIR, *parts)
+            real = os.path.realpath(path)
+            base = os.path.realpath(MODEL_CONFIG_DIR)
+            if not real.startswith(base + os.sep):
+                continue
+            write_json(path, cfg)
+            count += 1
+        summary["model_configs"] = count
+        if count:
+            try:
+                summary["resync"] = resync_llama_swap(reason="restore-backup")
+            except Exception as e:
+                summary["resync"] = {"ok": False, "error": str(e)}
+    # llama-swap config is generated by llama-swap-scan/resync; old LM Studio
+    # backups may contain lmstudio_config but it is intentionally ignored.
+    if isinstance(data.get("llama_swap"), dict):
+        summary["llama_swap"] = "skipped (generated config)"
+    idle = data.get("idle")
+    if isinstance(idle, dict):
+        save_idle_settings(idle.get("enabled"), idle.get("minutes"))
+        summary["idle"] = True
+    bench = data.get("benchmarks")
+    if isinstance(bench, list):
+        write_json(BENCH_FILE, bench[:200])
+        summary["benchmarks"] = len(bench[:200])
+    return summary
+
+
+# --------------------------------------------------------------------------
+# Hugging Face search / download manager
+# --------------------------------------------------------------------------
+def hf_get(path: str, params: dict | None = None, timeout: float = 30.0):
+    url = HF_API + path
+    if params:
+        url += "?" + urlencode(params)
+    req = Request(url, headers={"User-Agent": HF_UA, "Accept": "application/json"})
+    try:
+        with urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if raw else {})
+    except HTTPError as e:
+        try:
+            body = json.loads(e.read() or b"{}")
+        except Exception:
+            body = {"error": str(e)}
+        return e.code, body
+    except (URLError, TimeoutError, OSError) as e:
+        return 0, {"error": str(e)}
+
+
+QUANT_RE = re.compile(
+    r"(IQ[0-9][A-Z0-9_]*|Q[0-9][A-Z0-9_]*|BF16|F16|FP16|F32)",
+    re.IGNORECASE,
+)
+
+
+def _hf_quant(path: str) -> str:
+    m = QUANT_RE.search(path.rsplit("/", 1)[-1])
+    return m.group(1).upper() if m else ""
+
+
+def hf_fit(size_bytes: int):
+    gb = (size_bytes or 0) / (1024 ** 3)
+    # 12 GiB card; leave headroom for KV cache / context
+    if gb <= 10.5:
+        return "vram", "พอดี VRAM", "good"
+    if gb <= 22:
+        return "hybrid", "ใช้ RAM ช่วย", "warn"
+    return "too_large", "ใหญ่เกิน 12GB", "bad"
+
+
+def hf_search(query: str, limit: int = 20, kind: str = "model"):
+    kind = "checkpoint" if kind == "checkpoint" else "model"
+    params = {
+        "search": query or "",
+        "filter": "text-to-image" if kind == "checkpoint" else "gguf",
+        "sort": "downloads",
+        "direction": -1,
+        "limit": max(1, min(50, int(limit))),
+    }
+    code, data = hf_get("/models", params, timeout=30)
+    if code != 200 or not isinstance(data, list):
+        raise RuntimeError((data or {}).get("error") or f"HF HTTP {code}")
+    out = []
+    for m in data:
+        if not isinstance(m, dict):
+            continue
+        mid = m.get("id")
+        if not mid:
+            continue
+        tags = [str(t) for t in (m.get("tags") or [])]
+        if kind == "model" and (
+            "gguf" not in [t.lower() for t in tags] and "gguf" not in mid.lower()
+        ):
+            continue
+        if kind == "checkpoint" and "gguf" in mid.lower():
+            continue
+        out.append(
+            {
+                "id": mid,
+                "downloads": m.get("downloads") or 0,
+                "likes": m.get("likes") or 0,
+                "last_modified": m.get("lastModified"),
+                "tags": tags[:8],
+                "url": f"{HF_HOST}/{mid}",
+            }
+        )
+    return out[: max(1, min(50, int(limit)))]
+
+
+def hf_repo_files(repo: str, kind: str = "model"):
+    kind = "checkpoint" if kind == "checkpoint" else "model"
+    repo = (repo or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+", repo):
+        raise ValueError("repo ต้องอยู่ในรูป user/name")
+    params = {"recursive": "true"}
+    code, data = hf_get(
+        "/models/" + quote(repo, safe="/") + "/tree/main", params, timeout=40
+    )
+    if code != 200 or not isinstance(data, list):
+        raise RuntimeError((data or {}).get("error") or f"HF HTTP {code}")
+    files = []
+    for item in data:
+        if not isinstance(item, dict) or item.get("type") != "file":
+            continue
+        path = str(item.get("path") or "")
+        name = path.rsplit("/", 1)[-1]
+        size = int(item.get("size") or 0)
+        if size < 1_000_000:
+            continue
+        if kind == "checkpoint":
+            # ComfyUI CheckpointLoaderSimple needs one self-contained file at
+            # the repo root (diffusers component/shards must be ignored).
+            if "/" in path or not name.lower().endswith(IMAGE_EXTS):
+                continue
+            if re.search(r"-\d{5}-of-\d{5}\.", name, re.I):
+                continue
+            quant = "fp32" if "fp32" in name.lower() else (
+                "fp8" if "fp8" in name.lower() else "fp16"
+            )
+            fit, fit_label, fit_class = hf_fit(size)
+            recommended = size <= 8 * 1024 ** 3
+            split = False
+        else:
+            if not path.lower().endswith(".gguf"):
+                continue
+            fit, fit_label, fit_class = hf_fit(size)
+            split = bool(re.search(r"-\d{5}-of-\d{5}\.gguf$", name, re.I))
+            quant = _hf_quant(path)
+            recommended = quant == "Q4_K_M"
+        files.append(
+            {
+                "path": path,
+                "name": name,
+                "size": size,
+                "gb": round(size / (1024 ** 3), 2),
+                "quant": quant,
+                "recommended": recommended,
+                "split": split,
+                "fit": fit,
+                "fit_label": fit_label,
+                "fit_class": fit_class,
+            }
+        )
+    files.sort(key=lambda x: (x["split"], x["size"]))
+    return {
+        "repo": repo,
+        "url": f"{HF_HOST}/{repo}",
+        "files": files,
+        "gpu_total_gib": round(
+            float((gpu_info() or [{}])[0].get("mem_total") or 0) / 1024, 2
+        ),
+    }
+
+
+_hf_jobs: dict = {}
+_hf_jobs_lock = threading.Lock()
+_hf_cancel: dict = {}
+_hf_gen: dict = {}
+_hf_locks: dict = {}
+_hf_sem = threading.Semaphore(2)
+
+
+def _hf_load_jobs():
+    data = read_json(HF_JOBS_FILE, {}) or {}
+    jobs = data.get("jobs") if isinstance(data, dict) else data
+    if not isinstance(jobs, list):
+        return
+    for j in jobs:
+        if not isinstance(j, dict) or not j.get("job_id"):
+            continue
+        if j.get("status") == "downloading":
+            j["status"] = "paused"
+        _hf_jobs[j["job_id"]] = j
+
+
+def _hf_save_jobs():
+    with _hf_jobs_lock:
+        jobs = sorted(
+            _hf_jobs.values(), key=lambda j: j.get("started_at") or 0, reverse=True
+        )[:40]
+        snapshot = json.loads(json.dumps(jobs))
+    write_json(HF_JOBS_FILE, {"jobs": snapshot})
+
+
+def _hf_update(job_id, **fields):
+    with _hf_jobs_lock:
+        job = _hf_jobs.get(job_id)
+        if not job:
+            return
+        job.update(fields)
+        job["updated_at"] = time.time()
+        snap = dict(job)
+    return snap
+
+
+def hf_jobs_list():
+    with _hf_jobs_lock:
+        jobs = [dict(j) for j in _hf_jobs.values()]
+    jobs.sort(key=lambda j: j.get("started_at") or 0, reverse=True)
+    return jobs
+
+
+def hf_cancel_job(job_id: str):
+    with _hf_jobs_lock:
+        job = _hf_jobs.get(job_id)
+    if not job:
+        raise ValueError("ไม่พบงานดาวน์โหลด")
+    if job.get("status") in ("completed", "failed", "canceled"):
+        return {"ok": True, "job": job}
+    event = _hf_cancel.get(job_id)
+    if event:
+        event.set()
+    _hf_update(job_id, status="paused", error=None)
+    return {"ok": True, "job": _hf_jobs.get(job_id)}
+
+
+def _job_dest(kind, repo, file):
+    if kind in COMPONENT_KINDS:
+        dest_dir = _comp_primary(kind)
+        return dest_dir, os.path.join(dest_dir, os.path.basename(file)), os.path.realpath(dest_dir)
+    if repo:
+        dest_dir = os.path.join(HOME, ".lmstudio", "models", *repo.split("/"))
+        root_real = os.path.realpath(os.path.join(HOME, ".lmstudio", "models"))
+        return dest_dir, os.path.join(dest_dir, *file.split("/")), root_real
+    dest_dir = os.path.join(HOME, ".lmstudio", "models", "url", "downloads")
+    root_real = os.path.realpath(os.path.join(HOME, ".lmstudio", "models"))
+    return dest_dir, os.path.join(dest_dir, os.path.basename(file)), root_real
+
+
+def _hf_download_worker(job_id: str, repo: str, file: str, gen: int = 0):
+    event = _hf_cancel.get(job_id)
+    with _hf_jobs_lock:
+        lock = _hf_locks.setdefault(job_id, threading.Lock())
+    _hf_sem.acquire()
+    lock.acquire()
+    try:
+        with _hf_jobs_lock:
+            job = dict(_hf_jobs.get(job_id) or {})
+        if not job or job.get("status") in ("canceled", "completed"):
+            return
+        if _hf_gen.get(job_id) != gen:
+            return
+        if (event is not None and event.is_set()) or _hf_is_paused(job_id):
+            if _hf_gen.get(job_id) == gen:
+                _hf_update(job_id, status="paused")
+                _hf_save_jobs()
+            return
+        dest_dir, final_path, root_real = _job_dest(
+            job.get("kind") or "model", repo, file
+        )
+        os.makedirs(dest_dir, exist_ok=True)
+        os.makedirs(os.path.dirname(final_path), exist_ok=True)
+        if not os.path.realpath(final_path).startswith(root_real + os.sep):
+            raise ValueError("unsafe destination path")
+        part_path = final_path + ".part"
+        if os.path.isfile(final_path) and os.path.getsize(final_path) > 0:
+            _hf_update(
+                job_id,
+                status="completed",
+                downloaded_bytes=os.path.getsize(final_path),
+                total_bytes=os.path.getsize(final_path),
+                path=final_path,
+                finished_at=time.time(),
+            )
+            _hf_save_jobs()
+            if (job.get("kind") or "model") == "model" and str(final_path).lower().endswith(".gguf"):
+                threading.Thread(
+                    target=resync_llama_swap,
+                    kwargs={"reason": "download"},
+                    daemon=True,
+                ).start()
+            return
+        pos = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+        url = job.get("url") or (
+            f"{HF_HOST}/{quote(repo, safe='/')}/resolve/main/"
+            f"{quote(file, safe='/')}?download=true"
+        )
+        headers = {"User-Agent": HF_UA}
+        if pos:
+            headers["Range"] = f"bytes={pos}-"
+        req = Request(url, headers=headers)
+        start = time.time()
+        last_save = 0.0
+        last_bytes = pos
+        last_t = start
+        speed = 0.0
+        with urlopen(req, timeout=120) as resp:
+            if resp.status not in (200, 206):
+                raise RuntimeError(f"HTTP {resp.status}")
+            total = pos + int(resp.headers.get("Content-Length") or 0)
+            if not pos and resp.headers.get("Content-Range"):
+                try:
+                    total = int(resp.headers["Content-Range"].split("/")[-1])
+                except Exception:
+                    pass
+            _hf_update(
+                job_id,
+                status="downloading",
+                total_bytes=total,
+                downloaded_bytes=pos,
+                path=final_path,
+                error=None,
+            )
+            mode = "ab" if pos else "wb"
+            with open(part_path, mode) as f:
+                while True:
+                    if _hf_gen.get(job_id) != gen:
+                        return
+                    if (event is not None and event.is_set()) or _hf_is_paused(job_id):
+                        if _hf_gen.get(job_id) == gen:
+                            _hf_update(job_id, status="paused")
+                            _hf_save_jobs()
+                        return
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    pos += len(chunk)
+                    now = time.time()
+                    dt = now - last_t
+                    if dt >= 0.4:
+                        inst = (pos - last_bytes) / dt
+                        speed = inst if speed == 0 else (speed * 0.7 + inst * 0.3)
+                        last_bytes = pos
+                        last_t = now
+                        eta = int((total - pos) / speed) if speed > 1 and total > pos else None
+                        _hf_update(
+                            job_id,
+                            downloaded_bytes=pos,
+                            speed_bps=round(speed, 2),
+                            eta=eta,
+                            total_bytes=total or pos,
+                        )
+                        if now - last_save >= 2:
+                            _hf_save_jobs()
+                            last_save = now
+        os.replace(part_path, final_path)
+        _hf_update(
+            job_id,
+            status="completed",
+            downloaded_bytes=pos,
+            total_bytes=pos,
+            speed_bps=0,
+            eta=0,
+            path=final_path,
+            finished_at=time.time(),
+        )
+        _hf_save_jobs()
+        if (job.get("kind") or "model") == "model" and str(final_path).lower().endswith(".gguf"):
+            threading.Thread(
+                target=resync_llama_swap,
+                kwargs={"reason": "download"},
+                daemon=True,
+            ).start()
+    except Exception as e:
+        _hf_update(job_id, status="failed", error=str(e)[:500])
+        _hf_save_jobs()
+    finally:
+        if event is None or _hf_cancel.get(job_id) is event:
+            _hf_cancel.pop(job_id, None)
+        try:
+            lock.release()
+        except Exception:
+            pass
+        _hf_sem.release()
+
+
+def _hf_is_paused(job_id: str) -> bool:
+    with _hf_jobs_lock:
+        job = _hf_jobs.get(job_id)
+        return bool(job and job.get("status") in ("paused", "canceled"))
+
+
+def hf_start_download(repo: str, file: str, kind: str = "model"):
+    kind = (kind or "model").strip().lower()
+    if kind not in COMPONENT_KINDS and kind != "model":
+        kind = "model"
+    repo = (repo or "").strip()
+    file = (file or "").strip().lstrip("/")
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+", repo):
+        raise ValueError("repo ต้องอยู่ในรูป user/name")
+    if ".." in file.split("/"):
+        raise ValueError("path ไม่ปลอดภัย")
+    if kind in COMPONENT_KINDS:
+        name = os.path.basename(file)
+        if not name.lower().endswith(_comp_exts(kind)):
+            raise ValueError(
+                "ไฟล์ต้องลงท้ายด้วย %s สำหรับชนิด %s"
+                % (" / ".join(_comp_exts(kind)), kind)
+            )
+        if re.search(r"-\d{5}-of-\d{5}\.", name, re.I):
+            raise ValueError("ไฟล์แบบแบ่งส่วน (sharded) ยังไม่รองรับ — เลือกไฟล์เดียว")
+        file = name
+    else:
+        if not file.lower().endswith(".gguf"):
+            raise ValueError("ต้องเป็นไฟล์ .gguf และ path ปลอดภัย")
+        if re.search(r"-\d{5}-of-\d{5}\.gguf$", file, re.I):
+            raise ValueError("ไฟล์แบบแบ่งส่วน (split GGUF) ยังไม่รองรับ — เลือกไฟล์เดียว")
+    existing = None
+    with _hf_jobs_lock:
+        for j in _hf_jobs.values():
+            if (
+                j.get("repo") == repo
+                and j.get("file") == file
+                and (j.get("kind") or "model") == kind
+            ):
+                existing = j
+                break
+    if existing is not None:
+        status = existing.get("status")
+        if status in ("queued", "downloading"):
+            return existing
+        if status == "paused":
+            # resume: restart the worker with a fresh cancel event
+            job_id = existing["job_id"]
+            existing["status"] = "queued"
+            existing["error"] = None
+            existing["speed_bps"] = 0
+            existing["eta"] = None
+            existing["updated_at"] = time.time()
+            item = dict(existing)
+            _hf_cancel[job_id] = threading.Event()
+            gen = _hf_gen[job_id] = _hf_gen.get(job_id, 0) + 1
+            _hf_save_jobs()
+            threading.Thread(
+                target=_hf_download_worker,
+                args=(job_id, repo, file, gen),
+                daemon=True,
+            ).start()
+            return item
+        if status == "completed":
+            path = existing.get("path")
+            if path and os.path.isfile(path):
+                return existing
+            # file was deleted/moved — restart this job from scratch
+            job_id = existing["job_id"]
+            existing["status"] = "queued"
+            existing["downloaded_bytes"] = 0
+            existing["total_bytes"] = 0
+            existing["speed_bps"] = 0
+            existing["eta"] = None
+            existing["error"] = None
+            existing["path"] = None
+            existing["finished_at"] = None
+            existing["updated_at"] = time.time()
+            item = dict(existing)
+            _hf_cancel[job_id] = threading.Event()
+            gen = _hf_gen[job_id] = _hf_gen.get(job_id, 0) + 1
+            _hf_save_jobs()
+            threading.Thread(
+                target=_hf_download_worker,
+                args=(job_id, repo, file, gen),
+                daemon=True,
+            ).start()
+            return item
+        # failed/canceled -> fall through and restart as a new job below
+    job_id = "hf_" + secrets.token_hex(6)
+    job = {
+        "job_id": job_id,
+        "repo": repo,
+        "file": file,
+        "kind": kind,
+        "status": "queued",
+        "downloaded_bytes": 0,
+        "total_bytes": 0,
+        "speed_bps": 0,
+        "eta": None,
+        "error": None,
+        "started_at": time.time(),
+        "updated_at": time.time(),
+        "path": None,
+    }
+    # resume size
+    _, dest, _ = _job_dest(kind, repo, file)
+    part = dest + ".part"
+    if os.path.isfile(part):
+        job["downloaded_bytes"] = os.path.getsize(part)
+    with _hf_jobs_lock:
+        _hf_jobs[job_id] = job
+    _hf_cancel[job_id] = threading.Event()
+    gen = _hf_gen[job_id] = _hf_gen.get(job_id, 0) + 1
+    _hf_save_jobs()
+    t = threading.Thread(
+        target=_hf_download_worker,
+        args=(job_id, repo, file, gen),
+        daemon=True,
+    )
+    t.start()
+    return job
+
+
+def url_start_download(url: str, kind: str = "checkpoint"):
+    url = (url or "").strip()
+    kind = (kind or "").strip().lower()
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("URL ต้องขึ้นต้น http:// หรือ https://")
+    if kind not in COMPONENT_KINDS and kind != "model":
+        raise ValueError("kind ไม่ถูกต้อง")
+    raw_name = os.path.basename(unquote(parsed.path))
+    if not raw_name:
+        raise ValueError("URL ต้องชี้ไปที่ไฟล์โดยตรง (ลงท้ายด้วยชื่อไฟล์)")
+    exts = _comp_exts(kind) if kind in COMPONENT_KINDS else (".gguf",)
+    if not raw_name.lower().endswith(exts):
+        raise ValueError("ไฟล์ต้องลงท้ายด้วย %s" % " / ".join(exts))
+    if re.search(r"-\d{5}-of-\d{5}\.", raw_name, re.I):
+        raise ValueError("ไฟล์แบบแบ่งส่วน (sharded) ยังไม่รองรับ — เลือกไฟล์เดียว")
+    file = raw_name.replace("/", "_")
+    with _hf_jobs_lock:
+        for j in _hf_jobs.values():
+            if j.get("url") == url and (j.get("kind") or "model") == kind:
+                if j.get("status") in ("queued", "downloading"):
+                    return j
+                if j.get("status") == "paused":
+                    job_id = j["job_id"]
+                    j["status"] = "queued"
+                    j["error"] = None
+                    j["speed_bps"] = 0
+                    j["updated_at"] = time.time()
+                    item = dict(j)
+                    _hf_cancel[job_id] = threading.Event()
+                    gen = _hf_gen[job_id] = _hf_gen.get(job_id, 0) + 1
+                    _hf_save_jobs()
+                    threading.Thread(
+                        target=_hf_download_worker,
+                        args=(job_id, j.get("repo") or "", j.get("file") or file, gen),
+                        daemon=True,
+                    ).start()
+                    return item
+                if (
+                    j.get("status") == "completed"
+                    and j.get("path")
+                    and os.path.isfile(j["path"])
+                ):
+                    return j
+                break
+    job_id = "hf_" + secrets.token_hex(6)
+    job = {
+        "job_id": job_id,
+        "repo": "",
+        "file": file,
+        "kind": kind,
+        "url": url,
+        "status": "queued",
+        "downloaded_bytes": 0,
+        "total_bytes": 0,
+        "speed_bps": 0,
+        "eta": None,
+        "error": None,
+        "started_at": time.time(),
+        "updated_at": time.time(),
+        "path": None,
+    }
+    _, dest, _ = _job_dest(kind, "", file)
+    part = dest + ".part"
+    if os.path.isfile(part):
+        job["downloaded_bytes"] = os.path.getsize(part)
+    with _hf_jobs_lock:
+        _hf_jobs[job_id] = job
+    _hf_cancel[job_id] = threading.Event()
+    gen = _hf_gen[job_id] = _hf_gen.get(job_id, 0) + 1
+    _hf_save_jobs()
+    threading.Thread(
+        target=_hf_download_worker,
+        args=(job_id, "", file, gen),
+        daemon=True,
+    ).start()
+    return job
+
+
+
+
+
+MODEL_CONFIG_DIR = os.path.join(STATE_DIR, "model-configs")
+
+
+OWUI_IMAGE_FIELDS = {
+    "enable": "image_generation.enable",
+    "prompt_enable": "image_generation.prompt.enable",
+    "default_model": "image_generation.default_model",
+    "size": "image_generation.size",
+    "steps": "image_generation.steps",
+    "connections": "images.connections",
+}
+
+
+def docker_exec_python(code, args=None, timeout=30):
+    cmd = ["docker", "exec", "open-webui", "python", "-c", code]
+    if args:
+        cmd += [str(a) for a in args]
+    p = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env={**os.environ, "HOME": HOME},
+    )
+    if p.returncode != 0:
+        raise RuntimeError(((p.stdout or "") + (p.stderr or "")).strip()[-2000:])
+    return (p.stdout or "").strip()
+
+
+def owui_read_image_settings():
+    keys = list(OWUI_IMAGE_FIELDS.values())
+    placeholders = ",".join(["?"] * len(keys))
+    code = (
+        "import json,sqlite3\n"
+        f"keys={keys!r}\n"
+        "con=sqlite3.connect('/app/backend/data/webui.db')\n"
+        f"rows=dict(con.execute('select key,value from config where key in ({placeholders})', keys).fetchall())\n"
+        "def dec(v):\n"
+        "    if isinstance(v,str):\n"
+        "        try: return json.loads(v)\n"
+        "        except Exception: return v\n"
+        "    return v\n"
+        "print(json.dumps({k:dec(v) for k,v in rows.items()}, ensure_ascii=False))\n"
+    )
+    raw = docker_exec_python(code)
+    parsed = json.loads(raw or "{}")
+    return {
+        short: parsed.get(storage)
+        for short, storage in OWUI_IMAGE_FIELDS.items()
+    }
+
+
+def owui_write_image_settings(updates):
+    code = (
+        "import json,sqlite3,sys,time\n"
+        "data=json.loads(sys.argv[1])\n"
+        "con=sqlite3.connect('/app/backend/data/webui.db')\n"
+        "now=int(time.time())\n"
+        "for k,v in data.items():\n"
+        "    con.execute('INSERT INTO config (key, value, updated_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at', "
+        "(k, json.dumps(v), now))\n"
+        "con.commit()\n"
+        "print('updated', len(data), 'keys')\n"
+    )
+    docker_exec_python(code, [json.dumps(updates, ensure_ascii=False)])
+
+
+def model_config_path(model: str) -> str:
+    model = str(model or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._@\-]+", model) or ".." in model:
+        raise ValueError(f"invalid model key: {model}")
+    return os.path.join(MODEL_CONFIG_DIR, model + ".json")
+
+
+def read_model_config(model: str):
+    cfg_path = model_config_path(model)
+    existing = read_json(cfg_path, {}) or {}
+    if not isinstance(existing, dict):
+        existing = {}
+    existing.setdefault("preset", "")
+    if not isinstance(existing.get("operation"), dict):
+        existing["operation"] = {"fields": []}
+    if not isinstance(existing.get("load"), dict):
+        existing["load"] = {"fields": []}
+    return existing, cfg_path
+
+
+def _fields_to_dict(section):
+    out = {}
+    for f in (section or {}).get("fields") or []:
+        if isinstance(f, dict) and f.get("key"):
+            out[str(f["key"])] = f.get("value")
+    return out
+
+
+def write_model_operation_config(model: str, fields: dict) -> str:
+    """Merge/delete per-model prediction (operation) fields."""
+    existing, cfg_path = read_model_config(model)
+    merged = _fields_to_dict(existing.get("operation"))
+    for key, value in fields.items():
+        key = str(key).strip()
+        if not key:
+            continue
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = value
+    existing["operation"] = {
+        "fields": [{"key": k, "value": v} for k, v in merged.items()]
+    }
+    write_json(cfg_path, existing)
+    return cfg_path
+
+
+LOAD_ALLOWED_KEYS = {
+    "context_length",
+    "gpu_layers",
+    "flash_attention",
+    "cache_type_k",
+    "cache_type_v",
+    "cache_reuse",
+    "jinja",
+    "batch_size",
+    "ubatch_size",
+    "threads",
+    "threads_batch",
+    "parallel",
+    "n_cpu_moe",
+    "mlock",
+    "no_mmap",
+    "extra_flags",
+}
+LOAD_INT_RANGES = {
+    "context_length": (128, 1_048_576),
+    "gpu_layers": (0, 999),
+    "cache_reuse": (0, 1_048_576),
+    "batch_size": (1, 262_144),
+    "ubatch_size": (1, 262_144),
+    "threads": (1, 2048),
+    "threads_batch": (1, 2048),
+    "parallel": (1, 64),
+    "n_cpu_moe": (0, 1024),
+}
+LOAD_CACHE_TYPES = {
+    "auto", "f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl"
+}
+LOAD_FLASH_VALUES = {"on", "off", "auto"}
+LOAD_BOOL_KEYS = ("jinja", "mlock", "no_mmap")
+
+
+def validate_load_fields(fields: dict) -> dict:
+    """Validate/clean per-model load overrides sent by the dashboard UI.
+
+    None or "" means 'delete this override' (fall back to scanner default).
+    """
+    if not isinstance(fields, dict):
+        raise ValueError("load must be an object")
+    cleaned = {}
+    for raw_key, value in fields.items():
+        key = str(raw_key).strip()
+        if key not in LOAD_ALLOWED_KEYS:
+            raise ValueError(f"ไม่รองรับค่าตั้งค่า load: {key}")
+        if value is None or value == "":
+            cleaned[key] = None
+            continue
+        if key in LOAD_INT_RANGES:
+            lo, hi = LOAD_INT_RANGES[key]
+            if isinstance(value, bool):
+                raise ValueError(f"{key} ต้องเป็นตัวเลข")
+            try:
+                n = int(value)
+            except Exception:
+                raise ValueError(f"{key} ต้องเป็นตัวเลข")
+            if n < lo or n > hi:
+                raise ValueError(f"{key} ต้องอยู่ระหว่าง {lo:,}–{hi:,}")
+            cleaned[key] = n
+        elif key in LOAD_BOOL_KEYS:
+            if not isinstance(value, bool):
+                raise ValueError(f"{key} ต้องเป็น true/false")
+            cleaned[key] = value
+        elif key == "flash_attention":
+            v = str(value).strip().lower()
+            if v not in LOAD_FLASH_VALUES:
+                raise ValueError("flash_attention ต้องเป็น on / off / auto")
+            cleaned[key] = v
+        elif key in ("cache_type_k", "cache_type_v"):
+            v = str(value).strip().lower()
+            if v not in LOAD_CACHE_TYPES:
+                raise ValueError(f"{key} ต้องเป็นหนึ่งใน {', '.join(sorted(LOAD_CACHE_TYPES))}")
+            cleaned[key] = v
+        elif key == "extra_flags":
+            v = str(value).strip()
+            if len(v) > 2000 or re.search(r"[\x00-\x1f\x7f]", v):
+                raise ValueError("extra_flags ยาวเกินไปหรือมีอักขระควบคุม")
+            v, _fixed = normalize_extra_flags_dots(v)
+            cleaned[key] = v
+    return cleaned
+
+
+def load_defaults_for_model(model: str, reg_m: dict | None = None) -> dict:
+    """Default llama-server load settings for a model (scanner defaults)."""
+    reg_m = reg_m if isinstance(reg_m, dict) else (registry_model(model) or {})
+    params_b = reg_m.get("params_b")
+    size_class = reg_m.get("size_class")
+    large = size_class == "large" or (
+        isinstance(params_b, (int, float)) and params_b > 14.0
+    )
+    ctx = (
+        reg_m.get("default_context_length")
+        or reg_m.get("context_length")
+        or reg_m.get("max_context_length")
+        or 16384
+    )
+    out = {
+        "context_length": int(ctx),
+        "gpu_layers": 99,
+        "flash_attention": "on",
+        "cache_type_k": "q8_0",
+        "cache_type_v": "q8_0",
+        "cache_reuse": 256 if large else 0,
+        "jinja": True,
+        "batch_size": None,
+        "ubatch_size": None,
+        "threads": None,
+        "threads_batch": None,
+        "parallel": None,
+        "n_cpu_moe": None,
+        "mlock": False,
+        "no_mmap": False,
+        "extra_flags": "",
+    }
+    defaults = reg_m.get("default_load")
+    if isinstance(defaults, dict):
+        for k in LOAD_ALLOWED_KEYS:
+            if k in defaults and k != "context_length":
+                out[k] = defaults[k]
+        if defaults.get("context_length"):
+            out["context_length"] = int(defaults["context_length"])
+    return out
+
+
+def write_model_load_config(model: str, fields: dict) -> str:
+    """Merge/delete per-model llama-server load overrides (None deletes)."""
+    existing, cfg_path = read_model_config(model)
+    load = existing["load"]
+    merged = _fields_to_dict(load)
+    for key, value in fields.items():
+        key = str(key).strip()
+        if not key:
+            continue
+        if value is None or value == "":
+            merged.pop(key, None)
+        else:
+            merged[key] = value
+    load["fields"] = [{"key": k, "value": v} for k, v in merged.items()]
+    existing["load"] = load
+    write_json(cfg_path, existing)
+    return cfg_path
+
+
+def http_json(method: str, url: str, payload=None, timeout: float = 10.0):
+    data = None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = Request(url, data=data, headers=headers, method=method)
+    try:
+        with urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+            try:
+                return r.status, (json.loads(raw) if raw else {})
+            except Exception:
+                return r.status, {"raw": raw.decode("utf-8", "replace")[:4000]}
+    except HTTPError as e:
+        try:
+            raw = e.read()
+            try:
+                body = json.loads(raw) if raw else {}
+            except Exception:
+                body = {"error": raw.decode("utf-8", "replace")[:1000] or str(e)}
+        except Exception:
+            body = {"error": str(e)}
+        return e.code, body
+    except (URLError, TimeoutError, OSError) as e:
+        return 0, {"error": str(e)}
+
+
+IMAGE_EXTS = (".safetensors", ".ckpt", ".pt", ".pth")
+IMAGE_INDEX = os.path.join(STATE_DIR, "images.json")
+_image_lock = threading.Lock()
+
+COMFY_MODELS_DIR = os.path.dirname(COMFY_CHECKPOINTS)
+COMPONENT_KINDS = ("checkpoint", "unet", "text_encoder", "vae", "lora")
+COMFY_INPUT_DIR = os.path.join(os.path.dirname(COMFY_MODELS_DIR), "input")
+IMAGE_INPUT_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+
+
+def _comp_dirs(kind):
+    base = COMFY_MODELS_DIR
+    return {
+        "checkpoint": [COMFY_CHECKPOINTS],
+        "unet": [os.path.join(base, "diffusion_models"), os.path.join(base, "unet")],
+        "text_encoder": [os.path.join(base, "text_encoders"), os.path.join(base, "clip")],
+        "vae": [os.path.join(base, "vae")],
+        "lora": [os.path.join(base, "loras")],
+    }.get(kind, [])
+
+
+def _comp_exts(kind):
+    if kind == "checkpoint":
+        return IMAGE_EXTS
+    if kind in ("vae", "lora"):
+        return (".safetensors", ".gguf")
+    return (".gguf", ".safetensors")
+
+
+def _comp_primary(kind):
+    dirs = _comp_dirs(kind)
+    return dirs[0] if dirs else COMFY_CHECKPOINTS
+
+
+def list_components():
+    out = {}
+    for kind in COMPONENT_KINDS:
+        seen = set()
+        items = []
+        for d in _comp_dirs(kind):
+            try:
+                names = sorted(os.listdir(d))
+            except OSError:
+                continue
+            for name in names:
+                if name in seen or not name.lower().endswith(_comp_exts(kind)):
+                    continue
+                path = os.path.join(d, name)
+                if not os.path.isfile(path):
+                    continue
+                try:
+                    size = os.path.getsize(path)
+                except OSError:
+                    continue
+                if size < 1024:
+                    continue
+                seen.add(name)
+                items.append({"id": name, "name": name, "size": size, "kind": kind})
+        out[kind] = items
+    return out
+
+
+def _find_component(kind, name):
+    name = (name or "").strip()
+    if kind not in COMPONENT_KINDS:
+        raise ValueError("kind ไม่ถูกต้อง")
+    if not name or name != os.path.basename(name) or ".." in name:
+        raise ValueError("ชื่อไฟล์ไม่ถูกต้อง")
+    if not name.lower().endswith(_comp_exts(kind)):
+        raise ValueError("นามสกุลไฟล์ไม่รองรับสำหรับชนิดนี้")
+    for d in _comp_dirs(kind):
+        root = os.path.realpath(d)
+        path = os.path.realpath(os.path.join(root, name))
+        if path.startswith(root + os.sep) and os.path.isfile(path):
+            return path
+    raise ValueError("ไม่พบไฟล์นี้")
+
+
+def list_image_models():
+    models = []
+    try:
+        names = sorted(os.listdir(COMFY_CHECKPOINTS))
+    except OSError:
+        return models
+    for name in names:
+        if not name.lower().endswith(IMAGE_EXTS):
+            continue
+        path = os.path.join(COMFY_CHECKPOINTS, name)
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            continue
+        if size < 1_000_000:
+            continue
+        models.append({"id": name, "name": name, "size": size})
+    return models
+
+
+def delete_component(kind: str, name: str):
+    path = _find_component(kind, name)
+    name = os.path.basename(path)
+    code, queue = http_json("GET", COMFY + "/queue", timeout=3)
+    if code == 200 and isinstance(queue, dict):
+        if (queue.get("queue_running") or []) or (queue.get("queue_pending") or []):
+            raise ValueError("ComfyUI กำลังสร้างรูปอยู่ — รอให้เสร็จก่อนลบ")
+    size = os.path.getsize(path)
+    os.remove(path)
+    return {
+        "ok": True,
+        "kind": kind,
+        "model": name,
+        "name": name,
+        "freed_bytes": size,
+        "freed_gb": round(size / (1024 ** 3), 2),
+    }
+
+
+def delete_image_model(name: str):
+    return delete_component("checkpoint", name)
+
+
+def delete_gallery_image(name: str):
+    name = (name or "").strip()
+    if not name or name != os.path.basename(name) or ".." in name:
+        raise ValueError("ชื่อไฟล์ไม่ถูกต้อง")
+    root = os.path.realpath(IMAGE_DIR)
+    path = os.path.realpath(os.path.join(root, name))
+    if not path.startswith(root + os.sep) or not os.path.isfile(path):
+        raise ValueError("ไม่พบรูปนี้ในแกลเลอรี")
+    size = os.path.getsize(path)
+    os.remove(path)
+    with _image_lock:
+        index = read_json(IMAGE_INDEX, []) or []
+        changed = False
+        for e in index:
+            if name in (e.get("files") or []):
+                e["files"] = [f for f in e["files"] if f != name]
+                changed = True
+        index = [e for e in index if e.get("files")]
+        if changed:
+            write_json(IMAGE_INDEX, index)
+    return {
+        "ok": True,
+        "name": name,
+        "freed_bytes": size,
+        "freed_gb": round(size / (1024 ** 3), 3),
+    }
+
+
+def build_comfy_workflow(opts):
+    model = opts["model"]
+    wf = {
+        "3": {
+            "inputs": {
+                "seed": opts["seed"],
+                "steps": opts["steps"],
+                "cfg": opts["cfg"],
+                "sampler_name": opts["sampler"],
+                "scheduler": opts["scheduler"],
+                "denoise": opts.get("denoise") or 1,
+                "model": ["10", 0] if opts.get("lora") else ["4", 0],
+                "positive": ["6", 0],
+                "negative": ["7", 0],
+                "latent_image": ["13", 0] if opts.get("source_image") else ["5", 0],
+            },
+            "class_type": "KSampler",
+            "_meta": {"title": "KSampler"},
+        },
+        "4": {
+            "inputs": {"ckpt_name": model},
+            "class_type": "CheckpointLoaderSimple",
+            "_meta": {"title": "Load Checkpoint"},
+        },
+        "5": {
+            "inputs": {
+                "width": opts["width"],
+                "height": opts["height"],
+                "batch_size": opts["n"],
+            },
+            "class_type": "EmptyLatentImage",
+            "_meta": {"title": "Empty Latent Image"},
+        },
+        "6": {
+            "inputs": {"text": opts["prompt"], "clip": ["10", 1] if opts.get("lora") else ["4", 1]},
+            "class_type": "CLIPTextEncode",
+            "_meta": {"title": "CLIP Text Encode (Positive)"},
+        },
+        "7": {
+            "inputs": {"text": opts["negative_prompt"], "clip": ["10", 1] if opts.get("lora") else ["4", 1]},
+            "class_type": "CLIPTextEncode",
+            "_meta": {"title": "CLIP Text Encode (Negative)"},
+        },
+        "8": {
+            "inputs": {"samples": ["3", 0], "vae": ["4", 2]},
+            "class_type": "VAEDecode",
+            "_meta": {"title": "VAE Decode"},
+        },
+        "9": {
+            "inputs": {"filename_prefix": "dashboard", "images": ["8", 0]},
+            "class_type": "SaveImage",
+            "_meta": {"title": "Save Image"},
+        },
+    }
+    if opts.get("lora"):
+        strength = float(opts.get("lora_strength") or 1)
+        wf["10"] = {
+            "inputs": {
+                "model": ["4", 0],
+                "clip": ["4", 1],
+                "lora_name": opts["lora"],
+                "strength_model": strength,
+                "strength_clip": strength,
+            },
+            "class_type": "LoraLoader",
+            "_meta": {"title": "Load LoRA"},
+        }
+    if opts.get("source_image"):
+        wf["11"] = {
+            "inputs": {"image": opts["source_image"]},
+            "class_type": "LoadImage",
+            "_meta": {"title": "Load Source Image"},
+        }
+        if opts.get("no_scale"):
+            pixels = ["11", 0]
+        else:
+            wf["12"] = {
+                "inputs": {
+                    "image": ["11", 0],
+                    "upscale_method": "lanczos",
+                    "megapixels": round(
+                        max(0.05, opts["width"] * opts["height"] / 1048576), 2
+                    ),
+                    "resolution_steps": 8,
+                },
+                "class_type": "ImageScaleToTotalPixels",
+                "_meta": {"title": "Scale Source Image"},
+            }
+            pixels = ["12", 0]
+        wf["13"] = {
+            "inputs": {"pixels": pixels, "vae": ["4", 2]},
+            "class_type": "VAEEncode",
+            "_meta": {"title": "Encode Source Image"},
+        }
+    return wf
+
+
+def build_flux3_workflow(opts):
+    unet = opts["unet"]
+    text_encoder = opts["text_encoder"]
+    if unet.lower().endswith(".gguf"):
+        unet_node = {
+            "inputs": {"unet_name": unet},
+            "class_type": "UnetLoaderGGUF",
+            "_meta": {"title": "Load UNET (GGUF)"},
+        }
+    else:
+        unet_node = {
+            "inputs": {"unet_name": unet, "weight_dtype": "default"},
+            "class_type": "UNETLoader",
+            "_meta": {"title": "Load UNET"},
+        }
+    if text_encoder.lower().endswith(".gguf"):
+        clip_node = {
+            "inputs": {"clip_name": text_encoder, "type": "flux3"},
+            "class_type": "CLIPLoaderGGUF",
+            "_meta": {"title": "Load Text Encoder (GGUF)"},
+        }
+    else:
+        clip_node = {
+            "inputs": {"clip_name": text_encoder, "type": "flux3", "device": "default"},
+            "class_type": "CLIPLoader",
+            "_meta": {"title": "Load Text Encoder"},
+        }
+    clip_ref = ["10", 1] if opts.get("lora") else ["2", 0]
+    wf = {
+        "1": unet_node,
+        "2": clip_node,
+        "3": {
+            "inputs": {"vae_name": opts["vae"]},
+            "class_type": "VAELoader",
+            "_meta": {"title": "Load VAE"},
+        },
+        "4": {
+            "inputs": {"text": opts["prompt"], "clip": clip_ref},
+            "class_type": "CLIPTextEncode",
+            "_meta": {"title": "CLIP Text Encode (Positive)"},
+        },
+        "5": {
+            "inputs": {"text": opts["negative_prompt"], "clip": clip_ref},
+            "class_type": "CLIPTextEncode",
+            "_meta": {"title": "CLIP Text Encode (Negative)"},
+        },
+        "6": {
+            "inputs": {
+                "width": opts["width"],
+                "height": opts["height"],
+                "batch_size": opts["n"],
+            },
+            "class_type": "EmptyFlux2LatentImage",
+            "_meta": {"title": "Empty Flux Latent Image"},
+        },
+        "7": {
+            "inputs": {
+                "seed": opts["seed"],
+                "steps": opts["steps"],
+                "cfg": opts["cfg"],
+                "sampler_name": opts["sampler"],
+                "scheduler": opts["scheduler"],
+                "denoise": opts.get("denoise") or 1,
+                "model": ["10", 0] if opts.get("lora") else ["1", 0],
+                "positive": ["4", 0],
+                "negative": ["5", 0],
+                "latent_image": ["13", 0] if opts.get("source_image") else ["6", 0],
+            },
+            "class_type": "KSampler",
+            "_meta": {"title": "KSampler"},
+        },
+        "8": {
+            "inputs": {"samples": ["7", 0], "vae": ["3", 0]},
+            "class_type": "VAEDecode",
+            "_meta": {"title": "VAE Decode"},
+        },
+        "9": {
+            "inputs": {"filename_prefix": "dashboard", "images": ["8", 0]},
+            "class_type": "SaveImage",
+            "_meta": {"title": "Save Image"},
+        },
+    }
+    if opts.get("lora"):
+        wf["10"] = {
+            "inputs": {
+                "model": ["1", 0],
+                "clip": ["2", 0],
+                "lora_name": opts["lora"],
+                "strength_model": float(opts.get("lora_strength") or 1),
+                "strength_clip": 0,
+            },
+            "class_type": "LoraLoader",
+            "_meta": {"title": "Load LoRA"},
+        }
+    if opts.get("source_image"):
+        wf["11"] = {
+            "inputs": {"image": opts["source_image"]},
+            "class_type": "LoadImage",
+            "_meta": {"title": "Load Source Image"},
+        }
+        if opts.get("no_scale"):
+            img_ref = ["11", 0]
+        else:
+            wf["12"] = {
+                "inputs": {
+                    "image": ["11", 0],
+                    "upscale_method": "lanczos",
+                    "megapixels": round(
+                        max(0.05, opts["width"] * opts["height"] / 1048576), 2
+                    ),
+                    "resolution_steps": 8,
+                },
+                "class_type": "ImageScaleToTotalPixels",
+                "_meta": {"title": "Scale Source Image"},
+            }
+            img_ref = ["12", 0]
+        wf["13"] = {
+            "inputs": {"pixels": img_ref, "vae": ["3", 0]},
+            "class_type": "VAEEncode",
+            "_meta": {"title": "Encode Source Image"},
+        }
+    return wf
+
+
+def comfy_generate(opts):
+    client_id = secrets.token_hex(16)
+    builder = build_flux3_workflow if opts.get("arch") == "flux3" else build_comfy_workflow
+    payload = {"prompt": builder(opts), "client_id": client_id}
+    code, data = http_json("POST", COMFY + "/prompt", payload, timeout=60)
+    if code != 200:
+        raise RuntimeError(f"ComfyUI queue error: {data}")
+    prompt_id = data.get("prompt_id")
+    if not prompt_id:
+        raise RuntimeError(f"ComfyUI did not return a prompt_id: {data}")
+    deadline = time.time() + 900
+    history = None
+    while time.time() < deadline:
+        c, h = http_json("GET", f"{COMFY}/history/{quote(prompt_id)}", timeout=20)
+        if c == 200 and isinstance(h, dict) and prompt_id in h:
+            history = h[prompt_id]
+            break
+        time.sleep(0.8)
+    if history is None:
+        raise TimeoutError("image generation timed out")
+    status = history.get("status") or {}
+    if status.get("status_str") == "error":
+        msg = ""
+        for kind, item in status.get("messages") or []:
+            if kind == "execution_error":
+                msg = f"{item.get('node_type', 'workflow')}: {item.get('exception_message', '')}"
+        raise RuntimeError(f"ComfyUI failed: {msg or 'execution error'}")
+
+    os.makedirs(IMAGE_DIR, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    files = []
+    for node_output in (history.get("outputs") or {}).values():
+        for image in node_output.get("images") or []:
+            if not isinstance(image, dict):
+                continue
+            qs = urlencode(
+                {
+                    "filename": image.get("filename", ""),
+                    "subfolder": image.get("subfolder", ""),
+                    "type": image.get("type", "output"),
+                }
+            )
+            try:
+                with urlopen(f"{COMFY}/view?{qs}", timeout=120) as r:
+                    raw = r.read()
+            except Exception as e:
+                raise RuntimeError(f"download image failed: {e}")
+            ext = os.path.splitext(image.get("filename", ""))[1].lower() or ".png"
+            fname = f"img-{stamp}-{secrets.token_hex(4)}{ext}"
+            with open(os.path.join(IMAGE_DIR, fname), "wb") as f:
+                f.write(raw)
+            files.append(fname)
+    if not files:
+        raise RuntimeError("ComfyUI finished but returned no images")
+
+    entry = {
+        "created": time.time(),
+        "prompt": opts["prompt"],
+        "negative_prompt": opts["negative_prompt"],
+        "model": opts.get("model") or opts.get("unet") or "",
+        "arch": opts.get("arch") or "sdxl",
+        "unet": opts.get("unet") or "",
+        "text_encoder": opts.get("text_encoder") or "",
+        "vae": opts.get("vae") or "",
+        "lora": opts.get("lora") or "",
+        "lora_strength": opts.get("lora_strength"),
+        "source_image": opts.get("source_image") or "",
+        "denoise": opts.get("denoise"),
+        "width": opts["width"],
+        "height": opts["height"],
+        "steps": opts["steps"],
+        "cfg": opts["cfg"],
+        "seed": opts["seed"],
+        "sampler": opts["sampler"],
+        "scheduler": opts["scheduler"],
+        "files": files,
+    }
+    with _image_lock:
+        index = read_json(IMAGE_INDEX, []) or []
+        index.insert(0, entry)
+        write_json(IMAGE_INDEX, index[:500])
+    return entry
+
+
+def rgb_devices():
+    try:
+        p = subprocess.run(
+            [OPENRGB, "--list-devices"],
+            capture_output=True,
+            text=True,
+            timeout=25,
+            env={**os.environ, "HOME": HOME},
+            stdin=subprocess.DEVNULL,
+        )
+        return [ln.strip() for ln in (p.stdout or "").splitlines() if ln.strip()]
+    except Exception as e:
+        return [f"error: {e}"]
+
+
+def system_settings():
+    def run(args, timeout=10):
+        try:
+            p = subprocess.run(
+                args, capture_output=True, text=True, timeout=timeout,
+                env={**os.environ, "HOME": HOME}, stdin=subprocess.DEVNULL,
+            )
+            return (p.stdout or "").strip()
+        except Exception as e:
+            return f"error: {e}"
+
+    services = {}
+    sys_llama_active = run(["/usr/bin/systemctl", "is-active", "llama-swap.service"])
+    sys_llama_enabled = run(["/usr/bin/systemctl", "is-enabled", "llama-swap.service"])
+    user_llama_active = run(["systemctl", "--user", "is-active", "llama-swap-user.service"])
+    user_llama_enabled = run(["systemctl", "--user", "is-enabled", "llama-swap-user.service"])
+    services["llama-swap"] = {
+        "active": sys_llama_active == "active" or user_llama_active == "active",
+        "enabled": sys_llama_enabled == "enabled" or user_llama_enabled == "enabled",
+        "scope": "system" if sys_llama_active == "active" else (
+            "user-fallback" if user_llama_active == "active" else "system"
+        ),
+        "system_active": sys_llama_active == "active",
+        "user_fallback_active": user_llama_active == "active",
+    }
+    for name in (
+        "lmstudio-dashboard",
+        "comfyui",
+        "ollama-docker-bridge",
+        "rgb-off",
+    ):
+        services[name] = {
+            "active": run(["systemctl", "--user", "is-active", name]) == "active",
+            "enabled": run(["systemctl", "--user", "is-enabled", name]) == "enabled",
+            "scope": "user",
+        }
+    host = f"127.0.0.1:{PORT}"
+    return {
+        "ok": True,
+        "boot_target": run(["/usr/bin/systemctl", "get-default"]),
+        "user": HOME,
+        "services": services,
+        "paths": {
+            "models": MODELS_ROOT,
+            "state": STATE_DIR,
+            "llama_swap_config": llama_swap_config_path(),
+            "llama_swap_registry": llama_swap_registry_path(),
+            "llama_swap_runtime": LLAMA_SWAP_RUNTIME,
+            "llama_swap_sync": (
+                LLAMA_SWAP_SYNC_ROOT
+                if os.path.isfile(LLAMA_SWAP_SYNC_ROOT)
+                else os.path.join(LLAMA_SWAP_BASE, "llama-swap-sync.sh")
+            ),
+            "comfy_checkpoints": COMFY_CHECKPOINTS,
+        },
+        "llama_swap_url": LLAMA_SWAP,
+        "llama_swap": llama_swap_info(),
+        "api_base": gateway_base_url(host) + "/v1",
+        "comfyui_url": COMFY,
+        "dashboard_port": PORT,
+    }
+
+
+def disk_info():
+    d = shutil.disk_usage("/")
+    return {
+        "total": d.total,
+        "used": d.used,
+        "free": d.free,
+        "percent": round(d.used / d.total * 100, 1) if d.total else 0,
+    }
+
+
+def mem_info():
+    info = {}
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                key, _, rest = line.partition(":")
+                info[key] = int(rest.strip().split()[0]) * 1024
+    except Exception:
+        return {}
+    total = info.get("MemTotal", 0)
+    avail = info.get("MemAvailable", 0)
+    swap_total = info.get("SwapTotal", 0)
+    swap_free = info.get("SwapFree", 0)
+    return {
+        "total": total,
+        "used": total - avail,
+        "available": avail,
+        "percent": round((total - avail) / total * 100, 1) if total else 0,
+        "swap_total": swap_total,
+        "swap_used": swap_total - swap_free,
+    }
+
+
+def cpu_info():
+    global _last_cpu
+    percent = 0.0
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as f:
+            parts = [int(x) for x in f.readline().split()[1:]]
+        idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+        total = sum(parts)
+        with _lock:
+            if _last_cpu is not None:
+                dt = total - _last_cpu[0]
+                di = idle - _last_cpu[1]
+                if dt > 0:
+                    percent = max(0.0, min(100.0, 100.0 * (1.0 - di / dt)))
+            _last_cpu = (total, idle)
+    except Exception:
+        pass
+    try:
+        load = list(os.getloadavg())
+    except Exception:
+        load = [0.0, 0.0, 0.0]
+    return {
+        "percent": round(percent, 1),
+        "load": [round(x, 2) for x in load],
+        "cores": os.cpu_count() or 0,
+    }
+
+
+def gpu_info():
+    fields = [
+        "index",
+        "name",
+        "utilization.gpu",
+        "memory.used",
+        "memory.total",
+        "temperature.gpu",
+        "power.draw",
+        "power.limit",
+        "fan.speed",
+    ]
+    cmd = [
+        "nvidia-smi",
+        "--query-gpu=" + ",".join(fields),
+        "--format=csv,noheader,nounits",
+    ]
+    try:
+        out = subprocess.check_output(
+            cmd, text=True, timeout=3, stderr=subprocess.DEVNULL
+        )
+    except Exception:
+        return []
+    gpus = []
+    for line in out.strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < len(fields):
+            continue
+
+        def num(v):
+            try:
+                return float(v)
+            except Exception:
+                return None
+
+        gpus.append(
+            {
+                "index": int(num(parts[0]) or 0),
+                "name": parts[1],
+                "util": num(parts[2]),
+                "mem_used": num(parts[3]),
+                "mem_total": num(parts[4]),
+                "temp": num(parts[5]),
+                "power": num(parts[6]),
+                "power_limit": num(parts[7]),
+                "fan": num(parts[8]),
+            }
+        )
+    return gpus
+
+
+def uptime_seconds():
+    try:
+        with open("/proc/uptime", "r", encoding="utf-8") as f:
+            return float(f.read().split()[0])
+    except Exception:
+        return 0.0
+
+
+def tail_logs(lines: int = 200):
+    code, text = fetch_text(LLAMA_SWAP + "/logs", timeout=5)
+    if code != 200:
+        return {
+            "file": LLAMA_SWAP + "/logs",
+            "lines": [f"cannot read llama-swap logs: {str(text or code).strip()[:400]}\n"],
+            "source": "llama-swap",
+        }
+    if not text:
+        return {"file": LLAMA_SWAP + "/logs", "lines": [], "source": "llama-swap"}
+    all_lines = list(deque(text.splitlines(keepends=True), maxlen=lines))
+    return {
+        "file": LLAMA_SWAP + "/logs",
+        "lines": all_lines,
+        "source": "llama-swap",
+    }
+
+
+def build_status():
+    now = time.time()
+    with _lock:
+        if _status_cache["data"] is not None and now - _status_cache["t"] < 1.0:
+            return _status_cache["data"]
+        gen = _status_gen
+
+    code, model_data = llama_api("GET", "/v1/models", timeout=3)
+    server_ok = code == 200
+    models = []
+    if server_ok and isinstance(model_data, dict):
+        models = model_data.get("data") or []
+        if not isinstance(models, list):
+            models = []
+    rcode, running, _rraw = llama_running(timeout=2) if server_ok else (0, [], {})
+    reg = load_registry()
+    loaded = []
+    seen_loaded = set()
+    for r in running:
+        if not isinstance(r, dict):
+            continue
+        mid = str(r.get("model") or r.get("id") or "")
+        if not mid:
+            continue
+        reg_m = reg["index"].get(mid) or {}
+        seen_loaded.add(mid)
+        ctx = reg_m.get("context_length") or reg_m.get("max_context_length")
+        loaded.append(
+            {
+                "id": mid,
+                "model": mid,
+                "display_name": reg_m.get("display_name") or mid,
+                "type": "llm",
+                "state": r.get("state"),
+                "proxy": r.get("proxy"),
+                "ttl": r.get("ttl"),
+                "cmd": r.get("cmd"),
+                "size_bytes": reg_m.get("size_bytes"),
+                "config": {
+                    "context_length": ctx,
+                    "parallel": 1,
+                    "flash_attention": True,
+                    "flags": reg_m.get("flags"),
+                },
+            }
+        )
+    # Fallback if /running is unavailable: derive loaded state from /v1/models.
+    for am in models:
+        if not isinstance(am, dict):
+            continue
+        mid = str(am.get("id") or "")
+        status = am.get("status") or {}
+        if (
+            mid
+            and mid not in seen_loaded
+            and isinstance(status, dict)
+            and status.get("value") == "loaded"
+        ):
+            reg_m = reg["index"].get(mid) or {}
+            seen_loaded.add(mid)
+            ctx = reg_m.get("context_length") or reg_m.get("max_context_length")
+            loaded.append(
+                {
+                    "id": mid,
+                    "model": mid,
+                    "display_name": reg_m.get("display_name") or mid,
+                    "type": "llm",
+                    "state": "ready",
+                    "size_bytes": reg_m.get("size_bytes"),
+                    "config": {
+                        "context_length": ctx,
+                        "parallel": 1,
+                        "flash_attention": True,
+                        "flags": reg_m.get("flags"),
+                    },
+                }
+            )
+
+    ocode, otags = http_json("GET", OLLAMA + "/api/tags", timeout=2)
+    opcode, ops = http_json("GET", OLLAMA + "/api/ps", timeout=2)
+    ollama = {
+        "ok": ocode == 200,
+        "models": len(otags.get("models", [])) if ocode == 200 else 0,
+        "loaded": ops.get("models", []) if opcode == 200 else [],
+    }
+
+    version = llama_version() if server_ok else {}
+    err = None
+    if not server_ok:
+        err = (
+            model_data.get("error")
+            if isinstance(model_data, dict)
+            else f"HTTP {code}"
+        ) or f"HTTP {code}"
+    data = {
+        "time": now,
+        "llama_swap": {
+            "ok": server_ok,
+            "url": LLAMA_SWAP,
+            "models": len(models) or len(reg.get("models") or []),
+            "loaded": loaded,
+            "running": running,
+            "version": version,
+            "config_path": llama_swap_config_path(),
+            "registry_path": reg.get("registry_path") or llama_swap_registry_path(),
+            "error": err,
+        },
+        "ollama": ollama,
+        "gpu": gpu_info(),
+        "mem": mem_info(),
+        "cpu": cpu_info(),
+        "disk": disk_info(),
+        "uptime": round(uptime_seconds()),
+        "config": {
+            "llama_swap_url": LLAMA_SWAP,
+            "config_path": llama_swap_config_path(),
+            "registry_path": reg.get("registry_path") or llama_swap_registry_path(),
+            "auto_load": True,
+        },
+    }
+    with _lock:
+        # An unload/load/config mutation may have happened while this snapshot
+        # was being collected; never overwrite the cache with a stale state.
+        if gen == _status_gen:
+            _status_cache["t"] = now
+            _status_cache["data"] = data
+    return data
+
+
+# --------------------------------------------------------------------------
+# API gateway state: keys + usage
+# --------------------------------------------------------------------------
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def load_gateway_state():
+    global _gateway_state
+    data = read_json(KEYS_FILE, None)
+    if not isinstance(data, dict):
+        data = {}
+    keys = data.get("keys")
+    if not isinstance(keys, list):
+        keys = []
+    clean = []
+    for k in keys:
+        if not isinstance(k, dict):
+            continue
+        if not k.get("id") or not k.get("hash"):
+            continue
+        clean.append(
+            {
+                "id": str(k.get("id"))[:80],
+                "name": str(k.get("name") or "key")[:80],
+                "prefix": str(k.get("prefix") or "lmsd_…")[:24],
+                "hash": str(k.get("hash")),
+                "scope": "full" if k.get("scope") == "full" else "chat",
+                "created_at": float(k.get("created_at") or time.time()),
+                "last_used": k.get("last_used"),
+                "requests": int(k.get("requests") or 0),
+                "token": str(k["token"]) if k.get("token") else None,
+            }
+        )
+    _gateway_state = {
+        "api_enabled": bool(data.get("api_enabled", True)),
+        "require_key": bool(data.get("require_key", True)),
+        "keys": clean,
+    }
+    return _gateway_state
+
+
+def save_gateway_state():
+    with _state_lock:
+        write_json(
+            KEYS_FILE,
+            {
+                "api_enabled": _gateway_state["api_enabled"],
+                "require_key": _gateway_state["require_key"],
+                "keys": _gateway_state["keys"],
+            },
+        )
+
+
+def public_key(k: dict) -> dict:
+    token = k.get("token") or None
+    return {
+        "id": k["id"],
+        "name": k["name"],
+        "prefix": k["prefix"],
+        "scope": k["scope"],
+        "created_at": k["created_at"],
+        "last_used": k.get("last_used"),
+        "requests": k.get("requests", 0),
+        "token": token,
+        "copyable": bool(token),
+    }
+
+
+def create_api_key(name: str, scope: str):
+    token = "lmsd_" + secrets.token_urlsafe(30)
+    key = {
+        "id": "key_" + secrets.token_hex(8),
+        "name": (name or "default").strip()[:60] or "default",
+        "prefix": token[:12] + "…",
+        "hash": _hash_token(token),
+        "scope": "full" if scope == "full" else "chat",
+        "created_at": time.time(),
+        "last_used": None,
+        "requests": 0,
+        "token": token,
+    }
+    with _state_lock:
+        _gateway_state["keys"].append(key)
+    save_gateway_state()
+    return token, public_key(key)
+
+
+def rotate_api_key(kid: str):
+    kid = (kid or "").strip()
+    if not kid:
+        raise ValueError("ต้องระบุ id ของคีย์")
+    token = "lmsd_" + secrets.token_urlsafe(30)
+    found = None
+    with _state_lock:
+        for k in _gateway_state["keys"]:
+            if k["id"] == kid:
+                k["hash"] = _hash_token(token)
+                k["prefix"] = token[:12] + "…"
+                k["token"] = token
+                found = k
+                break
+    if found is None:
+        raise ValueError("ไม่พบคีย์นี้")
+    save_gateway_state()
+    return token, public_key(found)
+
+
+def find_api_key(token: str):
+    digest = _hash_token(token)
+    for k in _gateway_state["keys"]:
+        if hmac.compare_digest(digest, k["hash"]):
+            return k
+    return None
+
+
+def touch_api_key(key: dict | None):
+    if not key:
+        return
+    with _state_lock:
+        key["last_used"] = time.time()
+        key["requests"] = int(key.get("requests") or 0) + 1
+    save_gateway_state()
+
+
+def log_usage(record: dict):
+    record = dict(record)
+    record.setdefault("ts", time.time())
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with _usage_lock:
+            try:
+                if os.path.getsize(USAGE_FILE) > USAGE_MAX_BYTES:
+                    os.replace(USAGE_FILE, USAGE_FILE + ".1")
+            except OSError:
+                pass
+            with open(USAGE_FILE, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception as e:
+        print(f"usage log failed: {e}", flush=True)
+
+
+def read_usage():
+    recs = []
+    try:
+        with open(USAGE_FILE, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    r = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(r, dict):
+                    recs.append(r)
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+    return recs
+
+
+def _f(v):
+    try:
+        return float(v)
+    except Exception:
+        return 0.0
+
+
+def _i(v):
+    try:
+        return int(v)
+    except Exception:
+        return 0
+
+
+def _usage_key_fields(key_info) -> dict:
+    ki = key_info if isinstance(key_info, dict) else {}
+    return {
+        "key_id": ki.get("id"),
+        "key_name": ki.get("name"),
+        "key_scope": ki.get("scope"),
+    }
+
+
+def _extract_openai_metrics(usage, timings, fallback_output: int = 0) -> dict:
+    """Extract real llama-server token/timing metrics (reasoning included)."""
+    usage = usage if isinstance(usage, dict) else {}
+    timings = timings if isinstance(timings, dict) else {}
+    prompt_ms = _f(timings.get("prompt_ms"))
+    pred_ms = _f(timings.get("predicted_ms"))
+    input_tokens = _i(usage.get("prompt_tokens")) or _i(timings.get("prompt_n"))
+    output_tokens = (
+        _i(usage.get("completion_tokens"))
+        or _i(timings.get("predicted_n"))
+        or _i(fallback_output)
+    )
+    predicted_n = _i(timings.get("predicted_n")) or (
+        output_tokens if pred_ms > 0 else 0
+    )
+    tps = _f(timings.get("predicted_per_second"))
+    if tps <= 0 and predicted_n > 0 and pred_ms > 0:
+        tps = predicted_n / (pred_ms / 1000.0)
+    comp_details = usage.get("completion_tokens_details") or {}
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "predicted_n": predicted_n or None,
+        "predicted_ms": round(pred_ms, 3) if pred_ms > 0 else None,
+        "prompt_ms": prompt_ms,
+        "pred_ms": pred_ms,
+        "tps": tps if tps > 0 else None,
+        "reasoning_tokens": _i(comp_details.get("reasoning_tokens")) or None,
+    }
+
+
+def _usage_gen_metrics(rec: dict) -> tuple[int, float, float]:
+    """Return (tokens, generation_seconds, tok/s) for weighted aggregation."""
+    out_n = _i(rec.get("output_tokens"))
+    pred_n = _i(rec.get("predicted_n"))
+    pred_ms = _f(rec.get("predicted_ms"))
+    tps = _f(rec.get("tps"))
+    n = pred_n if pred_n > 0 else out_n
+    if pred_ms > 0 and n > 0:
+        secs = pred_ms / 1000.0
+        return n, secs, n / secs if secs > 0 else 0.0
+    if tps > 0 and n > 0:
+        secs = n / tps
+        return n, secs, tps
+    return 0, 0.0, 0.0
+
+
+def _new_usage_bucket(**extra) -> dict:
+    return {
+        **extra,
+        "requests": 0,
+        "failed": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "generation_seconds": 0.0,
+        "_tps_tokens": 0,
+        "_tps_secs": 0.0,
+        "_ttft_sum": 0.0,
+        "_ttft_n": 0,
+    }
+
+
+def _accumulate_usage_bucket(bucket: dict, rec: dict) -> None:
+    bucket["requests"] += 1
+    if rec.get("status", "ok") != "ok":
+        bucket["failed"] += 1
+        return
+    bucket["input_tokens"] += _i(rec.get("input_tokens"))
+    bucket["output_tokens"] += _i(rec.get("output_tokens"))
+    n, secs, _tps = _usage_gen_metrics(rec)
+    bucket["_tps_tokens"] += n
+    bucket["_tps_secs"] += secs
+    bucket["generation_seconds"] += secs
+    ttft = _f(rec.get("ttft"))
+    if ttft > 0:
+        bucket["_ttft_sum"] += ttft
+        bucket["_ttft_n"] += 1
+
+
+def _finish_usage_bucket(bucket: dict) -> dict:
+    tps_tokens = bucket.pop("_tps_tokens", 0)
+    tps_secs = bucket.pop("_tps_secs", 0.0)
+    ttft_sum = bucket.pop("_ttft_sum", 0.0)
+    ttft_n = bucket.pop("_ttft_n", 0)
+    bucket["avg_tps"] = (
+        round(tps_tokens / tps_secs, 2) if tps_secs > 0 and tps_tokens > 0 else None
+    )
+    bucket["avg_ttft"] = round(ttft_sum / ttft_n, 3) if ttft_n else None
+    bucket["generation_seconds"] = round(
+        _f(bucket.get("generation_seconds")), 2
+    )
+    return bucket
+
+
+def _usage_key_identity(rec: dict) -> tuple[str, dict]:
+    kid = str(rec.get("key_id") or "").strip()
+    name = rec.get("key_name")
+    scope = rec.get("key_scope")
+    if not scope and rec.get("source") == "playground":
+        scope = "dashboard"
+    if name:
+        label = str(name)
+    elif scope == "dashboard" or rec.get("source") == "playground":
+        label = "Playground (dashboard)"
+        scope = scope or "dashboard"
+    elif scope == "anonymous":
+        label = "Anonymous"
+    else:
+        label = "Anonymous / no key"
+    identity = kid or f"name:{label}|scope:{scope or ''}"
+    return identity, {
+        "key_id": kid or None,
+        "key_name": rec.get("key_name"),
+        "label": label,
+        "scope": scope or None,
+    }
+
+
+def aggregate_usage(range_key: str, key_filter: str | None = None):
+    now = time.time()
+    if range_key == "today":
+        t = time.localtime(now)
+        since = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+    elif range_key == "7d":
+        since = now - 7 * 86400
+    elif range_key == "30d":
+        since = now - 30 * 86400
+    else:
+        range_key = "all"
+        since = 0.0
+
+    all_recs = [r for r in read_usage() if _f(r.get("ts")) >= since]
+    internal_count = sum(1 for r in all_recs if r.get("internal"))
+    # Internal load/health probes are kept in the log with internal=true but
+    # never counted in user-facing requests/tokens/tok-s statistics.
+    recs_all = [r for r in all_recs if not r.get("internal")]
+    recs_all.sort(key=lambda r: _f(r.get("ts")))
+
+    # Key catalog is always built from every record in range so the graph
+    # selector keeps every option even while one key is being inspected.
+    key_catalog = {}
+    for r in recs_all:
+        identity, key_meta = _usage_key_identity(r)
+        entry = key_catalog.get(identity)
+        if entry is None:
+            entry = {
+                **key_meta,
+                "id": identity,
+                "requests": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+            }
+            key_catalog[identity] = entry
+        entry["requests"] += 1
+        if r.get("status", "ok") == "ok":
+            entry["input_tokens"] += _i(r.get("input_tokens"))
+            entry["output_tokens"] += _i(r.get("output_tokens"))
+
+    key_options = sorted(
+        key_catalog.values(),
+        key=lambda x: (-x["requests"], str(x.get("label") or ""), x["id"]),
+    )
+
+    selected_key = (key_filter or "all").strip() or "all"
+    if selected_key != "all" and selected_key not in key_catalog:
+        selected_key = "all"
+    if selected_key == "all":
+        recs = recs_all
+    else:
+        recs = [r for r in recs_all if _usage_key_identity(r)[0] == selected_key]
+
+    totals_b = _new_usage_bucket()
+    by_model = {}
+    by_key = {}
+    for r in recs:
+        _accumulate_usage_bucket(totals_b, r)
+        m = str(r.get("model") or "unknown")
+        if m not in by_model:
+            by_model[m] = _new_usage_bucket(model=m)
+        _accumulate_usage_bucket(by_model[m], r)
+    for r in recs_all:
+        identity, key_meta = _usage_key_identity(r)
+        if identity not in by_key:
+            by_key[identity] = _new_usage_bucket(**key_meta, id=identity)
+        _accumulate_usage_bucket(by_key[identity], r)
+
+    by_model_list = [_finish_usage_bucket(b) for b in by_model.values()]
+    by_model_list.sort(key=lambda x: (-x["requests"], x["model"]))
+    by_key_list = [_finish_usage_bucket(b) for b in by_key.values()]
+    by_key_list.sort(
+        key=lambda x: (-x["requests"], str(x.get("label") or ""), str(x.get("key_id") or ""))
+    )
+
+    total = _finish_usage_bucket(totals_b)
+    total["ok"] = total["requests"] - total["failed"]
+    total["total_tokens"] = total["input_tokens"] + total["output_tokens"]
+    total["load_seconds"] = round(
+        sum(_f(r.get("load_time")) for r in recs if r.get("status", "ok") == "ok"), 2
+    )
+
+    days = {}
+    for i in range(30):
+        d = time.strftime("%Y-%m-%d", time.localtime(now - i * 86400))
+        days[d] = {"date": d, "requests": 0, "input_tokens": 0, "output_tokens": 0}
+    for r in recs:
+        d = time.strftime("%Y-%m-%d", time.localtime(_f(r.get("ts"))))
+        if d in days:
+            days[d]["requests"] += 1
+            if r.get("status", "ok") == "ok":
+                days[d]["input_tokens"] += _i(r.get("input_tokens"))
+                days[d]["output_tokens"] += _i(r.get("output_tokens"))
+    by_day = [days[d] for d in sorted(days)]
+
+    recent = []
+    for r in reversed(recs[-100:]):
+        _identity, key_meta = _usage_key_identity(r)
+        recent.append(
+            {
+                "ts": _f(r.get("ts")),
+                "model": r.get("model"),
+                "source": r.get("source"),
+                "endpoint": r.get("endpoint"),
+                "input_tokens": _i(r.get("input_tokens")),
+                "output_tokens": _i(r.get("output_tokens")),
+                "reasoning_tokens": _i(r.get("reasoning_tokens")) or None,
+                "tps": round(_f(r.get("tps")), 2) if _f(r.get("tps")) else None,
+                "ttft": round(_f(r.get("ttft")), 3) if _f(r.get("ttft")) else None,
+                "load_time": round(_f(r.get("load_time")), 3)
+                if _f(r.get("load_time"))
+                else None,
+                "total_time": round(_f(r.get("total_time")), 3)
+                if _f(r.get("total_time"))
+                else None,
+                "predicted_n": _i(r.get("predicted_n")) or None,
+                "predicted_ms": round(_f(r.get("predicted_ms")), 3)
+                if _f(r.get("predicted_ms"))
+                else None,
+                "status": r.get("status", "ok"),
+                "key_id": r.get("key_id"),
+                "key_name": r.get("key_name"),
+                "key_scope": r.get("key_scope"),
+                "key_label": key_meta.get("label"),
+                "stream": bool(r.get("stream")),
+            }
+        )
+
+    return {
+        "range": range_key,
+        "key": selected_key,
+        "keys": key_options,
+        "internal_excluded": internal_count,
+        "totals": total,
+        "by_model": by_model_list,
+        "by_key": by_key_list,
+        "by_day": by_day,
+        "recent": recent,
+    }
+
+
+def gateway_base_url(host: str) -> str:
+    h = host or f"127.0.0.1:{PORT}"
+    if h.startswith("["):
+        return f"http://{h}"
+    return f"http://{h}"
+
+
+# --------------------------------------------------------------------------
+# HTTP handler
+# --------------------------------------------------------------------------
+# --------------------------------------------------------------------------
+# web terminal (PTY over WebSocket, session-authenticated only)
+# --------------------------------------------------------------------------
+_term_sessions = {}
+_term_lock = threading.Lock()
+
+
+def _term_resize(master, cols, rows):
+    try:
+        cols = max(10, min(500, int(cols or 120)))
+        rows = max(5, min(300, int(rows or 35)))
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    except (OSError, ValueError):
+        pass
+
+
+def _term_start() -> str:
+    with _term_lock:
+        if len(_term_sessions) >= 3:
+            raise ValueError("เปิด Terminal ได้สูงสุด 3 เซสชันพร้อมกัน")
+    master, slave = pty.openpty()
+    _term_resize(slave, 120, 35)
+    env = {**os.environ, "TERM": "xterm-256color", "HOME": HOME}
+    proc = subprocess.Popen(
+        ["/bin/bash", "--login", "-i"],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        cwd=HOME,
+        env=env,
+        start_new_session=True,
+        close_fds=True,
+    )
+    os.close(slave)
+    sid = secrets.token_hex(8)
+    with _term_lock:
+        _term_sessions[sid] = {"id": sid, "proc": proc, "master": master}
+    return sid
+
+
+def _term_kill(sid):
+    with _term_lock:
+        sess = _term_sessions.pop(sid, None)
+    if not sess:
+        return
+    proc = sess["proc"]
+    try:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    try:
+        proc.wait(timeout=2)
+    except Exception:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except Exception:
+            pass
+    try:
+        os.close(sess["master"])
+    except OSError:
+        pass
+
+
+def _ws_send(sock, opcode, payload: bytes):
+    header = bytearray([0x80 | opcode])
+    n = len(payload)
+    if n < 126:
+        header.append(n)
+    elif n < 65536:
+        header.append(126)
+        header += struct.pack(">H", n)
+    else:
+        header.append(127)
+        header += struct.pack(">Q", n)
+    sock.sendall(bytes(header) + payload)
+
+
+def _ws_parse(buf: bytearray):
+    frames = []
+    while True:
+        if len(buf) < 2:
+            break
+        b0, b1 = buf[0], buf[1]
+        op = b0 & 0x0F
+        masked = b1 >> 7
+        ln = b1 & 0x7F
+        idx = 2
+        if ln == 126:
+            if len(buf) < idx + 2:
+                break
+            ln = struct.unpack(">H", bytes(buf[idx : idx + 2]))[0]
+            idx += 2
+        elif ln == 127:
+            if len(buf) < idx + 8:
+                break
+            ln = struct.unpack(">Q", bytes(buf[idx : idx + 8]))[0]
+            idx += 8
+        mask = None
+        if masked:
+            if len(buf) < idx + 4:
+                break
+            mask = bytes(buf[idx : idx + 4])
+            idx += 4
+        if len(buf) < idx + ln:
+            break
+        payload = bytes(buf[idx : idx + ln])
+        del buf[: idx + ln]
+        if mask:
+            payload = bytes(c ^ mask[i % 4] for i, c in enumerate(payload))
+        frames.append((op, payload))
+    return frames
+
+
+def sudo_reboot_allowed(env=None) -> bool:
+    """Return True only when sudo can reboot WITHOUT prompting for a password.
+
+    `sudo -n -l /usr/bin/systemctl reboot` alone is not sufficient on a host
+    where the user has `(ALL) ALL` (password required): sudo -l lists the
+    command with rc=0 even though `sudo -n` later fails. So also parse the full
+    `sudo -n -l` output and require an explicit NOPASSWD clause covering
+    `/usr/bin/systemctl reboot` (or NOPASSWD: ALL).
+    """
+    try:
+        chk = subprocess.run(
+            ["sudo", "-n", "-l", "/usr/bin/systemctl", "reboot"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=env or {**os.environ, "HOME": HOME},
+            stdin=subprocess.DEVNULL,
+        )
+        if chk.returncode != 0:
+            return False
+        lst = subprocess.run(
+            ["sudo", "-n", "-l"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=env or {**os.environ, "HOME": HOME},
+            stdin=subprocess.DEVNULL,
+        )
+        if lst.returncode != 0:
+            return False
+        text = (lst.stdout or "") + "\n" + (lst.stderr or "")
+        clauses = []
+        cur = None
+        for raw_line in text.splitlines():
+            line = raw_line.rstrip()
+            if not line.strip():
+                continue
+            m = re.search(r"\)\s*NOPASSWD\s*:\s*(.*)$", line)
+            if m:
+                if cur is not None:
+                    clauses.append(cur)
+                cur = m.group(1)
+                continue
+            if cur is not None:
+                stripped = line.strip()
+                if line.lstrip().startswith("(") or re.match(
+                    r"^(User|Runas|Matching|Defaults)\b", stripped
+                ):
+                    clauses.append(cur)
+                    cur = None
+                else:
+                    cur += " " + stripped
+        if cur is not None:
+            clauses.append(cur)
+        allowed_text = "\n".join(clauses)
+        if re.search(r"(?<![\w/])ALL(?![\w])", allowed_text):
+            return True
+        return bool(
+            re.search(
+                r"/(?:usr/)?bin/systemctl\s+reboot(?:\s|$|,|\*)", allowed_text
+            )
+        )
+    except Exception:
+        return False
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "LocalAIDashboard/3.0"
+
+    # ---- low level ----
+    def send_json(self, code: int, obj, extra_headers=None):
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        try:
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def send_text(self, code: int, text: str, ctype="text/plain; charset=utf-8"):
+        raw = text.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    # ---- auth helpers ----
+    def cookie_value(self, name: str):
+        raw = self.headers.get("Cookie")
+        if not raw:
+            return None
+        jar = SimpleCookie()
+        try:
+            jar.load(raw)
+        except Exception:
+            return None
+        morsel = jar.get(name)
+        return morsel.value if morsel is not None else None
+
+    def is_authed(self) -> bool:
+        return bool(verify_session(self.cookie_value(AUTH_COOKIE)))
+
+    def is_https(self) -> bool:
+        proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        if proto == "https":
+            return True
+        host = (self.headers.get("Host") or "").lower()
+        return host.endswith(":443") or bool(self.headers.get("X-Forwarded-Ssl"))
+
+    def cookie_secure(self) -> bool:
+        """COOKIE_SECURE=false (default) keeps HTTP LAN/Tailscale logins working."""
+        if COOKIE_SECURE in ("1", "true", "yes", "on"):
+            return True
+        if COOKIE_SECURE == "auto":
+            return self.is_https()
+        return False
+
+    def session_cookie(self, token: str, max_age: int) -> str:
+        bits = [
+            f"{AUTH_COOKIE}={token}",
+            "Path=/",
+            "HttpOnly",
+            "SameSite=Lax",
+            f"Max-Age={max(60, int(max_age))}",
+        ]
+        if self.cookie_secure():
+            bits.append("Secure")
+        return "; ".join(bits)
+
+    def clear_cookie(self) -> str:
+        bits = [f"{AUTH_COOKIE}=", "Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=0"]
+        if self.cookie_secure():
+            bits.append("Secure")
+        return "; ".join(bits)
+
+    def redirect(self, location: str, extra_headers=None):
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+
+    def handle_login(self):
+        ip = self.client_address[0] if self.client_address else "?"
+        if FIRST_RUN:
+            self.send_json(
+                409,
+                {
+                    "ok": False,
+                    "first_run": True,
+                    "error": "ยังไม่มีบัญชีแอดมิน — ต้องตั้งค่าครั้งแรกก่อน",
+                },
+            )
+            return
+        wait = login_block_seconds(ip)
+        if wait > 0:
+            self.send_json(
+                429,
+                {
+                    "ok": False,
+                    "error": f"ลองผิดหลายครั้งเกินไป — รออีก {wait} วินาที",
+                    "retry_after": wait,
+                },
+            )
+            return
+        body = self.read_body()
+        password = str(body.get("password") or "")
+        remember = body.get("remember")
+        if remember is None:
+            remember = True
+        if not _current_pw_ok(password):
+            login_failed(ip)
+            self.send_json(401, {"ok": False, "error": "รหัสผ่านไม่ถูกต้อง"})
+            return
+        totp_data = _load_totp()
+        if totp_data.get("enabled") and totp_data.get("secret"):
+            twait = _totp_guard_wait(ip)
+            if twait > 0:
+                self.send_json(
+                    429,
+                    {
+                        "ok": False,
+                        "error": f"รหัส 2FA ผิดหลายครั้ง — รออีก {twait} วินาที",
+                        "retry_after": twait,
+                    },
+                )
+                return
+            code = str(body.get("totp") or body.get("code") or "")
+            if not code.strip():
+                self.send_json(200, {"ok": False, "totp_required": True})
+                return
+            with _totp_lock:
+                ok2fa = _verify_totp(code, totp_data["secret"]) or _verify_recovery(
+                    code, totp_data
+                )
+            if not ok2fa:
+                _totp_failed(ip)
+                login_failed(ip)
+                self.send_json(401, {"ok": False, "error": "รหัส 2FA ไม่ถูกต้อง"})
+                return
+            _totp_ok(ip)
+        login_ok(ip)
+        days = SESSION_DAYS if remember else (SESSION_HOURS / 24.0)
+        token, expires = make_session(days)
+        max_age = int(expires - time.time())
+        self.send_json(
+            200,
+            {
+                "ok": True,
+                "expires_at": expires,
+                "remember": bool(remember),
+                "remember_days": SESSION_DAYS,
+            },
+            {"Set-Cookie": self.session_cookie(token, max_age)},
+        )
+
+    # ---- first-run setup wizard -----------------------------------------
+    def setup_state(self) -> dict:
+        totp_data = _load_totp()
+        pending_secret = str(totp_data.get("pending_secret") or "") or (
+            str(totp_data.get("secret") or "") if not totp_data.get("enabled") else ""
+        )
+        return {
+            "ok": True,
+            "first_run": bool(FIRST_RUN),
+            "setup_pending": bool(SETUP_PENDING),
+            "required": setup_required(),
+            "step": "account" if FIRST_RUN else ("totp" if SETUP_PENDING else "done"),
+            "require_2fa": bool(SETUP_REQUIRE_2FA),
+            "username": ADMIN_USERNAME,
+            "issuer": TOTP_ISSUER,
+            "pending_secret": pending_secret,
+        }
+
+    def handle_setup_status(self):
+        self.send_json(200, self.setup_state())
+
+    def handle_setup_account(self):
+        if not FIRST_RUN:
+            self.send_json(
+                409,
+                {
+                    "ok": False,
+                    "error": "บัญชีแอดมินถูกสร้างแล้ว",
+                    "setup_pending": bool(SETUP_PENDING),
+                    "login": True,
+                },
+            )
+            return
+        ip = self.client_address[0] if self.client_address else "?"
+        body = self.read_body()
+        username = str(body.get("username") or ADMIN_USERNAME or "admin").strip() or "admin"
+        password = str(body.get("password") or "")
+        confirm = str(body.get("confirm") or body.get("confirm_password") or password)
+        if not re.fullmatch(r"[A-Za-z0-9_.@-]{2,48}", username):
+            self.send_json(400, {"ok": False, "error": "ชื่อผู้ใช้ต้องเป็น a-z, 0-9, _ . @ - ยาว 2-48 ตัว"})
+            return
+        if len(password) < 10:
+            self.send_json(400, {"ok": False, "error": "รหัสผ่านต้องยาวอย่างน้อย 10 ตัวอักษร"})
+            return
+        if len(password) > 128:
+            self.send_json(400, {"ok": False, "error": "รหัสผ่านยาวเกินไป"})
+            return
+        if password != confirm:
+            self.send_json(400, {"ok": False, "error": "รหัสผ่านกับรหัสยืนยันไม่ตรงกัน"})
+            return
+        secret = new_totp_secret()
+        create_admin(username, password, totp_secret=secret, setup_pending=SETUP_REQUIRE_2FA)
+        with _totp_lock:
+            _save_totp(
+                {
+                    "enabled": False,
+                    "secret": secret,
+                    "pending_secret": secret,
+                    "recovery_hashes": [],
+                    "created_at": time.time(),
+                }
+            )
+        uri = otpauth_uri(secret, username)
+        print(f"[setup] admin account created for {username!r} from {ip}", flush=True)
+        self.send_json(
+            200,
+            {
+                "ok": True,
+                "step": "totp" if SETUP_REQUIRE_2FA else "done",
+                "username": username,
+                "require_2fa": bool(SETUP_REQUIRE_2FA),
+                "secret": secret,
+                "otpauth_uri": uri,
+                "qr_svg": qr_svg(uri),
+                "recovery_hint": "เก็บ QR/secret นี้ให้ดี ระบบจะไม่แสดงซ้ำ",
+            },
+        )
+
+    def handle_setup_qr(self):
+        if not SETUP_PENDING:
+            self.send_json(409, {"ok": False, "error": "ไม่ได้อยู่ในขั้นตอนตั้งค่า 2FA"})
+            return
+        body = self.read_body()
+        if not _current_pw_ok(str(body.get("password") or "")):
+            self.send_json(401, {"ok": False, "error": "รหัสผ่านไม่ถูกต้อง"})
+            return
+        data = _load_totp()
+        secret = str(data.get("pending_secret") or data.get("secret") or "")
+        if not secret:
+            self.send_json(409, {"ok": False, "error": "ไม่มี secret ค้างอยู่ — เริ่มตั้งค่าใหม่"})
+            return
+        uri = otpauth_uri(secret, ADMIN_USERNAME)
+        self.send_json(
+            200,
+            {"ok": True, "secret": secret, "otpauth_uri": uri, "qr_svg": qr_svg(uri)},
+        )
+
+    def handle_setup_2fa(self):
+        global SETUP_PENDING
+        if not SETUP_PENDING:
+            self.send_json(409, {"ok": False, "error": "ขั้นตอนนี้ปิดแล้ว", "login": True})
+            return
+        ip = self.client_address[0] if self.client_address else "?"
+        wait = _totp_guard_wait(ip)
+        if wait > 0:
+            self.send_json(429, {"ok": False, "error": f"ลองผิดหลายครั้งเกินไป — รออีก {wait} วินาที", "retry_after": wait})
+            return
+        body = self.read_body()
+        with _totp_lock:
+            data = _load_totp()
+            secret = str(data.get("pending_secret") or data.get("secret") or "")
+            ok = _verify_totp(body.get("code") or body.get("totp"), secret)
+            if ok:
+                codes = _gen_recovery_codes()
+                hashes = [hashlib.sha256(re.sub(r"[^A-Z0-9]", "", c.upper()).encode()).hexdigest() for c in codes]
+                data.update(
+                    {
+                        "enabled": True,
+                        "secret": secret,
+                        "pending_secret": "",
+                        "recovery_hashes": hashes,
+                        "enabled_at": time.time(),
+                    }
+                )
+                _save_totp(data)
+        if not ok:
+            _totp_failed(ip)
+            self.send_json(401, {"ok": False, "error": "รหัส 2FA ไม่ถูกต้อง — ลองใหม่"})
+            return
+        admin = load_admin()
+        admin["setup_pending"] = False
+        admin.setdefault("totp", {})["enabled"] = True
+        save_admin(admin)
+        SETUP_PENDING = False
+        _totp_ok(ip)
+        login_ok(ip)
+        token, expires = make_session(SESSION_DAYS)
+        print("[setup] 2FA enabled — setup complete", flush=True)
+        self.send_json(
+            200,
+            {
+                "ok": True,
+                "step": "done",
+                "totp_enabled": True,
+                "recovery_codes": codes,
+            },
+            {"Set-Cookie": self.session_cookie(token, int(expires - time.time()))},
+        )
+
+    def handle_setup_skip(self):
+        global SETUP_PENDING
+        if not SETUP_PENDING:
+            self.send_json(409, {"ok": False, "error": "ขั้นตอนนี้ปิดแล้ว"})
+            return
+        if SETUP_REQUIRE_2FA:
+            self.send_json(
+                403,
+                {"ok": False, "error": "ระบบบังคับเปิด 2FA (SETUP_REQUIRE_2FA=true) — ตั้งค่าไม่ครบไม่ได้"},
+            )
+            return
+        admin = load_admin()
+        admin["setup_pending"] = False
+        save_admin(admin)
+        SETUP_PENDING = False
+        token, expires = make_session(SESSION_DAYS)
+        self.send_json(
+            200, {"ok": True, "step": "done", "totp_enabled": False},
+            {"Set-Cookie": self.session_cookie(token, int(expires - time.time()))},
+        )
+
+    def handle_logout(self):
+        self.send_json(200, {"ok": True}, {"Set-Cookie": self.clear_cookie()})
+
+    def handle_change_password(self, body):
+        if not _current_pw_ok(body.get("current_password") or body.get("password")):
+            self.send_json(400, {"ok": False, "error": "รหัสผ่านปัจจุบันไม่ถูกต้อง"})
+            return
+        new_pw = str(body.get("new_password") or "")
+        confirm = str(body.get("confirm_password") or body.get("confirm") or "")
+        if new_pw != confirm:
+            self.send_json(400, {"ok": False, "error": "รหัสใหม่กับรหัสยืนยันไม่ตรงกัน"})
+            return
+        err = _pw_policy(new_pw)
+        if err:
+            self.send_json(400, {"ok": False, "error": err})
+            return
+        _write_env_password(new_pw)
+        print("[auth] admin password changed via web UI (old sessions revoked)", flush=True)
+        token, expires = make_session(SESSION_DAYS)
+        self.send_json(
+            200,
+            {"ok": True, "sessions_revoked": True},
+            {"Set-Cookie": self.session_cookie(token, int(expires - time.time()))},
+        )
+
+    def handle_2fa_status(self):
+        self.send_json(200, {"ok": True, "enabled": bool(_load_totp().get("enabled"))})
+
+    def handle_2fa_setup(self, body):
+        if not _current_pw_ok(body.get("password") or body.get("current_password")):
+            self.send_json(400, {"ok": False, "error": "รหัสผ่านไม่ถูกต้อง"})
+            return
+        with _totp_lock:
+            data = _load_totp()
+            if data.get("enabled"):
+                self.send_json(
+                    400, {"ok": False, "error": "เปิด 2FA อยู่แล้ว — ปิดก่อนเพื่อตั้งค่าใหม่"}
+                )
+                return
+            secret = new_totp_secret()
+            _save_totp(
+                {
+                    "enabled": False,
+                    "pending_secret": secret,
+                    "recovery_hashes": [],
+                    "created_at": time.time(),
+                }
+            )
+        uri = otpauth_uri(secret, ADMIN_USERNAME)
+        self.send_json(
+            200,
+            {"ok": True, "secret": secret, "otpauth_uri": uri, "qr_svg": qr_svg(uri)},
+        )
+
+    def handle_2fa_enable(self, body):
+        ip = self.client_address[0] if self.client_address else "?"
+        wait = _totp_guard_wait(ip)
+        if wait > 0:
+            self.send_json(429, {"ok": False, "error": f"ลองผิดหลายครั้งเกินไป — รออีก {wait} วินาที", "retry_after": wait})
+            return
+        with _totp_lock:
+            data = _load_totp()
+            pending = str(data.get("pending_secret") or "")
+            if not pending:
+                self.send_json(400, {"ok": False, "error": "ยังไม่ได้เริ่มตั้งค่า 2FA"})
+                return
+            if not _verify_totp(body.get("code"), pending):
+                _totp_failed(ip)
+                self.send_json(400, {"ok": False, "error": "รหัสจากแอปไม่ถูกต้อง"})
+                return
+            codes = _gen_recovery_codes()
+            hashes = [
+                hashlib.sha256(
+                    re.sub(r"[^A-Z0-9]", "", c.upper()).encode("utf-8")
+                ).hexdigest()
+                for c in codes
+            ]
+            _save_totp(
+                {
+                    "enabled": True,
+                    "secret": pending,
+                    "pending_secret": "",
+                    "recovery_hashes": hashes,
+                    "created_at": time.time(),
+                }
+            )
+        admin = load_admin()
+        if admin:
+            admin.setdefault("totp", {})["enabled"] = True
+            save_admin(admin)
+        _totp_ok(ip)
+        print("[auth] 2FA enabled", flush=True)
+        self.send_json(200, {"ok": True, "enabled": True, "recovery_codes": codes})
+
+    def handle_2fa_disable(self, body):
+        ip = self.client_address[0] if self.client_address else "?"
+        wait = _totp_guard_wait(ip)
+        if wait > 0:
+            self.send_json(429, {"ok": False, "error": f"ลองผิดหลายครั้งเกินไป — รออีก {wait} วินาที", "retry_after": wait})
+            return
+        if not _current_pw_ok(body.get("password") or body.get("current_password")):
+            login_failed(ip)
+            self.send_json(400, {"ok": False, "error": "รหัสผ่านไม่ถูกต้อง"})
+            return
+        with _totp_lock:
+            data = _load_totp()
+            if not data.get("enabled"):
+                self.send_json(400, {"ok": False, "error": "2FA ยังไม่ได้เปิด"})
+                return
+            code = body.get("code") or body.get("totp")
+            if not _verify_totp(code, str(data.get("secret") or "")) and not _verify_recovery(
+                code, data
+            ):
+                _totp_failed(ip)
+                self.send_json(400, {"ok": False, "error": "รหัส 2FA ไม่ถูกต้อง"})
+                return
+            _save_totp({"enabled": False, "pending_secret": "", "recovery_hashes": []})
+        admin = load_admin()
+        if admin:
+            admin.setdefault("totp", {})["enabled"] = False
+            save_admin(admin)
+        _totp_ok(ip)
+        print("[auth] 2FA disabled", flush=True)
+        self.send_json(200, {"ok": True, "enabled": False})
+
+    def handle_terminal_start(self, body):
+        try:
+            sid = _term_start()
+        except ValueError as e:
+            self.send_json(429, {"ok": False, "error": str(e)})
+            return
+        except Exception as e:
+            self.send_json(500, {"ok": False, "error": str(e)})
+            return
+        self.send_json(200, {"ok": True, "id": sid})
+
+    def handle_terminal_stop(self, body):
+        _term_kill(str(body.get("id") or ""))
+        self.send_json(200, {"ok": True})
+
+    def handle_terminal_ws(self, qs):
+        sid = (qs.get("id", [""])[0] or "")
+        with _term_lock:
+            sess = _term_sessions.get(sid)
+        if not sess:
+            self.send_json(404, {"ok": False, "error": "ไม่พบ Terminal session"})
+            return
+        key = self.headers.get("Sec-WebSocket-Key") or ""
+        if not key or (self.headers.get("Upgrade", "").lower() != "websocket"):
+            self.send_json(400, {"ok": False, "error": "ต้องการ WebSocket"})
+            return
+        origin = self.headers.get("Origin") or ""
+        host = self.headers.get("Host") or ""
+        if origin:
+            oh = urlparse(origin).netloc
+            if oh and host and oh != host:
+                self.send_json(403, {"ok": False, "error": "Origin ไม่ตรงกับ Host"})
+                return
+        accept = base64.b64encode(
+            hashlib.sha1(
+                (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
+            ).digest()
+        ).decode("ascii")
+        resp = (
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+        )
+        sock = self.connection
+        try:
+            sock.sendall(resp.encode("ascii"))
+        except OSError:
+            return
+        self.close_connection = True
+        master = sess["master"]
+        proc = sess["proc"]
+        buf = bytearray()
+        try:
+            while True:
+                if proc.poll() is not None:
+                    try:
+                        r, _, _ = select.select([master], [], [], 0.2)
+                        if master in r:
+                            data = os.read(master, 65536)
+                            if data:
+                                _ws_send(sock, 2, data)
+                                continue
+                    except (OSError, ValueError):
+                        pass
+                    break
+                r, _, _ = select.select([sock, master], [], [], 1.0)
+                if master in r:
+                    try:
+                        data = os.read(master, 65536)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    _ws_send(sock, 2, data)
+                if sock in r:
+                    try:
+                        chunk = sock.recv(65536)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    buf += chunk
+                    for op, payload in _ws_parse(buf):
+                        if op == 8:
+                            raise ConnectionAbortedError
+                        if op == 9:
+                            _ws_send(sock, 10, payload)
+                            continue
+                        if op in (1, 2):
+                            if payload[:1] == b"\x01":
+                                try:
+                                    ctl = json.loads(
+                                        payload[1:].decode("utf-8", "replace")
+                                    )
+                                    if ctl.get("type") == "resize":
+                                        _term_resize(
+                                            master, ctl.get("cols"), ctl.get("rows")
+                                        )
+                                except Exception:
+                                    pass
+                            else:
+                                try:
+                                    os.write(master, payload)
+                                except OSError:
+                                    raise ConnectionAbortedError
+        except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            _term_kill(sid)
+
+    def read_body(self):
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            n = 0
+        raw = self.rfile.read(n) if n > 0 else b""
+        if not raw:
+            return {}
+        try:
+            return json.loads(raw)
+        except Exception:
+            return {}
+
+    def serve_file(self, rel: str):
+        path = os.path.realpath(os.path.join(STATIC, rel))
+        if not path.startswith(os.path.realpath(STATIC) + os.sep):
+            self.send_text(403, "forbidden")
+            return
+        if not os.path.isfile(path):
+            self.send_text(404, "not found")
+            return
+        ext = os.path.splitext(path)[1].lower()
+        ctype = {
+            ".html": "text/html; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".js": "application/javascript; charset=utf-8",
+            ".json": "application/json; charset=utf-8",
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+            ".ico": "image/x-icon",
+        }.get(ext, "application/octet-stream")
+        try:
+            with open(path, "rb") as f:
+                raw = f.read()
+        except Exception:
+            self.send_text(500, "read error")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def serve_image_file(self, name: str):
+        name = os.path.basename(name)
+        path = os.path.realpath(os.path.join(IMAGE_DIR, name))
+        if not path.startswith(os.path.realpath(IMAGE_DIR) + os.sep):
+            self.send_text(403, "forbidden")
+            return
+        if not os.path.isfile(path):
+            self.send_text(404, "not found")
+            return
+        ext = os.path.splitext(path)[1].lower()
+        ctype = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+        }.get(ext, "application/octet-stream")
+        try:
+            with open(path, "rb") as f:
+                raw = f.read()
+        except Exception:
+            self.send_text(500, "read error")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def handle_input_upload(self, qs):
+        try:
+            orig = unquote((qs.get("name") or [self.headers.get("X-Filename", "")])[0] or "")
+            ext = os.path.splitext(os.path.basename(orig))[1].lower()
+            if ext not in IMAGE_INPUT_EXTS:
+                self.send_json(
+                    400,
+                    {"ok": False, "error": "รองรับเฉพาะไฟล์รูป .png/.jpg/.jpeg/.webp/.gif"},
+                )
+                return
+            try:
+                total = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                total = 0
+            if total <= 0:
+                self.send_json(411, {"ok": False, "error": "ต้องการ Content-Length"})
+                return
+            os.makedirs(COMFY_INPUT_DIR, exist_ok=True)
+            root = os.path.realpath(COMFY_INPUT_DIR)
+            stored = f"dash-{int(time.time())}-{secrets.token_hex(4)}{ext}"
+            final = os.path.realpath(os.path.join(root, stored))
+            if not final.startswith(root + os.sep):
+                self.send_json(400, {"ok": False, "error": "path ไม่ปลอดภัย"})
+                return
+            part = final + ".part"
+            remaining = total
+            with open(part, "wb") as f:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    remaining -= len(chunk)
+            if remaining > 0:
+                try:
+                    os.remove(part)
+                except OSError:
+                    pass
+                self.send_json(400, {"ok": False, "error": "อัปโหลดไม่สมบูรณ์"})
+                return
+            os.replace(part, final)
+            self.send_json(200, {"ok": True, "name": stored, "size": total})
+        except Exception as e:
+            self.send_json(500, {"ok": False, "error": str(e)})
+
+    def handle_upload(self, qs):
+        try:
+            kind = ((qs.get("kind") or [self.headers.get("X-Kind", "")])[0] or "").strip().lower()
+            name = unquote((qs.get("name") or [self.headers.get("X-Filename", "")])[0] or "")
+            name = os.path.basename(name.strip())
+            if kind not in COMPONENT_KINDS:
+                self.send_json(400, {"ok": False, "error": "kind ไม่ถูกต้อง"})
+                return
+            if not name or not name.lower().endswith(_comp_exts(kind)):
+                self.send_json(
+                    400,
+                    {"ok": False, "error": "นามสกุลไฟล์ไม่รองรับสำหรับชนิดนี้"},
+                )
+                return
+            try:
+                total = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                total = 0
+            if total <= 0:
+                self.send_json(411, {"ok": False, "error": "ต้องการ Content-Length"})
+                return
+            dest_dir = _comp_primary(kind)
+            os.makedirs(dest_dir, exist_ok=True)
+            root = os.path.realpath(dest_dir)
+            final = os.path.realpath(os.path.join(root, name))
+            if not final.startswith(root + os.sep):
+                self.send_json(400, {"ok": False, "error": "path ไม่ปลอดภัย"})
+                return
+            part = final + ".part"
+            remaining = total
+            with open(part, "wb") as f:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    remaining -= len(chunk)
+            if remaining > 0:
+                try:
+                    os.remove(part)
+                except OSError:
+                    pass
+                self.send_json(400, {"ok": False, "error": "อัปโหลดไม่สมบูรณ์"})
+                return
+            os.replace(part, final)
+            self.send_json(
+                200,
+                {"ok": True, "kind": kind, "name": name, "size": total, "path": final},
+            )
+        except Exception as e:
+            self.send_json(500, {"ok": False, "error": str(e)})
+
+    def handle_image_generate(self, body):
+        try:
+            arch_raw = (body.get("arch") or "").strip().lower()
+            arch = "flux3" if arch_raw in ("flux3", "flux", "flux-3") else "sdxl"
+            comps = list_components()
+            model = ""
+            unet = text_encoder = vae = ""
+            if arch == "flux3":
+                def pick(kind, wanted, prefer_ext=None):
+                    items = comps.get(kind) or []
+                    names = [i["name"] for i in items]
+                    wanted = (wanted or "").strip()
+                    if wanted:
+                        if wanted not in names:
+                            raise ValueError(f"ไม่พบไฟล์ {kind}: {wanted}")
+                        return wanted
+                    if not items:
+                        raise ValueError(
+                            f"ยังไม่มีไฟล์ {kind} — ดาวน์โหลดหรืออัปโหลดไปที่ {_comp_primary(kind)}"
+                        )
+                    if prefer_ext:
+                        for i in items:
+                            if i["name"].lower().endswith(prefer_ext):
+                                return i["name"]
+                    return items[0]["name"]
+
+                unet = pick("unet", body.get("unet"), ".gguf")
+                text_encoder = pick("text_encoder", body.get("text_encoder"), ".safetensors")
+                # prefer the Flux VAE names when auto-picking
+                vae_wanted = (body.get("vae") or "").strip()
+                if not vae_wanted:
+                    for i in comps.get("vae") or []:
+                        if i["name"].lower().startswith(("ae.", "flux2-vae", "flux-vae")):
+                            vae_wanted = i["name"]
+                            break
+                vae = pick("vae", vae_wanted)
+            else:
+                models = list_image_models()
+                ids = [m["id"] for m in models]
+                if not ids:
+                    raise ValueError(
+                        "ยังไม่มีโมเดลภาพ — ดาวน์โหลด checkpoint ไปที่ "
+                        + COMFY_CHECKPOINTS
+                    )
+                model = (body.get("model") or "").strip() or ids[0]
+                if model not in ids:
+                    raise ValueError(f"ไม่พบโมเดลภาพ: {model}")
+            lora = (body.get("lora") or "").strip()
+            if lora and lora not in [i["name"] for i in comps.get("lora") or []]:
+                raise ValueError(f"ไม่พบ LoRA: {lora}")
+            prompt = (body.get("prompt") or "").strip()
+            if not prompt:
+                raise ValueError("prompt is required")
+
+            def intval(name, default, lo, hi):
+                v = body.get(name)
+                if v in (None, ""):
+                    return default
+                try:
+                    n = int(v)
+                except Exception:
+                    raise ValueError(f"{name} must be an integer")
+                if n < lo or n > hi:
+                    raise ValueError(f"{name} out of range ({lo}-{hi})")
+                return n
+
+            def floatval(name, default, lo, hi):
+                v = body.get(name)
+                if v in (None, ""):
+                    return default
+                try:
+                    n = float(v)
+                except Exception:
+                    raise ValueError(f"{name} must be a number")
+                if n < lo or n > hi:
+                    raise ValueError(f"{name} out of range ({lo}-{hi})")
+                return n
+
+            source_image = (body.get("source_image") or "").strip()
+            if source_image:
+                if (
+                    source_image != os.path.basename(source_image)
+                    or not source_image.lower().endswith(IMAGE_INPUT_EXTS)
+                    or not os.path.isfile(os.path.join(COMFY_INPUT_DIR, source_image))
+                ):
+                    raise ValueError("ไม่พบรูปต้นฉบับที่อัปโหลด — แนบรูปใหม่อีกครั้ง")
+            denoise = floatval("denoise", 0.55, 0.0, 1.0) if source_image else 1
+            width = intval("width", 1024, 64, 2048)
+            height = intval("height", 1024, 64, 2048)
+            width -= width % 8
+            height -= height % 8
+            steps = intval("steps", 8 if arch == "flux3" else 28, 1, 150)
+            n = intval("n", 1, 1, 4)
+            seed = body.get("seed")
+            try:
+                seed = int(seed) if seed not in (None, "") else secrets.randbelow(2**31)
+            except Exception:
+                seed = secrets.randbelow(2**31)
+            cfg = floatval("cfg", 1.0 if arch == "flux3" else 6.0, 0.0, 30.0)
+            sampler = (body.get("sampler") or ("er_sde" if arch == "flux3" else "dpmpp_2m")).strip()[:40]
+            scheduler = (body.get("scheduler") or ("simple" if arch == "flux3" else "karras")).strip()[:40]
+            negative = (body.get("negative_prompt") or "").strip()
+            lora_strength = floatval("lora_strength", 1.0, 0.0, 2.0) if lora else None
+            opts = {
+                "arch": arch,
+                "model": model or unet,
+                "unet": unet,
+                "text_encoder": text_encoder,
+                "vae": vae,
+                "lora": lora or None,
+                "lora_strength": lora_strength,
+                "source_image": source_image or None,
+                "denoise": denoise,
+                "prompt": prompt,
+                "negative_prompt": negative,
+                "width": width,
+                "height": height,
+                "steps": steps,
+                "cfg": cfg,
+                "seed": seed,
+                "n": n,
+                "sampler": sampler,
+                "scheduler": scheduler,
+            }
+            entry = comfy_generate(opts)
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    **entry,
+                    "urls": ["/api/images/file/" + quote(f) for f in entry["files"]],
+                },
+            )
+        except (ValueError, RuntimeError, TimeoutError) as e:
+            self.send_json(400, {"ok": False, "error": str(e)})
+        except Exception as e:
+            self.send_json(500, {"ok": False, "error": str(e)})
+
+    def handle_sync_openwebui_images(self):
+        models = list_image_models()
+        if not models:
+            self.send_json(400, {"ok": False, "error": "no image models found"})
+            return
+        ids = [m["id"] for m in models]
+        workflow = build_comfy_workflow(
+            {
+                "model": ids[0],
+                "prompt": "Prompt",
+                "negative_prompt": "",
+                "width": 1024,
+                "height": 1024,
+                "steps": 28,
+                "cfg": 6.0,
+                "seed": 0,
+                "n": 1,
+                "sampler": "dpmpp_2m",
+                "scheduler": "karras",
+            }
+        )
+        edit_workflow = build_comfy_workflow(
+            {
+                "model": ids[0],
+                "prompt": "Prompt",
+                "negative_prompt": "",
+                "width": 1024,
+                "height": 1024,
+                "steps": 20,
+                "cfg": 6.0,
+                "seed": 0,
+                "n": 1,
+                "sampler": "dpmpp_2m",
+                "scheduler": "karras",
+                "source_image": "input-image.png",
+                "denoise": 0.55,
+            }
+        )
+        connection = {
+            "id": "comfyui-local",
+            "name": "ComfyUI (Local)",
+            "type": "comfyui",
+            "url": "http://host.docker.internal:8188",
+            "key": "",
+            "config": {
+                "enable": True,
+                "capabilities": {"image_generation": True, "image_edit": True},
+                "model_ids": ids,
+                "access_grants": [
+                    {
+                        "principal_type": "user",
+                        "principal_id": "*",
+                        "permission": "read",
+                    }
+                ],
+                "auth_type": "none",
+                "headers": {},
+                "size": "1024x1024",
+                "edit_size": "",
+                "steps": 28,
+                "api_version": "",
+                "params": {},
+                "endpoint_method": "",
+                "workflow": json.dumps(workflow, ensure_ascii=False),
+                "nodes": [
+                    {"type": "prompt", "key": "text", "node_ids": ["6"]},
+                    {"type": "negative_prompt", "key": "text", "node_ids": ["7"]},
+                    {"type": "model", "key": "ckpt_name", "node_ids": ["4"]},
+                    {"type": "width", "key": "width", "node_ids": ["5"]},
+                    {"type": "height", "key": "height", "node_ids": ["5"]},
+                    {"type": "n", "key": "batch_size", "node_ids": ["5"]},
+                    {"type": "steps", "key": "steps", "node_ids": ["3"]},
+                    {"type": "seed", "key": "seed", "node_ids": ["3"]},
+                ],
+                "edit_workflow": json.dumps(edit_workflow, ensure_ascii=False),
+                "edit_nodes": [
+                    {"type": "prompt", "key": "text", "node_ids": ["6"]},
+                    {"type": "negative_prompt", "key": "text", "node_ids": ["7"]},
+                    {"type": "image", "key": "image", "node_ids": ["11"]},
+                    {"type": "model", "key": "ckpt_name", "node_ids": ["4"]},
+                    {"type": "steps", "key": "steps", "node_ids": ["3"]},
+                    {"type": "seed", "key": "seed", "node_ids": ["3"]},
+                ],
+            },
+        }
+        connections = [connection]
+        edit_default = f"comfyui-local:{ids[0]}"
+        comps = list_components()
+
+        def _pick(kind, prefer):
+            items = comps.get(kind) or []
+            for i in items:
+                if prefer(i["name"]):
+                    return i["name"]
+            return items[0]["name"] if items else ""
+
+        flux_unet = _pick("unet", lambda n: n.lower().endswith(".gguf"))
+        flux_te = _pick("text_encoder", lambda n: n.lower().endswith(".safetensors"))
+        flux_vae = _pick(
+            "vae", lambda n: n.lower().startswith(("ae.", "flux2-vae", "flux-vae"))
+        )
+        if flux_unet and flux_te and flux_vae:
+            flux_base = {
+                "unet": flux_unet,
+                "text_encoder": flux_te,
+                "vae": flux_vae,
+                "prompt": "Prompt",
+                "negative_prompt": "",
+                "width": 1024,
+                "height": 1024,
+                "steps": 8,
+                "cfg": 1.0,
+                "seed": 0,
+                "n": 1,
+                "sampler": "er_sde",
+                "scheduler": "simple",
+            }
+            flux_gen = build_flux3_workflow(flux_base)
+            flux_edit = build_flux3_workflow(
+                {
+                    **flux_base,
+                    "steps": 16,
+                    "sampler": "euler",
+                    "source_image": "input-image.png",
+                    "denoise": 0.55,
+                }
+            )
+            connections.append(
+                {
+                    "id": "comfyui-flux3",
+                    "name": "ComfyUI FLUX.3 (Local)",
+                    "type": "comfyui",
+                    "url": "http://host.docker.internal:8188",
+                    "key": "",
+                    "config": {
+                        "enable": True,
+                        "capabilities": {"image_generation": True, "image_edit": True},
+                        "model_ids": [flux_unet],
+                        "access_grants": [
+                            {
+                                "principal_type": "user",
+                                "principal_id": "*",
+                                "permission": "read",
+                            }
+                        ],
+                        "auth_type": "none",
+                        "headers": {},
+                        "size": "1024x1024",
+                        "edit_size": "",
+                        "steps": 8,
+                        "api_version": "",
+                        "params": {},
+                        "endpoint_method": "",
+                        "workflow": json.dumps(flux_gen, ensure_ascii=False),
+                        "nodes": [
+                            {"type": "prompt", "key": "text", "node_ids": ["4"]},
+                            {"type": "negative_prompt", "key": "text", "node_ids": ["5"]},
+                            {"type": "model", "key": "unet_name", "node_ids": ["1"]},
+                            {"type": "width", "key": "width", "node_ids": ["6"]},
+                            {"type": "height", "key": "height", "node_ids": ["6"]},
+                            {"type": "n", "key": "batch_size", "node_ids": ["6"]},
+                            {"type": "steps", "key": "steps", "node_ids": ["7"]},
+                            {"type": "seed", "key": "seed", "node_ids": ["7"]},
+                        ],
+                        "edit_workflow": json.dumps(flux_edit, ensure_ascii=False),
+                        "edit_nodes": [
+                            {"type": "prompt", "key": "text", "node_ids": ["4"]},
+                            {"type": "image", "key": "image", "node_ids": ["11"]},
+                            {"type": "model", "key": "unet_name", "node_ids": ["1"]},
+                            {"type": "steps", "key": "steps", "node_ids": ["7"]},
+                            {"type": "seed", "key": "seed", "node_ids": ["7"]},
+                        ],
+                    },
+                }
+            )
+            edit_default = f"comfyui-flux3:{flux_unet}"
+        updates = {
+            "images.connections": connections,
+            "image_generation.enable": True,
+            "image_generation.default_model": f"comfyui-local:{ids[0]}",
+            "image_generation.steps": 28,
+            "image_generation.prompt.enable": True,
+            "images.edit.enable": True,
+            "images.edit.default_model": edit_default,
+        }
+        script2 = (
+            "import json, sqlite3, sys, time\n"
+            "data = json.loads(sys.argv[1])\n"
+            "con = sqlite3.connect('/app/backend/data/webui.db')\n"
+            "now = int(time.time())\n"
+            "for k, v in data.items():\n"
+            "    con.execute('INSERT INTO config (key, value, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at', "
+            "(k, json.dumps(v), now))\n"
+            "con.commit()\n"
+            "print('updated', len(data), 'keys')\n"
+        )
+        try:
+            p = subprocess.run(
+                [
+                    "docker",
+                    "exec",
+                    "open-webui",
+                    "python",
+                    "-c",
+                    script2,
+                    json.dumps(updates, ensure_ascii=False),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env={**os.environ, "HOME": HOME},
+            )
+            if p.returncode != 0:
+                raise RuntimeError((p.stdout or "") + (p.stderr or ""))
+            subprocess.run(
+                ["docker", "restart", "open-webui"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                env={**os.environ, "HOME": HOME},
+            )
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "models": ids,
+                    "connections": [c["id"] for c in connections],
+                    "image_edit": True,
+                    "output": (p.stdout or "").strip(),
+                    "note": "Open WebUI restarted to apply image settings",
+                },
+            )
+        except Exception as e:
+            self.send_json(500, {"ok": False, "error": str(e)})
+    def gateway_auth(self, need_scope="chat"):
+        if not _gateway_state["api_enabled"]:
+            self.send_json(503, {"error": "API gateway is disabled in the dashboard"})
+            return False, None
+
+        auth = self.headers.get("Authorization", "")
+        token = ""
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+
+        key = None
+        if token:
+            key = find_api_key(token)
+            if key is None and _gateway_state["require_key"]:
+                self.send_json(
+                    401,
+                    {"error": "invalid API key"},
+                    {"WWW-Authenticate": "Bearer"},
+                )
+                return False, None
+        elif _gateway_state["require_key"]:
+            self.send_json(
+                401,
+                {"error": "API key required"},
+                {"WWW-Authenticate": "Bearer"},
+            )
+            return False, None
+
+        if need_scope == "full" and key is not None and key.get("scope") != "full":
+            self.send_json(403, {"error": "this API key has chat-only scope"})
+            return False, None
+
+        key_info = (
+            {"id": key["id"], "name": key["name"], "scope": key["scope"]}
+            if key
+            else {"id": None, "name": None, "scope": "anonymous"}
+        )
+        touch_api_key(key)
+        return True, key_info
+
+    # ---- upstream helpers ----
+    def open_upstream(self, path: str, payload, stream: bool, timeout: float = 1800):
+        data = None
+        headers = {
+            "Accept": "text/event-stream" if stream else "application/json",
+        }
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = Request(LLAMA_SWAP + path, data=data, headers=headers, method="POST")
+        return urlopen(req, timeout=timeout)
+
+    def proxy_stream(self, path, payload, source, endpoint, key_info, extra_usage=None):
+        started = time.time()
+        extra_usage = extra_usage if isinstance(extra_usage, dict) else {}
+        key_fields = _usage_key_fields(key_info)
+        try:
+            upstream = self.open_upstream(path, payload, stream=True)
+        except HTTPError as e:
+            try:
+                raw = e.read()
+                obj = json.loads(raw) if raw else {"error": str(e)}
+            except Exception:
+                obj = {"error": str(e)}
+            self.send_json(e.code, obj)
+            log_usage(
+                {
+                    "model": (payload or {}).get("model"),
+                    "source": source,
+                    "endpoint": endpoint,
+                    "status": "error",
+                    "error": str(obj.get("error"))[:300],
+                    "total_time": round(time.time() - started, 3),
+                    **key_fields,
+                    "stream": True,
+                    **extra_usage,
+                }
+            )
+            return
+        except Exception as e:
+            self.send_json(502, {"error": str(e)})
+            return
+
+        ctype = upstream.headers.get("Content-Type", "text/event-stream")
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+        stream_id, stream_event = register_stream(upstream)
+        touch_activity()
+
+        native_stats = {}
+        openai_usage = {}
+        timings = {}
+        load_time = None
+        first_token_at = None
+        last_token_at = None
+        stream_delta_tokens = 0
+        error_text = None
+        event_name = None
+
+        def has_text(v):
+            if isinstance(v, str):
+                return bool(v)
+            if isinstance(v, list):
+                for part in v:
+                    if isinstance(part, str) and part:
+                        return True
+                    if isinstance(part, dict) and str(part.get("text") or ""):
+                        return True
+            return False
+
+        try:
+            while True:
+                if stream_event.is_set():
+                    break
+                chunk = upstream.readline()
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                line = chunk.decode("utf-8", "replace").rstrip("\r\n")
+
+                if source == "api-native" or endpoint == "/api/v1/chat":
+                    if line.startswith("event:"):
+                        event_name = line[6:].strip()
+                    elif line.startswith("data:"):
+                        raw = line[5:].strip()
+                        if event_name == "model_load.end":
+                            try:
+                                d = json.loads(raw)
+                                load_time = d.get("load_time_seconds") or load_time
+                            except Exception:
+                                pass
+                        elif event_name == "chat.end":
+                            try:
+                                d = json.loads(raw)
+                                native_stats = (
+                                    (d.get("result") or {}).get("stats") or {}
+                                )
+                            except Exception:
+                                pass
+                        elif event_name == "error":
+                            try:
+                                d = json.loads(raw)
+                                error_text = str(
+                                    (d.get("error") or {}).get("message")
+                                    or d.get("error")
+                                    or "error"
+                                )[:300]
+                            except Exception:
+                                error_text = "error"
+                else:
+                    if line.startswith("data:"):
+                        raw = line[5:].strip()
+                        if raw and raw != "[DONE]":
+                            try:
+                                d = json.loads(raw)
+                            except Exception:
+                                d = None
+                            if isinstance(d, dict):
+                                if isinstance(d.get("usage"), dict):
+                                    openai_usage = d["usage"] or {}
+                                if isinstance(d.get("timings"), dict):
+                                    timings = d["timings"] or {}
+                                choices = d.get("choices") or []
+                                if choices and isinstance(choices[0], dict):
+                                    choice = choices[0]
+                                    delta = choice.get("delta") or {}
+                                    parts = 0
+                                    if has_text(delta.get("content")) or has_text(
+                                        choice.get("text")
+                                    ):
+                                        parts += 1
+                                    if has_text(
+                                        delta.get("reasoning_content")
+                                    ) or has_text(delta.get("reasoning")):
+                                        parts += 1
+                                    if parts:
+                                        stream_delta_tokens += parts
+                                        now_t = time.time()
+                                        if first_token_at is None:
+                                            first_token_at = now_t
+                                        last_token_at = now_t
+                                if d.get("error"):
+                                    error_text = str(d.get("error"))[:300]
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            pass
+        finally:
+            unregister_stream(stream_id)
+            try:
+                upstream.close()
+            except Exception:
+                pass
+
+        total_time = time.time() - started
+        predicted_n = None
+        predicted_ms = None
+        reasoning_tokens = None
+        if endpoint == "/api/v1/chat":
+            input_tokens = _i(native_stats.get("input_tokens"))
+            output_tokens = _i(native_stats.get("total_output_tokens"))
+            tps = _f(native_stats.get("tokens_per_second")) or None
+            ttft = _f(native_stats.get("time_to_first_token_seconds")) or None
+            load_time = _f(native_stats.get("model_load_time_seconds")) or load_time
+        else:
+            metrics = _extract_openai_metrics(
+                openai_usage, timings, stream_delta_tokens
+            )
+            input_tokens = metrics["input_tokens"]
+            output_tokens = metrics["output_tokens"]
+            predicted_n = metrics["predicted_n"]
+            predicted_ms = metrics["predicted_ms"]
+            tps = metrics["tps"]
+            reasoning_tokens = metrics["reasoning_tokens"]
+            prompt_ms = metrics["prompt_ms"]
+            pred_ms = metrics["pred_ms"]
+            ttft = (
+                round(first_token_at - started, 3)
+                if first_token_at is not None
+                else None
+            )
+            if ttft is None and prompt_ms > 0:
+                ttft = round(prompt_ms / 1000.0, 3)
+            if tps is None and output_tokens and not pred_ms:
+                # Last-resort stream fallback only when SSE had no timings at all.
+                gen_span = None
+                if (
+                    first_token_at is not None
+                    and last_token_at is not None
+                    and last_token_at > first_token_at
+                ):
+                    gen_span = last_token_at - first_token_at
+                else:
+                    span = total_time - (ttft or 0)
+                    if span > 0:
+                        gen_span = span
+                if gen_span and gen_span > 0:
+                    tps = round(output_tokens / gen_span, 2)
+            if load_time is None and (prompt_ms or pred_ms):
+                load_time = round(
+                    max(0.0, total_time - (prompt_ms + pred_ms) / 1000.0), 3
+                )
+        log_usage(
+            {
+                "model": (payload or {}).get("model"),
+                "source": source,
+                "endpoint": endpoint,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "predicted_n": predicted_n,
+                "predicted_ms": predicted_ms,
+                "reasoning_tokens": reasoning_tokens,
+                "tps": round(tps, 2) if tps else None,
+                "ttft": ttft,
+                "load_time": load_time,
+                "total_time": round(total_time, 3),
+                "status": "error" if error_text else "ok",
+                "error": error_text,
+                **key_fields,
+                "stream": True,
+                **extra_usage,
+            }
+        )
+
+    def proxy_json_request(
+        self, method, path, payload, source, endpoint, key_info, extra_usage=None
+    ):
+        started = time.time()
+        extra_usage = extra_usage if isinstance(extra_usage, dict) else {}
+        key_fields = _usage_key_fields(key_info)
+        touch_activity()
+        data = None
+        headers = {"Accept": "application/json"}
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = Request(LLAMA_SWAP + path, data=data, headers=headers, method=method)
+        try:
+            upstream = urlopen(req, timeout=900)
+        except HTTPError as e:
+            try:
+                raw = e.read()
+                obj = json.loads(raw) if raw else {"error": str(e)}
+            except Exception:
+                obj = {"error": str(e)}
+            self.send_json(e.code, obj)
+            if endpoint.startswith("/api/v1/chat") or endpoint.startswith(
+                "/v1/chat"
+            ) or endpoint.startswith("/v1/completions") or endpoint.startswith(
+                "/v1/embeddings"
+            ):
+                log_usage(
+                    {
+                        "model": (payload or {}).get("model"),
+                        "source": source,
+                        "endpoint": endpoint,
+                        "status": "error",
+                        "error": str(obj.get("error"))[:300],
+                        "total_time": round(time.time() - started, 3),
+                        **key_fields,
+                        "stream": False,
+                        **extra_usage,
+                    }
+                )
+            return
+        except Exception as e:
+            self.send_json(502, {"error": str(e)})
+            return
+
+        raw = upstream.read()
+        ctype = upstream.headers.get("Content-Type", "application/json")
+        self.send_response(upstream.status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+        total_time = time.time() - started
+        obj = {}
+        try:
+            obj = json.loads(raw) if raw else {}
+        except Exception:
+            obj = {}
+        usage = obj.get("usage") if isinstance(obj, dict) else None
+        timings = (obj.get("timings") or {}) if isinstance(obj, dict) else {}
+        if not isinstance(timings, dict):
+            timings = {}
+        stats = (
+            ((obj.get("result") or obj).get("stats") or {})
+            if isinstance(obj, dict)
+            else {}
+        )
+        predicted_n = None
+        predicted_ms = None
+        reasoning_tokens = None
+        if endpoint.startswith("/api/v1/chat") and stats:
+            input_tokens = _i(stats.get("input_tokens"))
+            output_tokens = _i(stats.get("total_output_tokens"))
+            tps = _f(stats.get("tokens_per_second")) or None
+            ttft = _f(stats.get("time_to_first_token_seconds")) or None
+            load_time = _f(stats.get("model_load_time_seconds")) or None
+        else:
+            metrics = _extract_openai_metrics(usage, timings)
+            input_tokens = metrics["input_tokens"]
+            output_tokens = metrics["output_tokens"]
+            predicted_n = metrics["predicted_n"]
+            predicted_ms = metrics["predicted_ms"]
+            tps = metrics["tps"]
+            reasoning_tokens = metrics["reasoning_tokens"]
+            prompt_ms = metrics["prompt_ms"]
+            pred_ms = metrics["pred_ms"]
+            ttft = round(prompt_ms / 1000.0, 3) if prompt_ms > 0 else None
+            load_time = None
+            if prompt_ms or pred_ms:
+                load_time = round(
+                    max(0.0, total_time - (prompt_ms + pred_ms) / 1000.0), 3
+                )
+        if endpoint.startswith("/api/v1/chat") or endpoint.startswith(
+            "/v1/chat"
+        ) or endpoint.startswith("/v1/completions") or endpoint.startswith(
+            "/v1/embeddings"
+        ):
+            log_usage(
+                {
+                    "model": (payload or {}).get("model"),
+                    "source": source,
+                    "endpoint": endpoint,
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "predicted_n": predicted_n,
+                    "predicted_ms": predicted_ms,
+                    "reasoning_tokens": reasoning_tokens,
+                    "tps": round(tps, 2) if tps else None,
+                    "ttft": ttft,
+                    "load_time": load_time,
+                    "total_time": round(total_time, 3),
+                    "status": "ok",
+                    **key_fields,
+                    "stream": False,
+                    **extra_usage,
+                }
+            )
+
+    # ---- GET ----
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        qs = parse_qs(parsed.query)
+
+        # ---- first-run / incomplete-setup gate --------------------------
+        if setup_required():
+            if path in ("/setup", "/setup.html", "/", "/index.html"):
+                self.serve_file("setup.html")
+                return
+            if path == "/api/setup/status":
+                self.handle_setup_status()
+                return
+            if path == "/api/auth/status":
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "authenticated": False,
+                        "first_run": bool(FIRST_RUN),
+                        "setup_pending": bool(SETUP_PENDING),
+                        "setup_required": True,
+                        "pin": False,
+                        "totp_enabled": bool(_load_totp().get("enabled")),
+                        "remember_days": SESSION_DAYS,
+                        "remember_hours": SESSION_HOURS,
+                    },
+                )
+                return
+            if path.startswith("/static/"):
+                self.serve_file(path[len("/static/"):])
+                return
+            if path.startswith("/v1/") or path.startswith("/api/v1/"):
+                pass  # gateway keeps its own API-key auth
+            elif path.startswith("/api/"):
+                self.send_json(
+                    409,
+                    {"ok": False, "first_run": bool(FIRST_RUN), "setup": True,
+                     "error": "ต้องตั้งค่าครั้งแรกก่อน"},
+                )
+                return
+            else:
+                self.redirect("/setup")
+                return
+
+        if path in ("/login", "/login.html"):
+            if self.is_authed():
+                self.redirect("/")
+            else:
+                self.serve_file("login.html")
+            return
+        if path in ("/setup", "/setup.html"):
+            if self.is_authed():
+                self.redirect("/")
+            else:
+                self.redirect("/login")
+            return
+        if path == "/logout":
+            self.redirect("/login", {"Set-Cookie": self.clear_cookie()})
+            return
+        if path == "/api/auth/status":
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "authenticated": bool(self.is_authed()),
+                    "first_run": False,
+                    "setup_pending": bool(SETUP_PENDING),
+                    "setup_required": False,
+                    "pin": False,
+                    "totp_enabled": bool(_load_totp().get("enabled")),
+                    "remember_days": SESSION_DAYS,
+                    "remember_hours": SESSION_HOURS,
+                    "cookie_secure": bool(self.cookie_secure()),
+                },
+            )
+            return
+        public = (
+            path.startswith("/static/")
+            or path.startswith("/v1/")
+            or path.startswith("/api/v1/")
+        )
+        if not public and not self.is_authed():
+            if path.startswith("/api/"):
+                self.send_json(
+                    401,
+                    {"ok": False, "error": "ต้องเข้าสู่ระบบก่อน", "login": True},
+                )
+            else:
+                self.redirect("/login")
+            return
+
+        if path == "/api/terminal/ws":
+            self.handle_terminal_ws(qs)
+            return
+        if path in ("/", "/index.html"):
+            self.serve_file("index.html")
+        elif path.startswith("/static/"):
+            self.serve_file(path[len("/static/"):])
+        elif path == "/api/status":
+            self.send_json(200, build_status())
+        elif path == "/api/models":
+            self.send_json(200, list_llama_models())
+        elif path == "/api/presets":
+            self.send_json(200, {"ok": True, "presets": load_presets()})
+        elif path == "/api/settings/idle":
+            self.send_json(200, {"ok": True, **idle_settings()})
+        elif path == "/api/benchmark":
+            self.send_json(200, {"ok": True, "items": read_benchmarks()})
+        elif path == "/api/estimate":
+            model = (qs.get("model", [""])[0] or "").strip()
+            if not model:
+                self.send_json(400, {"ok": False, "error": "model is required"})
+                return
+            try:
+                cfg, _cfg_path = read_model_config(model)
+                stored_load = _fields_to_dict(cfg.get("load"))
+            except Exception:
+                stored_load = {}
+            est_params = {
+                **load_defaults_for_model(model),
+                **stored_load,
+            }
+            if "context" in qs:
+                try:
+                    context = int(qs.get("context", ["8192"])[0])
+                except Exception:
+                    context = 8192
+            else:
+                try:
+                    context = int(est_params.get("context_length") or 8192)
+                except Exception:
+                    context = 8192
+            context = max(128, min(10_000_000, context))
+            for qkey, pkey in (
+                ("gpu_layers", "gpu_layers"),
+                ("n_cpu_moe", "n_cpu_moe"),
+                ("flash_attention", "flash_attention"),
+                ("cache_type_k", "cache_type_k"),
+                ("cache_type_v", "cache_type_v"),
+            ):
+                if qkey in qs:
+                    est_params[pkey] = qs.get(qkey, [""])[0]
+            if "extra_flags" in qs:
+                raw_extra = qs.get("extra_flags", [""])[0]
+                if len(raw_extra) > 2000 or re.search(r"[\x00-\x1f\x7f]", raw_extra):
+                    self.send_json(400, {"ok": False, "error": "extra_flags ไม่ถูกต้อง"})
+                    return
+                est_params["extra_flags"] = raw_extra
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    **estimate_model_vram(model, context, est_params),
+                },
+            )
+        elif path == "/api/backup":
+            self.send_json(200, collect_backup())
+        elif path == "/api/hf/search":
+            q = (qs.get("q", [""])[0] or "").strip()
+            try:
+                limit = int(qs.get("limit", ["20"])[0])
+            except Exception:
+                limit = 20
+            kind = qs.get("kind", ["model"])[0]
+            try:
+                items = hf_search(q, limit, kind)
+                self.send_json(
+                    200,
+                    {"ok": True, "query": q, "items": items, "count": len(items)},
+                )
+            except Exception as e:
+                self.send_json(502, {"ok": False, "error": str(e)})
+        elif path == "/api/hf/repo":
+            repo = (qs.get("repo", [""])[0] or "").strip()
+            kind = qs.get("kind", ["model"])[0]
+            try:
+                self.send_json(200, {"ok": True, **hf_repo_files(repo, kind)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(502, {"ok": False, "error": str(e)})
+        elif path == "/api/hf/jobs":
+            self.send_json(200, {"ok": True, "jobs": hf_jobs_list()})
+        elif path == "/api/model-settings":
+            model = (qs.get("model", [""])[0] or "").strip()
+            if not model:
+                self.send_json(400, {"ok": False, "error": "model is required"})
+                return
+            try:
+                cfg, cfg_path = read_model_config(model)
+                stored_load = _fields_to_dict(cfg.get("load"))
+                defaults = load_defaults_for_model(model)
+                effective_load = {**defaults, **stored_load}
+                reg_m = registry_model(model) or {}
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "model": model,
+                        "path": cfg_path,
+                        "config": cfg,
+                        "operation": _fields_to_dict(cfg.get("operation")),
+                        "load": stored_load,
+                        "load_defaults": defaults,
+                        "effective_load": effective_load,
+                        "context_length": reg_m.get("context_length"),
+                        "max_context_length": reg_m.get("max_context_length"),
+                        "default_context_length": reg_m.get("default_context_length")
+                        or defaults.get("context_length"),
+                        "flags": reg_m.get("flags"),
+                        "default_flags": reg_m.get("default_flags") or reg_m.get("flags"),
+                        "load_customized": (
+                            bool(reg_m.get("load_customized"))
+                            if "load_customized" in reg_m
+                            else bool(stored_load)
+                        ),
+                    },
+                )
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+        elif path == "/api/images/models":
+            models = list_image_models()
+            code, _ = http_json("GET", COMFY + "/system_stats", timeout=3)
+            self.send_json(
+                200,
+                {
+                    "ok": code == 200,
+                    "comfyui_url": COMFY,
+                    "checkpoints_dir": COMFY_CHECKPOINTS,
+                    "models": models,
+                },
+            )
+        elif path == "/api/settings/2fa":
+            self.handle_2fa_status()
+        elif path == "/api/images/components":
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "components": list_components(),
+                    "dirs": {k: _comp_primary(k) for k in COMPONENT_KINDS},
+                },
+            )
+        elif path == "/api/images":
+            index = read_json(IMAGE_INDEX, []) or []
+            items = []
+            for entry in index[:80]:
+                files = []
+                for fname in entry.get("files") or []:
+                    if os.path.isfile(os.path.join(IMAGE_DIR, fname)):
+                        files.append({"name": fname, "url": "/api/images/file/" + quote(fname)})
+                if files:
+                    items.append({**entry, "files": files})
+            self.send_json(200, {"items": items})
+        elif path.startswith("/api/images/file/"):
+            self.serve_image_file(path[len("/api/images/file/"):])
+        elif path == "/api/rgb":
+            self.send_json(200, {"ok": True, "devices": rgb_devices()})
+        elif path == "/api/config":
+            info = llama_swap_info()
+            host = self.headers.get("Host") or f"127.0.0.1:{PORT}"
+            base = gateway_base_url(host)
+            self.send_json(
+                200,
+                {
+                    "llama_swap_url": LLAMA_SWAP,
+                    "ollama_url": OLLAMA,
+                    "dashboard_port": PORT,
+                    "config_file": info["config_path"],
+                    "registry_file": info["registry_path"],
+                    "llama_swap": info,
+                    "config": info,
+                    "gateway": {
+                        "enabled": _gateway_state["api_enabled"],
+                        "require_key": _gateway_state["require_key"],
+                        "openai_base": base + "/v1",
+                    },
+                    "paths": {
+                        "models": MODELS_ROOT,
+                        "state": STATE_DIR,
+                        "llama_swap_config": info["config_path"],
+                        "llama_swap_registry": info["registry_path"],
+                        "llama_swap_runtime": info["runtime"],
+                    },
+                },
+            )
+        elif path == "/api/settings/lmstudio":
+            info = llama_swap_info()
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "read_only": True,
+                    "backend": "llama-swap",
+                    "path": info["config_path"],
+                    "config": info,
+                    **info,
+                },
+            )
+        elif path == "/api/service/comfyui/status":
+            self.send_json(200, self.comfy_service_status())
+        elif path == "/api/settings/openwebui-images":
+            try:
+                values = owui_read_image_settings()
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "models": [m["id"] for m in list_image_models()],
+                        "connection_id": "comfyui-local",
+                        "values": values,
+                    },
+                )
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+        elif path == "/api/settings/system":
+            self.send_json(200, system_settings())
+        elif path == "/api/logs":
+            try:
+                lines = int(qs.get("lines", ["200"])[0])
+            except ValueError:
+                lines = 200
+            lines = max(20, min(2000, lines))
+            self.send_json(200, tail_logs(lines))
+        elif path == "/api/download/status":
+            self.send_json(
+                410,
+                {
+                    "ok": False,
+                    "error": "LM Studio model download API ถูกยกเลิก — ใช้ Downloads (Hugging Face/URL) แทน",
+                },
+            )
+        elif path == "/api/ollama":
+            code, tags = http_json("GET", OLLAMA + "/api/tags", timeout=5)
+            pcode, ps = http_json("GET", OLLAMA + "/api/ps", timeout=5)
+            self.send_json(
+                200 if code == 200 else 502,
+                {
+                    "ok": code == 200,
+                    "models": tags.get("models", []) if code == 200 else [],
+                    "loaded": ps.get("models", []) if pcode == 200 else [],
+                    "error": None if code == 200 else tags.get("error"),
+                },
+            )
+        elif path == "/api/keys":
+            host = self.headers.get("Host") or f"127.0.0.1:{PORT}"
+            base = gateway_base_url(host)
+            self.send_json(
+                200,
+                {
+                    "api_enabled": _gateway_state["api_enabled"],
+                    "require_key": _gateway_state["require_key"],
+                    "keys": [public_key(k) for k in _gateway_state["keys"]],
+                    "openai_base": base + "/v1",
+                },
+            )
+        elif path == "/api/usage":
+            range_key = (qs.get("range", ["today"])[0] or "today").lower()
+            if range_key not in ("today", "7d", "30d", "all"):
+                range_key = "today"
+            key_filter = qs.get("key", [""])[0] or "all"
+            self.send_json(200, aggregate_usage(range_key, key_filter))
+        elif path == "/v1/models":
+            ok, key_info = self.gateway_auth("chat")
+            if not ok:
+                return
+            self.proxy_json_request(
+                "GET", "/v1/models", None, "api-openai", "/v1/models", key_info
+            )
+        elif path.startswith("/v1/models/"):
+            ok, key_info = self.gateway_auth("chat")
+            if not ok:
+                return
+            self.proxy_json_request(
+                "GET", path, None, "api-openai", path, key_info
+            )
+        elif path == "/api/v1/models":
+            # Legacy OpenAI-compatible alias for old clients; format is /v1/models.
+            ok, key_info = self.gateway_auth("chat")
+            if not ok:
+                return
+            self.proxy_json_request(
+                "GET", "/v1/models", None, "api-openai", "/v1/models", key_info
+            )
+        else:
+            self.send_text(404, "not found")
+
+    # ---- POST ----
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        qs = parse_qs(parsed.query)
+
+        if path == "/api/setup/status":
+            self.handle_setup_status()
+            return
+        if path == "/api/setup":
+            self.handle_setup_account()
+            return
+        if path in ("/api/setup/qr", "/api/setup/reissue"):
+            self.handle_setup_qr()
+            return
+        if path in ("/api/setup/2fa", "/api/setup/verify"):
+            self.handle_setup_2fa()
+            return
+        if path == "/api/setup/skip":
+            self.handle_setup_skip()
+            return
+        if setup_required() and path != "/api/login":
+            try:
+                self.read_body()
+            except Exception:
+                pass
+            self.send_json(
+                409,
+                {"ok": False, "first_run": bool(FIRST_RUN), "setup": True,
+                 "error": "ต้องตั้งค่าครั้งแรกก่อน"},
+            )
+            return
+        if path == "/api/login":
+            self.handle_login()
+            return
+        if path == "/api/logout":
+            self.handle_logout()
+            return
+        # Gateway endpoints keep their own API-key auth; everything else needs
+        # the dashboard session (settings, model load/delete, API key mgmt, ...).
+        if not (path.startswith("/v1/") or path.startswith("/api/v1/")):
+            if not self.is_authed():
+                # Drain the request body so keep-alive connections stay in sync.
+                try:
+                    self.read_body()
+                except Exception:
+                    pass
+                self.send_json(
+                    401,
+                    {"ok": False, "error": "ต้องเข้าสู่ระบบก่อน", "login": True},
+                )
+                return
+
+        # dashboard UI endpoints (session-authenticated)
+        if path == "/api/chat":
+            self.handle_chat(qs)
+            return
+        if path == "/api/images/upload":
+            self.handle_upload(qs)
+            return
+        if path == "/api/images/input":
+            self.handle_input_upload(qs)
+            return
+        body = self.read_body()
+        if path == "/api/load":
+            self.handle_load(body)
+        elif path == "/api/model-settings":
+            self.handle_model_settings(body)
+        elif path == "/api/unload-all":
+            self.send_json(200, unload_all_models())
+        elif path == "/api/abort":
+            self.send_json(200, {"ok": True, "aborted": abort_all_streams()})
+        elif path == "/api/models/delete":
+            model_key = (body.get("model") or "").strip()
+            if not model_key:
+                self.send_json(400, {"ok": False, "error": "model is required"})
+                return
+            if body.get("confirm") is not True:
+                self.send_json(400, {"ok": False, "error": "confirm=true is required"})
+                return
+            try:
+                self.send_json(200, delete_model(model_key))
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+        elif path == "/api/presets":
+            preset = body.get("preset") if isinstance(body.get("preset"), dict) else body
+            preset = _clean_preset(preset)
+            presets = load_presets()
+            replaced = False
+            for i, p in enumerate(presets):
+                if p["id"] == preset["id"]:
+                    presets[i] = preset
+                    replaced = True
+                    break
+            if not replaced:
+                presets.append(preset)
+            save_presets(presets)
+            self.send_json(200, {"ok": True, "preset": preset, "presets": presets})
+        elif path == "/api/presets/delete":
+            pid = (body.get("id") or "").strip()
+            presets = [p for p in load_presets() if p["id"] != pid]
+            save_presets(presets)
+            self.send_json(200, {"ok": True, "presets": presets})
+        elif path == "/api/presets/reset":
+            save_presets([_clean_preset(p) for p in DEFAULT_PRESETS])
+            self.send_json(200, {"ok": True, "presets": load_presets()})
+        elif path == "/api/terminal/start":
+            self.handle_terminal_start(body)
+        elif path == "/api/terminal/stop":
+            self.handle_terminal_stop(body)
+        elif path == "/api/settings/password":
+            self.handle_change_password(body)
+        elif path == "/api/settings/2fa/setup":
+            self.handle_2fa_setup(body)
+        elif path == "/api/settings/2fa/enable":
+            self.handle_2fa_enable(body)
+        elif path == "/api/settings/2fa/disable":
+            self.handle_2fa_disable(body)
+        elif path == "/api/settings/idle":
+            cfg = save_idle_settings(body.get("enabled"), body.get("minutes"))
+            self.send_json(200, {"ok": True, **cfg})
+        elif path == "/api/benchmark":
+            model = (body.get("model") or "").strip()
+            if not model:
+                self.send_json(400, {"ok": False, "error": "model is required"})
+                return
+            try:
+                record = run_benchmark(
+                    model,
+                    body.get("prompt"),
+                    body.get("max_output_tokens") or 220,
+                )
+                self.send_json(200 if record.get("ok") else 502, record)
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+        elif path == "/api/restore":
+            data = body.get("backup") if isinstance(body.get("backup"), dict) else body
+            try:
+                summary = restore_backup(data)
+                load_gateway_state()
+                self.send_json(200, {"ok": True, "summary": summary})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+        elif path == "/api/hf/download":
+            repo = (body.get("repo") or "").strip()
+            file = (body.get("file") or "").strip()
+            kind = body.get("kind") or "model"
+            try:
+                job = hf_start_download(repo, file, kind)
+                self.send_json(200, {"ok": True, "job": job})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+        elif path == "/api/download/url":
+            try:
+                job = url_start_download(
+                    body.get("url") or "", body.get("kind") or "checkpoint"
+                )
+                self.send_json(200, {"ok": True, "job": job})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+        elif path == "/api/hf/cancel":
+            job_id = (body.get("job_id") or "").strip()
+            try:
+                self.send_json(200, hf_cancel_job(job_id))
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+        elif path == "/api/unload":
+            self.handle_unload(body)
+        elif path == "/api/download":
+            self.handle_download(body)
+        elif path == "/api/service/restart":
+            self.handle_service_restart()
+        elif path == "/api/service/restart-comfyui":
+            self.handle_comfy_service("restart")
+        elif path == "/api/service/comfyui/start":
+            self.handle_comfy_service("start")
+        elif path == "/api/service/comfyui/stop":
+            self.handle_comfy_service("stop")
+        elif path == "/api/service/comfyui/restart":
+            self.handle_comfy_service("restart")
+        elif path == "/api/service/restart-openwebui":
+            self.handle_service_restart_named("open-webui")
+        elif path == "/api/system/reboot":
+            self.handle_system_reboot(body)
+        elif path == "/api/settings/lmstudio":
+            self.handle_settings_lmstudio(body)
+        elif path == "/api/settings/openwebui-images":
+            self.handle_settings_openwebui_images(body)
+        elif path == "/api/images/generate":
+            self.handle_image_generate(body)
+        elif path == "/api/images/interrupt":
+            code, data = http_json("POST", COMFY + "/interrupt", {}, timeout=10)
+            self.send_json(200 if code == 200 else 502, {"ok": code == 200, "response": data})
+        elif path == "/api/images/delete":
+            name = str(body.get("name") or "").strip()
+            try:
+                self.send_json(200, delete_image_model(name))
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+        elif path == "/api/images/delete-file":
+            name = str(body.get("name") or "").strip()
+            try:
+                self.send_json(200, delete_gallery_image(name))
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+        elif path == "/api/images/components/delete":
+            kind = (body.get("kind") or "").strip()
+            name = str(body.get("name") or "").strip()
+            try:
+                self.send_json(200, delete_component(kind, name))
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+        elif path == "/api/images/free":
+            code, data = http_json(
+                "POST",
+                COMFY + "/free",
+                {"unload_models": True, "free_memory": True},
+                timeout=30,
+            )
+            self.send_json(
+                200 if code == 200 else 502,
+                {"ok": code == 200, "response": data, "gpu": gpu_info()},
+            )
+        elif path == "/api/images/sync-openwebui":
+            self.handle_sync_openwebui_images()
+        elif path == "/api/rgb":
+            self.handle_rgb(body)
+        elif path == "/api/keys":
+            name = str(body.get("name") or "default")
+            scope = "full" if body.get("scope") == "full" else "chat"
+            token, info = create_api_key(name, scope)
+            self.send_json(200, {"ok": True, "token": token, "key": info})
+        elif path == "/api/keys/rotate":
+            kid = str(body.get("id") or "").strip()
+            try:
+                token, info = rotate_api_key(kid)
+                self.send_json(200, {"ok": True, "token": token, "key": info})
+            except ValueError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+        elif path == "/api/keys/delete":
+            kid = str(body.get("id") or "").strip()
+            found = False
+            with _state_lock:
+                before = len(_gateway_state["keys"])
+                _gateway_state["keys"] = [
+                    k for k in _gateway_state["keys"] if k["id"] != kid
+                ]
+                found = len(_gateway_state["keys"]) < before
+            if found:
+                save_gateway_state()
+            self.send_json(200 if found else 404, {"ok": found})
+        elif path == "/api/keys/toggle":
+            with _state_lock:
+                if "api_enabled" in body:
+                    _gateway_state["api_enabled"] = bool(body.get("api_enabled"))
+                if "require_key" in body:
+                    _gateway_state["require_key"] = bool(body.get("require_key"))
+            save_gateway_state()
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "api_enabled": _gateway_state["api_enabled"],
+                    "require_key": _gateway_state["require_key"],
+                },
+            )
+        elif path == "/api/usage/clear":
+            try:
+                with _usage_lock:
+                    open(USAGE_FILE, "w", encoding="utf-8").close()
+                self.send_json(200, {"ok": True})
+            except Exception as e:
+                self.send_json(500, {"error": str(e)})
+        # ---- API gateway endpoints ----
+        elif path == "/v1/chat/completions":
+            ok, key_info = self.gateway_auth("chat")
+            if not ok:
+                return
+            payload = body if isinstance(body, dict) else {}
+            payload.setdefault("stream", False)
+            if payload.get("stream"):
+                payload.setdefault("stream_options", {})
+                payload["stream_options"]["include_usage"] = True
+                self.proxy_stream(
+                    "/v1/chat/completions",
+                    payload,
+                    "api-openai",
+                    "/v1/chat/completions",
+                    key_info,
+                )
+            else:
+                self.proxy_json_request(
+                    "POST",
+                    "/v1/chat/completions",
+                    payload,
+                    "api-openai",
+                    "/v1/chat/completions",
+                    key_info,
+                )
+        elif path == "/v1/completions":
+            ok, key_info = self.gateway_auth("chat")
+            if not ok:
+                return
+            payload = body if isinstance(body, dict) else {}
+            payload.setdefault("stream", False)
+            if payload.get("stream"):
+                self.proxy_stream(
+                    "/v1/completions", payload, "api-openai", path, key_info
+                )
+            else:
+                self.proxy_json_request(
+                    "POST", "/v1/completions", payload, "api-openai", path, key_info
+                )
+        elif path == "/v1/embeddings":
+            ok, key_info = self.gateway_auth("chat")
+            if not ok:
+                return
+            self.proxy_json_request(
+                "POST", "/v1/embeddings", body, "api-openai", path, key_info
+            )
+        elif path == "/api/v1/chat":
+            ok, _key_info = self.gateway_auth("chat")
+            if not ok:
+                return
+            self.send_json(
+                410,
+                {
+                    "error": "LM Studio native /api/v1/chat ถูกยกเลิกแล้ว — ใช้ POST /v1/chat/completions (OpenAI-compatible) แทน"
+                },
+            )
+        elif path in (
+            "/api/v1/models/load",
+            "/api/v1/models/unload",
+            "/api/v1/models/download",
+        ) or path.startswith("/api/v1/models/download/status/"):
+            ok, _key_info = self.gateway_auth("full")
+            if not ok:
+                return
+            self.send_json(
+                410,
+                {
+                    "error": "LM Studio native model API ถูกยกเลิกแล้ว — llama-swap โหลด/unload โมเดลอัตโนมัติผ่าน /v1/chat/completions"
+                },
+            )
+        else:
+            self.send_json(404, {"error": "not found"})
+
+    def handle_model_settings(self, body):
+        model = (body.get("model") or "").strip()
+        if not model:
+            self.send_json(400, {"ok": False, "error": "model is required"})
+            return
+        try:
+            operation = body.get("operation")
+            load = body.get("load")
+            if body.get("reset_operation") is True:
+                cfg0, cfg_path0 = read_model_config(model)
+                cfg0["operation"] = {"fields": []}
+                write_json(cfg_path0, cfg0)
+            if operation is not None and not isinstance(operation, dict):
+                raise ValueError("operation must be an object")
+            if load is not None and not isinstance(load, dict):
+                raise ValueError("load must be an object")
+            if body.get("reset_operation") is not True and operation is None and load is None:
+                raise ValueError("operation or load is required")
+            if operation is not None:
+                write_model_operation_config(model, operation)
+            resync_result = None
+            if load is not None:
+                cleaned_load = validate_load_fields(load)
+                write_model_load_config(model, cleaned_load)
+                if body.get("resync", True) is not False:
+                    resync_result = resync_llama_swap(
+                        reason=f"model-settings:{model}"
+                    )
+            cfg, cfg_path = read_model_config(model)
+            stored_load = _fields_to_dict(cfg.get("load"))
+            defaults = load_defaults_for_model(model)
+            effective_load = {**defaults, **stored_load}
+            reg_m = registry_model(model) or {}
+            resp = {
+                "ok": True,
+                "model": model,
+                "path": cfg_path,
+                "config": cfg,
+                "operation": _fields_to_dict(cfg.get("operation")),
+                "load": stored_load,
+                "load_defaults": defaults,
+                "effective_load": effective_load,
+                "context_length": reg_m.get("context_length"),
+                "max_context_length": reg_m.get("max_context_length"),
+                "default_context_length": reg_m.get("default_context_length")
+                or defaults.get("context_length"),
+                "flags": reg_m.get("flags"),
+                "default_flags": reg_m.get("default_flags") or reg_m.get("flags"),
+                "load_customized": (
+                    bool(reg_m.get("load_customized"))
+                    if "load_customized" in reg_m
+                    else bool(stored_load)
+                ),
+            }
+            if resync_result is not None:
+                resp["resync"] = resync_result
+            self.send_json(200, resp)
+        except ValueError as e:
+            self.send_json(400, {"ok": False, "error": str(e)})
+        except Exception as e:
+            self.send_json(500, {"ok": False, "error": str(e)})
+
+    def handle_load(self, body):
+        """Load a llama-swap model by sending a minimal inference probe.
+
+        llama-swap starts llama-server on demand for the first request to a
+        configured model, so a tiny non-streaming /v1/chat/completions call is
+        the load operation and directly proves the model is ready to chat.
+        """
+        model = str((body or {}).get("model") or "").strip()
+        if not model:
+            self.send_json(400, {"ok": False, "error": "model is required"})
+            return
+        reg_m = registry_model(model)
+        if not reg_m:
+            self.send_json(
+                404,
+                {
+                    "ok": False,
+                    "model": model,
+                    "error": "ไม่พบโมเดลนี้ใน registry ของ llama-swap — กด Resync หรือตรวจสอบชื่อโมเดล",
+                },
+            )
+            return
+        started = time.time()
+        code, data = llama_api(
+            "POST",
+            "/v1/chat/completions",
+            {
+                "model": model,
+                "messages": [{"role": "user", "content": "Reply with OK."}],
+                "max_tokens": 1,
+                "temperature": 0,
+                "stream": False,
+            },
+            timeout=900,
+        )
+        elapsed = round(time.time() - started, 3)
+        ok = code == 200 and isinstance(data, dict) and not data.get("error")
+        if not ok:
+            err = None
+            if isinstance(data, dict):
+                e = data.get("error")
+                if isinstance(e, dict):
+                    err = e.get("message") or json.dumps(e, ensure_ascii=False)
+                elif e:
+                    err = str(e)
+                elif data.get("raw"):
+                    err = str(data.get("raw"))[:500]
+            err = (err or f"llama-swap HTTP {code}")[:500]
+            self.send_json(
+                502,
+                {
+                    "ok": False,
+                    "method": "llama-swap-auto-load",
+                    "model": model,
+                    "error": err,
+                    "status": code,
+                    "elapsed_seconds": elapsed,
+                },
+            )
+            return
+        _rcode, running, _raw = llama_running(timeout=5)
+        invalidate_status_cache()
+        # Record the automatic load probe with internal=true; aggregate_usage
+        # excludes it from Requests/Tokens/tok-s/Usage UI.
+        try:
+            vm = _extract_openai_metrics(
+                data.get("usage") if isinstance(data, dict) else None,
+                data.get("timings") if isinstance(data, dict) else None,
+            )
+            log_usage(
+                {
+                    "model": model,
+                    "source": "internal-load-probe",
+                    "endpoint": "/v1/chat/completions",
+                    "input_tokens": vm["input_tokens"],
+                    "output_tokens": vm["output_tokens"],
+                    "predicted_n": vm["predicted_n"],
+                    "predicted_ms": vm["predicted_ms"],
+                    "tps": round(vm["tps"], 2) if vm["tps"] else None,
+                    "ttft": round(vm["prompt_ms"] / 1000.0, 3)
+                    if vm["prompt_ms"] > 0
+                    else None,
+                    "load_time": None,
+                    "total_time": elapsed,
+                    "status": "ok",
+                    "key_id": None,
+                    "key_name": "load-probe",
+                    "key_scope": "internal",
+                    "stream": False,
+                    "internal": True,
+                }
+            )
+        except Exception:
+            pass
+        self.send_json(
+            200,
+            {
+                "ok": True,
+                "method": "llama-swap-auto-load",
+                "model": model,
+                "display_name": reg_m.get("display_name") or model,
+                "context_length": reg_m.get("context_length"),
+                "max_context_length": reg_m.get("max_context_length"),
+                "flags": reg_m.get("flags"),
+                "params_string": reg_m.get("params_string"),
+                "quantization": (reg_m.get("quantization") or {}).get("name")
+                or reg_m.get("quant"),
+                "elapsed_seconds": elapsed,
+                "running": running,
+                "gpu": gpu_info(),
+            },
+        )
+
+    def handle_unload(self, body):
+        inst = str(
+            (body or {}).get("instance_id")
+            or (body or {}).get("model")
+            or (body or {}).get("id")
+            or ""
+        ).strip()
+        if not inst:
+            self.send_json(400, {"ok": False, "error": "instance_id or model is required"})
+            return
+        started = time.time()
+        code, data = llama_api(
+            "POST",
+            "/api/models/unload/" + quote(inst, safe=""),
+            {},
+            timeout=120,
+        )
+        ok = code in (200, 204)
+        if not ok:
+            err = data.get("error") if isinstance(data, dict) else None
+            if not err and isinstance(data, dict):
+                err = data.get("msg") or data.get("raw")
+            self.send_json(
+                502,
+                {
+                    "ok": False,
+                    "model": inst,
+                    "status": code,
+                    "error": str(err or f"llama-swap HTTP {code}")[:400],
+                    "elapsed_seconds": round(time.time() - started, 3),
+                },
+            )
+            return
+        _rcode, running, _raw = llama_running(timeout=5)
+        invalidate_status_cache()
+        self.send_json(
+            200,
+            {
+                "ok": True,
+                "model": inst,
+                "status": code,
+                "response": data,
+                "elapsed_seconds": round(time.time() - started, 3),
+                "running": running,
+                "gpu": gpu_info(),
+            },
+        )
+
+    def handle_rgb(self, body):
+        on = bool(body.get("on"))
+        color = (body.get("color") or ("FFF1D6" if on else "000000")).strip().lstrip("#").upper()
+        if not re.fullmatch(r"[0-9A-F]{6}", color):
+            self.send_json(400, {"ok": False, "error": "color must be 6 hex digits"})
+            return
+        results = []
+        for idx, mode in ((0, "Direct"), (1, "Direct"), (2, "Static")):
+            try:
+                p = subprocess.run(
+                    [OPENRGB, "-d", str(idx), "-m", mode, "-c", color],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    env={**os.environ, "HOME": HOME},
+                    stdin=subprocess.DEVNULL,
+                )
+                results.append(
+                    {
+                        "device": idx,
+                        "ok": p.returncode == 0,
+                        "output": ANSI.sub(
+                            "", (p.stdout or "") + (p.stderr or "")
+                        ).strip()[-400:],
+                    }
+                )
+            except Exception as e:
+                results.append({"device": idx, "ok": False, "output": str(e)})
+        self.send_json(
+            200,
+            {
+                "ok": any(r["ok"] for r in results),
+                "on": on,
+                "color": color,
+                "results": results,
+                "devices": rgb_devices(),
+            },
+        )
+
+    def handle_download(self, body):
+        self.send_json(
+            410,
+            {
+                "ok": False,
+                "error": "LM Studio model download API ถูกยกเลิกแล้ว — ใช้ Downloads (Hugging Face/URL) หรือวางไฟล์ .gguf ใน ~/.lmstudio/models แล้วกด Resync",
+            },
+        )
+
+    def handle_service_restart(self):
+        """Restart llama-swap (system service via sudoers, else user fallback)."""
+        env = {**os.environ, "HOME": HOME}
+        attempts = []
+        ok = False
+        method = None
+        restart_out = ""
+        # 1) Preferred: system llama-swap.service with the limited sudoers rule.
+        if os.path.isfile("/usr/local/bin/llama-swap-sync") or os.path.exists(
+            "/etc/systemd/system/llama-swap.service"
+        ):
+            try:
+                p = subprocess.run(
+                    ["sudo", "-n", "/usr/bin/systemctl", "restart", "llama-swap.service"],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                )
+                out = ANSI.sub("", (p.stdout or "") + (p.stderr or "")).strip()
+                attempts.append({"method": "system", "rc": p.returncode, "output": out[-800:]})
+                if p.returncode == 0:
+                    ok = True
+                    method = "system"
+                    restart_out = out
+            except Exception as e:
+                attempts.append({"method": "system", "error": str(e)})
+        # 2) Temporary user-level fallback before the root installer is run.
+        if not ok:
+            try:
+                st = subprocess.run(
+                    ["systemctl", "--user", "is-active", "llama-swap-user.service"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                )
+                if (st.stdout or "").strip() == "active":
+                    p = subprocess.run(
+                        ["systemctl", "--user", "restart", "llama-swap-user.service"],
+                        capture_output=True,
+                        text=True,
+                        timeout=90,
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                    )
+                    out = ANSI.sub("", (p.stdout or "") + (p.stderr or "")).strip()
+                    attempts.append(
+                        {"method": "user-fallback", "rc": p.returncode, "output": out[-800:]}
+                    )
+                    if p.returncode == 0:
+                        ok = True
+                        method = "user-fallback"
+                        restart_out = out
+            except Exception as e:
+                attempts.append({"method": "user-fallback", "error": str(e)})
+        ready = llama_swap_ready(timeout=20) if ok else False
+        payload = {
+            "ok": ok and ready,
+            "ready": ready,
+            "method": method,
+            "version": llama_version() if ready else {},
+            "output": restart_out[-2000:],
+            "attempts": attempts,
+        }
+        if not ok:
+            payload["error"] = (
+                "ไม่สามารถรีสตาร์ต llama-swap ได้ — รัน sudo bash "
+                "~/local-ai-headless/install-llama-swap-root.sh เพื่อติดตั้ง system service + sudoers"
+            )
+        self.send_json(200 if (ok and ready) else 500, payload)
+
+    def comfy_service_status(self):
+        env = {**os.environ, "HOME": HOME}
+
+        def run(args, timeout=8):
+            try:
+                p = subprocess.run(
+                    args,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                )
+                return (p.stdout or "").strip()
+            except Exception as e:
+                return f"error: {e}"
+
+        active = run(["systemctl", "--user", "is-active", "comfyui.service"])
+        enabled = run(["systemctl", "--user", "is-enabled", "comfyui.service"])
+        code, stats = http_json("GET", COMFY + "/system_stats", timeout=3)
+        ready = code == 200
+        return {
+            "ok": True,
+            "service": "comfyui",
+            "active": active == "active",
+            "enabled": enabled == "enabled",
+            "ready": ready,
+            "http_status": code,
+            "url": COMFY,
+            "system_stats": stats if ready and isinstance(stats, dict) else None,
+        }
+
+    def handle_comfy_service(self, action):
+        action = str(action or "").strip().lower()
+        if action not in ("start", "stop", "restart"):
+            self.send_json(400, {"ok": False, "error": "action must be start/stop/restart"})
+            return
+        env = {**os.environ, "HOME": HOME}
+        try:
+            p = subprocess.run(
+                ["systemctl", "--user", action, "comfyui.service"],
+                capture_output=True,
+                text=True,
+                timeout=90,
+                env=env,
+                stdin=subprocess.DEVNULL,
+            )
+            out = ANSI.sub("", (p.stdout or "") + (p.stderr or "")).strip()
+            cmd_ok = p.returncode == 0
+            ready = False
+            active = False
+            if cmd_ok and action in ("start", "restart"):
+                deadline = time.time() + 75
+                while time.time() < deadline:
+                    c, _d = http_json("GET", COMFY + "/system_stats", timeout=3)
+                    if c == 200:
+                        ready = True
+                        active = True
+                        break
+                    st = subprocess.run(
+                        ["systemctl", "--user", "is-active", "comfyui.service"],
+                        capture_output=True,
+                        text=True,
+                        timeout=8,
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                    )
+                    if (st.stdout or "").strip() in ("failed", "inactive"):
+                        # One more HTTP check in case the unit is Type=simple.
+                        c2, _d2 = http_json("GET", COMFY + "/system_stats", timeout=2)
+                        if c2 == 200:
+                            ready = True
+                            active = True
+                        break
+                    time.sleep(1.5)
+            elif cmd_ok and action == "stop":
+                deadline = time.time() + 20
+                while time.time() < deadline:
+                    st = subprocess.run(
+                        ["systemctl", "--user", "is-active", "comfyui.service"],
+                        capture_output=True,
+                        text=True,
+                        timeout=8,
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                    )
+                    c, _d = http_json("GET", COMFY + "/system_stats", timeout=2)
+                    if (st.stdout or "").strip() != "active" and c != 200:
+                        active = False
+                        ready = False
+                        break
+                    time.sleep(1)
+            status = self.comfy_service_status()
+            active = bool(status.get("active"))
+            ready = bool(status.get("ready"))
+            ok = cmd_ok and (
+                (action == "stop" and not ready) or (action in ("start", "restart") and ready)
+            )
+            payload = {
+                "ok": ok,
+                "action": action,
+                "service": "comfyui",
+                "ready": ready,
+                "active": active,
+                "url": COMFY,
+                "output": out[-2000:],
+                "status": status,
+            }
+            if not ok:
+                payload["error"] = (
+                    f"ComfyUI {action} ไม่สำเร็จหรือยังไม่พร้อม (ready={ready}, active={active})"
+                )
+            self.send_json(200 if ok else 500, payload)
+        except subprocess.TimeoutExpired:
+            self.send_json(504, {"ok": False, "action": action, "error": "ComfyUI operation timed out"})
+        except Exception as e:
+            self.send_json(500, {"ok": False, "action": action, "error": str(e)})
+
+    def handle_system_reboot(self, body):
+        body = body if isinstance(body, dict) else {}
+        if body.get("confirm") is not True:
+            self.send_json(
+                400,
+                {
+                    "ok": False,
+                    "error": "ต้องยืนยันการรีบูต (confirm: true)",
+                    "requires": {"confirm": True, "phrase": "REBOOT"},
+                },
+            )
+            return
+        if str(body.get("phrase") or "") != "REBOOT":
+            self.send_json(
+                400,
+                {
+                    "ok": False,
+                    "error": "พิมพ์ REBOOT (ตัวพิมพ์ใหญ่ทั้งหมด) เพื่อยืนยันการรีบูตเครื่อง",
+                    "requires": {"confirm": True, "phrase": "REBOOT"},
+                },
+            )
+            return
+        env = {**os.environ, "HOME": HOME}
+        allowed = sudo_reboot_allowed(env)
+        if not allowed:
+            self.send_json(
+                403,
+                {
+                    "ok": False,
+                    "scheduled": False,
+                    "error": (
+                        "ยังไม่มีสิทธิ์สั่งรีบูตแบบไม่ต้องรหัสผ่าน — รัน "
+                        "sudo bash ~/local-ai-headless/install-llama-swap-root.sh "
+                        "เพื่อติดตั้ง /etc/sudoers.d/local-ai-headless (อนุญาตเฉพาะ "
+                        "/usr/bin/systemctl reboot, restart llama-swap.service, llama-swap-sync)"
+                    ),
+                    "sudoers_file": "/etc/sudoers.d/local-ai-headless",
+                },
+            )
+            return
+        delay = 2.0
+
+        def do_reboot():
+            try:
+                subprocess.run(
+                    ["sudo", "-n", "/usr/bin/systemctl", "reboot"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                )
+            except Exception:
+                pass
+
+        threading.Timer(delay, do_reboot).start()
+        self.send_json(
+            200,
+            {
+                "ok": True,
+                "scheduled": True,
+                "delay_seconds": delay,
+                "message": "เครื่องจะรีบูตใน 2 วินาที",
+            },
+        )
+
+    def handle_service_restart_named(self, name):
+        env = {**os.environ, "HOME": HOME}
+        try:
+            if name == "open-webui":
+                p = subprocess.run(
+                    ["docker", "restart", "open-webui"],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    env=env,
+                )
+                # wait for health
+                healthy = False
+                for _ in range(40):
+                    q = subprocess.run(
+                        [
+                            "docker",
+                            "inspect",
+                            "-f",
+                            "{{.State.Health.Status}}",
+                            "open-webui",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                        env=env,
+                    )
+                    if (q.stdout or "").strip() == "healthy":
+                        healthy = True
+                        break
+                    time.sleep(2)
+                self.send_json(
+                    200 if p.returncode == 0 else 500,
+                    {
+                        "ok": p.returncode == 0,
+                        "healthy": healthy,
+                        "output": ANSI.sub(
+                            "", (p.stdout or "") + (p.stderr or "")
+                        ).strip()[-2000:],
+                    },
+                )
+                return
+            p = subprocess.run(
+                ["systemctl", "--user", "restart", f"{name}.service"],
+                capture_output=True,
+                text=True,
+                timeout=90,
+                env=env,
+            )
+            ok = p.returncode == 0
+            ready = False
+            if ok and name == "comfyui":
+                for _ in range(30):
+                    c, _d = http_json("GET", COMFY + "/system_stats", timeout=3)
+                    if c == 200:
+                        ready = True
+                        break
+                    time.sleep(1)
+            self.send_json(
+                200 if ok else 500,
+                {
+                    "ok": ok,
+                    "ready": ready,
+                    "output": ANSI.sub(
+                        "", (p.stdout or "") + (p.stderr or "")
+                    ).strip()[-2000:],
+                },
+            )
+        except Exception as e:
+            self.send_json(500, {"error": str(e)})
+
+    def handle_settings_lmstudio(self, body):
+        """llama-swap config is generated. Allow resync; reject manual edits."""
+        body = body if isinstance(body, dict) else {}
+        action = str(body.get("action") or "").strip().lower()
+        if action == "resync":
+            res = resync_llama_swap(reason="dashboard-settings")
+            if res.get("ok"):
+                res["info"] = llama_swap_info()
+            self.send_json(200 if res.get("ok") else 500, res)
+            return
+        info = llama_swap_info()
+        self.send_json(
+            400,
+            {
+                "ok": False,
+                "read_only": True,
+                "backend": "llama-swap",
+                "error": "การตั้งค่า llama-swap ถูกสร้างจากตัวสแกนโมเดลโดยอัตโนมัติ — ใช้ action=resync เพื่อสแกน/รีโหลด config หรือ /api/service/restart เพื่อรีสตาร์ตบริการ",
+                "path": info.get("config_path"),
+                "actions": ["resync"],
+                "info": info,
+            },
+        )
+
+    def handle_settings_openwebui_images(self, body):
+        try:
+            models = [m["id"] for m in list_image_models()]
+            updates = {}
+            if "enable" in body:
+                updates[OWUI_IMAGE_FIELDS["enable"]] = bool(body.get("enable"))
+            if "prompt_enable" in body:
+                updates[OWUI_IMAGE_FIELDS["prompt_enable"]] = bool(
+                    body.get("prompt_enable")
+                )
+            if "steps" in body and body.get("steps") not in (None, ""):
+                try:
+                    steps = int(body.get("steps"))
+                except Exception:
+                    raise ValueError("steps ต้องเป็นตัวเลข")
+                if not 1 <= steps <= 150:
+                    raise ValueError("steps ต้องอยู่ระหว่าง 1-150")
+                updates[OWUI_IMAGE_FIELDS["steps"]] = steps
+            else:
+                steps = None
+            if "size" in body and body.get("size"):
+                size = str(body.get("size")).strip()
+                if not re.fullmatch(r"\d{2,4}x\d{2,4}", size):
+                    raise ValueError("size ต้องอยู่ในรูปแบบ 1024x1024")
+                w, h = (int(x) for x in size.split("x"))
+                if not (64 <= w <= 2048 and 64 <= h <= 2048):
+                    raise ValueError("size ต้องอยู่ระหว่าง 64-2048")
+                updates[OWUI_IMAGE_FIELDS["size"]] = size
+            else:
+                size = None
+            if "default_model" in body:
+                model = str(body.get("default_model") or "").strip()
+                if model:
+                    if model.startswith("comfyui-local:"):
+                        model = model.split(":", 1)[1]
+                    if model not in models:
+                        raise ValueError(f"ไม่พบโมเดลภาพ: {model}")
+                    model = f"comfyui-local:{model}"
+                updates[OWUI_IMAGE_FIELDS["default_model"]] = model
+
+            current = owui_read_image_settings()
+            conns = current.get("connections") or []
+            changed = False
+            for conn in conns:
+                if conn.get("type") != "comfyui":
+                    continue
+                cfg = conn.setdefault("config", {})
+                if steps is not None:
+                    cfg["steps"] = steps
+                    changed = True
+                if size:
+                    cfg["size"] = size
+                    changed = True
+            if changed:
+                updates[OWUI_IMAGE_FIELDS["connections"]] = conns
+
+            if updates:
+                owui_write_image_settings(updates)
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "values": owui_read_image_settings(),
+                    "models": models,
+                    "updated_keys": len(updates),
+                },
+            )
+        except ValueError as e:
+            self.send_json(400, {"ok": False, "error": str(e)})
+        except Exception as e:
+            self.send_json(500, {"ok": False, "error": str(e)})
+
+    def handle_chat(self, qs=None):
+        body = self.read_body()
+        touch_activity()
+        if not isinstance(body, dict):
+            self.send_json(400, {"error": "JSON object body is required"})
+            return
+        model = str(body.get("model") or "").strip()
+        if not model:
+            self.send_json(400, {"error": "model is required"})
+            return
+        source = (qs or {}).get("source", ["playground"])[0]
+        if source not in ("playground", "api-native", "api-openai"):
+            source = "playground"
+
+        # Dashboard per-model defaults (saved by the model settings modal) are
+        # translated from legacy LM Studio field names into OpenAI-compatible
+        # sampling params, and only fill values the request did not set.
+        op_defaults = {}
+        try:
+            cfg, _cfg_path = read_model_config(model)
+            raw_op = _fields_to_dict(cfg.get("operation"))
+            mapping = {
+                "llm.prediction.temperature": "temperature",
+                "llm.prediction.topPSampling": "top_p",
+                "llm.prediction.topKSampling": "top_k",
+                "llm.prediction.minPSampling": "min_p",
+                "llm.prediction.repeatPenalty": "repeat_penalty",
+                "llm.prediction.llama.presencePenalty": "presence_penalty",
+                "llm.prediction.llama.frequencyPenalty": "frequency_penalty",
+                "llm.prediction.maxPredictedTokens": "max_tokens",
+                "llm.prediction.seed": "seed",
+                "llm.prediction.stopStrings": "stop",
+            }
+            for old_key, new_key in mapping.items():
+                if old_key in raw_op and raw_op[old_key] not in (None, ""):
+                    op_defaults[new_key] = raw_op[old_key]
+            if "llm.prediction.reasoning.enableThinking" in raw_op:
+                op_defaults["_enable_thinking"] = bool(
+                    raw_op["llm.prediction.reasoning.enableThinking"]
+                )
+            if raw_op.get("llm.prediction.systemPrompt"):
+                op_defaults["_system_prompt"] = str(
+                    raw_op["llm.prediction.systemPrompt"]
+                )
+        except Exception:
+            op_defaults = {}
+
+        messages = body.get("messages")
+        clean_messages = []
+        if isinstance(messages, list):
+            for m in messages:
+                if not isinstance(m, dict):
+                    continue
+                role = str(m.get("role") or "").strip()
+                if role not in ("system", "user", "assistant", "tool"):
+                    continue
+                content = m.get("content")
+                if content is None:
+                    content = ""
+                if not isinstance(content, (str, list)):
+                    content = str(content)
+                item = {"role": role, "content": content}
+                if role == "assistant" and m.get("tool_calls"):
+                    item["tool_calls"] = m.get("tool_calls")
+                if role == "tool" and m.get("tool_call_id"):
+                    item["tool_call_id"] = m.get("tool_call_id")
+                clean_messages.append(item)
+        elif isinstance(body.get("input"), str):
+            clean_messages.append({"role": "user", "content": body["input"]})
+        if not clean_messages:
+            self.send_json(400, {"error": "messages (non-empty array) is required"})
+            return
+        system_prompt = str(
+            body.get("system_prompt") or op_defaults.get("_system_prompt") or ""
+        ).strip()
+        if system_prompt and not any(m.get("role") == "system" for m in clean_messages):
+            clean_messages.insert(0, {"role": "system", "content": system_prompt})
+
+        payload = {
+            "model": model,
+            "messages": clean_messages,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        for key in (
+            "temperature",
+            "top_p",
+            "top_k",
+            "min_p",
+            "repeat_penalty",
+            "presence_penalty",
+            "frequency_penalty",
+            "seed",
+            "stop",
+            "max_tokens",
+            "n",
+            "chat_template_kwargs",
+        ):
+            val = body.get(key)
+            if val is None or val == "":
+                val = op_defaults.get(key)
+            if val is not None and val != "":
+                payload[key] = val
+        if "max_tokens" not in payload:
+            legacy_max = body.get("max_output_tokens") or body.get("max_completion_tokens")
+            if legacy_max not in (None, ""):
+                payload["max_tokens"] = legacy_max
+        # Legacy "reasoning": "on"/"off" hint -> chat_template_kwargs.enable_thinking
+        if "chat_template_kwargs" not in payload:
+            reasoning = str(body.get("reasoning") or "").strip().lower()
+            enable = None
+            if reasoning in ("on", "true", "1", "yes"):
+                enable = True
+            elif reasoning in ("off", "false", "0", "no"):
+                enable = False
+            elif "_enable_thinking" in op_defaults:
+                enable = op_defaults["_enable_thinking"]
+            if enable is not None:
+                payload["chat_template_kwargs"] = {"enable_thinking": enable}
+
+        self.proxy_stream(
+            "/v1/chat/completions",
+            payload,
+            source,
+            "/v1/chat/completions",
+            {"id": None, "name": None, "scope": "dashboard"},
+        )
+
+    def log_message(self, fmt, *args):
+        print("%s - %s" % (self.address_string(), fmt % args), flush=True)
+
+
+def main():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    init_auth()
+    load_gateway_state()
+    load_presets()
+    _hf_load_jobs()
+    threading.Thread(target=idle_watchdog, daemon=True).start()
+    os.chdir(STATIC)
+    httpd = ThreadingHTTPServer((BIND, PORT), Handler)
+    httpd.daemon_threads = True
+    print(f"Local AI Dashboard (llama-swap) on http://{BIND}:{PORT}", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

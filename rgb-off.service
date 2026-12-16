@@ -1,0 +1,11 @@
+[Unit]
+Description=Turn off RAM RGB lighting at boot
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/local-ai-headless/rgb-off.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target

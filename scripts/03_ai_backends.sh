@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Stage 03 — AI backends: llama.cpp (CUDA/ROCm/CPU), llama-swap, Open WebUI.
+set -euo pipefail
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+require_root
+
+GPU_VENDOR="$(state_get GPU_VENDOR "$(detect_gpu_vendor)")"
+MODELS_ROOT="${MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}"
+LLAMA_CPP_DIR="$INSTALL_DIR/llama.cpp"
+LLAMA_SWAP_BIN="$INSTALL_DIR/bin/llama-swap"
+
+section "03 · ai backends (gpu=$GPU_VENDOR)"
+
+# --- models dir -----------------------------------------------------------
+if ! is_dry && [ ! -d "$MODELS_ROOT" ]; then
+  install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 "$MODELS_ROOT"
+fi
+info "models root: $MODELS_ROOT"
+
+# --- llama.cpp ------------------------------------------------------------
+build_llama_cpp() {
+  if [ "$SKIP_LLAMA_CPP" = "1" ] || [ -n "$MOCK_GPU_TYPE" ]; then
+    if [ -x "$LLAMA_CPP_DIR/llama-server" ] || have llama-server; then
+      ok "llama-server already present — skipping build"
+      return 0
+    fi
+    warn "llama.cpp build skipped (mock/VM mode) — llama-swap will start without a runtime"
+    return 0
+  fi
+  if [ -x "$LLAMA_CPP_DIR/llama-server" ] || have llama-server; then
+    ok "llama-server already installed — skipping build"
+    return 0
+  fi
+  log "building llama.cpp (this can take 10-40 min on first install)"
+  if [ ! -d "$LLAMA_CPP_DIR/.git" ]; then
+    run git clone --depth=1 https://github.com/ggml-org/llama.cpp.git "$LLAMA_CPP_DIR"
+    run chown -R "$TARGET_USER:$TARGET_GROUP" "$LLAMA_CPP_DIR"
+  fi
+  local cmake_args=(-B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=ON)
+  case "$GPU_VENDOR" in
+    NVIDIA) cmake_args+=(-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=native) ;;
+    AMD)    cmake_args+=(-DGGML_HIP=ON) ;;
+    *)      cmake_args+=(-DGGML_NATIVE=ON) ;;
+  esac
+  run runuser -u "$TARGET_USER" -- bash -lc "cd '$LLAMA_CPP_DIR' && cmake ${cmake_args[*]} && cmake --build build --config Release -j\"\$(nproc)\""
+  # Install binaries + shared libs system-wide, then expose the legacy path
+  # that install-llama-swap-root.sh expects.
+  if ! is_dry; then
+    ( cd "$LLAMA_CPP_DIR" && cmake --install build )
+    ln -sfn /usr/local/bin/llama-server "$LLAMA_CPP_DIR/llama-server"
+    ldconfig 2>/dev/null || true
+  fi
+}
+
+build_llama_cpp
+
+# --- llama-swap -----------------------------------------------------------
+install_llama_swap_bin() {
+  if [ -x "$LLAMA_SWAP_BIN" ]; then
+    ok "llama-swap binary present: $LLAMA_SWAP_BIN"
+    return 0
+  fi
+  log "downloading llama-swap release"
+  if is_dry; then info "[dry-run] would download llama-swap linux_amd64"; return 0; fi
+  mkdir -p "$INSTALL_DIR/bin"
+  local api url tmp
+  api="https://api.github.com/repos/mostlygeek/llama-swap/releases/latest"
+  url="$(curl -fsSL "$api" 2>/dev/null | jq -r '.assets[]? | select(.name|test("linux_(amd64|x86_64)")) | .browser_download_url' | head -1)"
+  if [ -z "$url" ] || [ "$url" = "null" ]; then
+    warn "could not resolve llama-swap release asset — install it manually into $LLAMA_SWAP_BIN"
+    return 0
+  fi
+  tmp="$(mktemp -d /tmp/llama-swap.XXXXXX)"
+  if ! curl -fsSL "$url" -o "$tmp/pkg.tar.gz"; then
+    warn "download failed: $url"; rm -rf "$tmp"; return 0
+  fi
+  tar -xzf "$tmp/pkg.tar.gz" -C "$tmp"
+  local found
+  found="$(find "$tmp" -maxdepth 2 -type f -name 'llama-swap' | head -1)"
+  if [ -n "$found" ]; then
+    install -m 755 "$found" "$LLAMA_SWAP_BIN"
+    chown "$TARGET_USER:$TARGET_GROUP" "$LLAMA_SWAP_BIN"
+    ok "llama-swap installed: $("$LLAMA_SWAP_BIN" -version 2>/dev/null | head -1 || true)"
+  else
+    warn "llama-swap binary not found in archive"
+  fi
+  rm -rf "$tmp"
+}
+
+install_llama_swap_bin
+
+if [ -x "$LLAMA_SWAP_BIN" ] && [ -x "$LLAMA_CPP_DIR/llama-server" ]; then
+  log "installing llama-swap system service + limited sudoers"
+  if is_dry; then
+    info "[dry-run] would run install-llama-swap-root.sh"
+  else
+    LLAMA_SWAP_USER="$TARGET_USER" \
+    LLAMA_SWAP_BASE_DIR="$INSTALL_DIR" \
+    LLAMA_SWAP_MODELS_ROOT="$MODELS_ROOT" \
+    LLAMA_SWAP_RUNTIME="$LLAMA_CPP_DIR/llama-server" \
+      bash "$INSTALL_DIR/install-llama-swap-root.sh"
+  fi
+else
+  warn "llama-swap service not installed (missing binary or llama-server runtime)"
+fi
+
+# --- Open WebUI -----------------------------------------------------------
+section "open webui (docker)"
+OPENWEBUI_PORT="${OPENWEBUI_PORT:-3000}"
+OPENWEBUI_IMAGE="${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
+env_ensure JWT_SECRET random "$ENV_FILE"
+JWT_SECRET="$(env_get JWT_SECRET "$ENV_FILE" 2>/dev/null || true)"
+[ -n "$JWT_SECRET" ] || JWT_SECRET="change-me"
+
+if ! have docker; then
+  warn "docker missing — stage 02 must run first"
+elif docker inspect open-webui >/dev/null 2>&1; then
+  ok "open-webui container already exists (restart policy kept)"
+  run docker update --restart unless-stopped open-webui || true
+elif is_dry; then
+  info "[dry-run] would pull $OPENWEBUI_IMAGE and run container on :$OPENWEBUI_PORT"
+else
+  run docker pull "$OPENWEBUI_IMAGE"
+  run docker run -d --name open-webui --restart unless-stopped \
+    -p "$OPENWEBUI_PORT:8080" \
+    --add-host=host.docker.internal:host-gateway \
+    -e OPENAI_API_BASE_URL="http://host.docker.internal:1234/v1" \
+    -e OPENAI_API_KEY="local-llama-swap" \
+    -e ENABLE_OLLAMA_API=false \
+    -e ENABLE_OPENAI_API=true \
+    -e WEBUI_SECRET_KEY="$JWT_SECRET" \
+    -e DEFAULT_LOCALE=th-TH \
+    -e ENABLE_IMAGE_GENERATION=true \
+    -e IMAGE_GENERATION_ENGINE=comfyui \
+    -e COMFYUI_BASE_URL="http://host.docker.internal:8188" \
+    -v open-webui:/app/backend/data \
+    "$OPENWEBUI_IMAGE"
+fi
+
+ok "stage 03 complete"
