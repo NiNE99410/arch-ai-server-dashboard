@@ -2274,6 +2274,21 @@ _hf_gen: dict = {}
 _hf_locks: dict = {}
 _hf_sem = threading.Semaphore(2)
 
+# Smart download settings (free-space guard + resume/retry with backoff)
+DOWNLOAD_MAX_RETRIES = max(0, env_int("DASHBOARD_DOWNLOAD_MAX_RETRIES", 5))
+DOWNLOAD_RETRY_BASE_SEC = max(0.2, env_float("DASHBOARD_DOWNLOAD_RETRY_BASE_SEC", 1.5))
+DOWNLOAD_RETRY_MAX_SEC = max(1.0, env_float("DASHBOARD_DOWNLOAD_RETRY_MAX_SEC", 30.0))
+DOWNLOAD_SPACE_MARGIN = max(
+    16 * 1024 * 1024,
+    env_int("DASHBOARD_DOWNLOAD_SPACE_MARGIN_MB", 256) * 1024 * 1024,
+)
+
+
+def _download_progress(pos: int, total: int) -> float | None:
+    if not total or total <= 0:
+        return None
+    return round(min(100.0, max(0.0, pos) / float(total) * 100.0), 1)
+
 
 def _hf_load_jobs():
     data = read_json(HF_JOBS_FILE, {}) or {}
@@ -2283,7 +2298,7 @@ def _hf_load_jobs():
     for j in jobs:
         if not isinstance(j, dict) or not j.get("job_id"):
             continue
-        if j.get("status") == "downloading":
+        if j.get("status") in ("downloading", "retrying"):
             j["status"] = "paused"
         _hf_jobs[j["job_id"]] = j
 
@@ -2369,11 +2384,13 @@ def _hf_download_worker(job_id: str, repo: str, file: str, gen: int = 0):
             raise ValueError("unsafe destination path")
         part_path = final_path + ".part"
         if os.path.isfile(final_path) and os.path.getsize(final_path) > 0:
+            fsize = os.path.getsize(final_path)
             _hf_update(
                 job_id,
                 status="completed",
-                downloaded_bytes=os.path.getsize(final_path),
-                total_bytes=os.path.getsize(final_path),
+                downloaded_bytes=fsize,
+                total_bytes=fsize,
+                progress_pct=100.0,
                 path=final_path,
                 finished_at=time.time(),
             )
@@ -2385,82 +2402,229 @@ def _hf_download_worker(job_id: str, repo: str, file: str, gen: int = 0):
                     daemon=True,
                 ).start()
             return
-        pos = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+        # Free-space guard before any network/disk write (unknown size: margin).
+        core.download_space_check(
+            part_path, needed_bytes=0, margin_bytes=DOWNLOAD_SPACE_MARGIN
+        )
         url = job.get("url") or (
             f"{HF_HOST}/{quote(repo, safe='/')}/resolve/main/"
             f"{quote(file, safe='/')}?download=true"
         )
-        headers = {"User-Agent": HF_UA}
-        if pos:
-            headers["Range"] = f"bytes={pos}-"
-        req = Request(url, headers=headers)
-        start = time.time()
-        last_save = 0.0
-        last_bytes = pos
-        last_t = start
-        speed = 0.0
-        with urlopen(req, timeout=120) as resp:
-            if resp.status not in (200, 206):
-                raise RuntimeError(f"HTTP {resp.status}")
-            total = pos + int(resp.headers.get("Content-Length") or 0)
-            if not pos and resp.headers.get("Content-Range"):
-                try:
-                    total = int(resp.headers["Content-Range"].split("/")[-1])
-                except Exception:
-                    pass
+        max_attempts = DOWNLOAD_MAX_RETRIES + 1
+        attempts = 0
+        completed = False
+        last_exc: Exception | None = None
+
+        def _check_stop() -> bool:
+            """Return True when this worker must stop (paused/canceled/stale)."""
+            if _hf_gen.get(job_id) != gen:
+                return True
+            if (event is not None and event.is_set()) or _hf_is_paused(job_id):
+                if _hf_gen.get(job_id) == gen:
+                    _hf_update(job_id, status="paused", speed_bps=0, eta=None)
+                    _hf_save_jobs()
+                return True
+            return False
+
+        while attempts < max_attempts and not completed:
+            if _check_stop():
+                return
+            attempts += 1
             _hf_update(
                 job_id,
                 status="downloading",
-                total_bytes=total,
-                downloaded_bytes=pos,
-                path=final_path,
+                attempts=attempts,
+                retries=max(0, attempts - 1),
                 error=None,
             )
-            mode = "ab" if pos else "wb"
-            with open(part_path, mode) as f:
-                while True:
-                    if _hf_gen.get(job_id) != gen:
-                        return
-                    if (event is not None and event.is_set()) or _hf_is_paused(job_id):
-                        if _hf_gen.get(job_id) == gen:
-                            _hf_update(job_id, status="paused")
-                            _hf_save_jobs()
-                        return
-                    chunk = resp.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    pos += len(chunk)
-                    now = time.time()
-                    dt = now - last_t
-                    if dt >= 0.4:
-                        inst = (pos - last_bytes) / dt
-                        speed = inst if speed == 0 else (speed * 0.7 + inst * 0.3)
-                        last_bytes = pos
-                        last_t = now
-                        eta = int((total - pos) / speed) if speed > 1 and total > pos else None
-                        _hf_update(
-                            job_id,
-                            downloaded_bytes=pos,
-                            speed_bps=round(speed, 2),
-                            eta=eta,
-                            total_bytes=total or pos,
+            try:
+                pos = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+                headers = {"User-Agent": HF_UA, "Accept-Encoding": "identity"}
+                if pos > 0:
+                    headers["Range"] = f"bytes={pos}-"
+                req = Request(url, headers=headers)
+                resp = None
+                try:
+                    resp = urlopen(req, timeout=120)
+                except HTTPError as he:
+                    if he.code == 416 and pos > 0:
+                        cr = (he.headers.get("Content-Range") if he.headers else "") or ""
+                        m = re.search(r"/(\d+)\s*$", cr)
+                        if m and int(m.group(1)) == pos:
+                            # .part already contains the complete remote file
+                            total = pos
+                            os.replace(part_path, final_path)
+                            completed = True
+                        else:
+                            # stale / oversized .part -> restart cleanly
+                            try:
+                                os.remove(part_path)
+                            except OSError:
+                                pass
+                            raise ConnectionError(
+                                "HTTP 416 partial file reset; restarting from 0"
+                            )
+                    else:
+                        raise
+                if completed:
+                    break
+                with resp:
+                    status = resp.status
+                    if status not in (200, 206):
+                        raise RuntimeError(f"HTTP {status}")
+                    clen = int(resp.headers.get("Content-Length") or 0) or 0
+                    crange = resp.headers.get("Content-Range") or ""
+                    total = 0
+                    mode = "ab" if (pos > 0 and status == 206) else "wb"
+                    if status == 206:
+                        m = re.search(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", crange)
+                        if m:
+                            start = int(m.group(1))
+                            if start != pos:
+                                if start == 0:
+                                    pos = 0
+                                    mode = "wb"
+                                else:
+                                    raise RuntimeError(
+                                        f"unexpected Content-Range start {start} (local {pos})"
+                                    )
+                            total = int(m.group(3)) if m.group(3) != "*" else pos + clen
+                        else:
+                            total = pos + clen
+                    else:
+                        if pos > 0:
+                            # server ignored Range -> rewrite .part from zero
+                            log_event(
+                                "model",
+                                f"download {job_id}: server ignored Range (HTTP 200); restarting from 0",
+                            )
+                            pos = 0
+                            mode = "wb"
+                        total = clen
+                    if total:
+                        core.download_space_check(
+                            part_path,
+                            needed_bytes=total,
+                            part_bytes=pos,
+                            margin_bytes=DOWNLOAD_SPACE_MARGIN,
                         )
-                        if now - last_save >= 2:
-                            _hf_save_jobs()
-                            last_save = now
-        os.replace(part_path, final_path)
+                    resumed = pos > 0
+                    _hf_update(
+                        job_id,
+                        status="downloading",
+                        total_bytes=total or 0,
+                        downloaded_bytes=pos,
+                        progress_pct=_download_progress(pos, total),
+                        path=final_path,
+                        resumed=resumed,
+                    )
+                    start = time.time()
+                    last_save = 0.0
+                    last_bytes = pos
+                    last_t = start
+                    speed = 0.0
+                    with open(part_path, mode) as f:
+                        while True:
+                            if _check_stop():
+                                return
+                            chunk = resp.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            pos += len(chunk)
+                            now = time.time()
+                            dt = now - last_t
+                            if dt >= 0.4:
+                                inst = (pos - last_bytes) / dt
+                                speed = inst if speed == 0 else (speed * 0.7 + inst * 0.3)
+                                last_bytes = pos
+                                last_t = now
+                                eta = (
+                                    int((total - pos) / speed)
+                                    if speed > 1 and total > pos
+                                    else (0 if total and pos >= total else None)
+                                )
+                                _hf_update(
+                                    job_id,
+                                    downloaded_bytes=pos,
+                                    speed_bps=round(speed, 2),
+                                    eta=eta,
+                                    progress_pct=_download_progress(pos, total),
+                                    total_bytes=total or pos,
+                                )
+                                if now - last_save >= 2:
+                                    _hf_save_jobs()
+                                    last_save = now
+                    if total and pos < total:
+                        # connection closed early without an exception
+                        raise ConnectionError(
+                            f"incomplete transfer: {pos}/{total} bytes"
+                        )
+                    if total and pos > total:
+                        raise RuntimeError(
+                            f"size mismatch: wrote {pos} bytes, expected {total}"
+                        )
+                    os.replace(part_path, final_path)
+                    completed = True
+            except Exception as e:
+                if not core.is_retryable_error(e):
+                    raise
+                last_exc = e
+                if attempts >= max_attempts:
+                    raise
+                delay = min(
+                    DOWNLOAD_RETRY_MAX_SEC,
+                    DOWNLOAD_RETRY_BASE_SEC * (2 ** (attempts - 1)),
+                )
+                log_event(
+                    "model",
+                    f"download {job_id} attempt {attempts}/{max_attempts} failed: "
+                    f"{str(e)[:200]}; retry in {delay:.1f}s",
+                    "WARNING",
+                )
+                _hf_update(
+                    job_id,
+                    status="retrying",
+                    error=str(e)[:300],
+                    retries=max(0, attempts - 1),
+                    speed_bps=0,
+                    eta=None,
+                    progress_pct=_download_progress(
+                        os.path.getsize(part_path) if os.path.isfile(part_path) else 0,
+                        int(job.get("total_bytes") or 0),
+                    ),
+                )
+                _hf_save_jobs()
+                deadline = time.time() + delay
+                while time.time() < deadline:
+                    if _check_stop():
+                        return
+                    time.sleep(0.2)
+
+        if not completed:
+            raise RuntimeError(
+                f"download failed after {attempts} attempts: {last_exc}"
+            )
+        final_size = os.path.getsize(final_path)
         _hf_update(
             job_id,
             status="completed",
-            downloaded_bytes=pos,
-            total_bytes=pos,
+            downloaded_bytes=final_size,
+            total_bytes=final_size,
+            progress_pct=100.0,
             speed_bps=0,
             eta=0,
             path=final_path,
+            error=None,
+            attempts=attempts,
+            retries=max(0, attempts - 1),
             finished_at=time.time(),
         )
         _hf_save_jobs()
+        log_event(
+            "model",
+            f"download completed job={job_id} file={file} bytes={final_size} attempts={attempts}",
+        )
         if (job.get("kind") or "model") == "model" and str(final_path).lower().endswith(".gguf"):
             threading.Thread(
                 target=resync_llama_swap,
@@ -2468,8 +2632,13 @@ def _hf_download_worker(job_id: str, repo: str, file: str, gen: int = 0):
                 daemon=True,
             ).start()
     except Exception as e:
-        _hf_update(job_id, status="failed", error=str(e)[:500])
+        _hf_update(job_id, status="failed", error=str(e)[:500], speed_bps=0, eta=None)
         _hf_save_jobs()
+        log_event(
+            "model",
+            f"download failed job={job_id} file={file}: {str(e)[:300]}",
+            "ERROR",
+        )
     finally:
         if event is None or _hf_cancel.get(job_id) is event:
             _hf_cancel.pop(job_id, None)
@@ -2523,7 +2692,7 @@ def hf_start_download(repo: str, file: str, kind: str = "model"):
                 break
     if existing is not None:
         status = existing.get("status")
-        if status in ("queued", "downloading"):
+        if status in ("queued", "downloading", "retrying"):
             return existing
         if status == "paused":
             # resume: restart the worker with a fresh cancel event
@@ -2557,6 +2726,10 @@ def hf_start_download(repo: str, file: str, kind: str = "model"):
             existing["error"] = None
             existing["path"] = None
             existing["finished_at"] = None
+            existing["progress_pct"] = 0.0
+            existing["attempts"] = 0
+            existing["retries"] = 0
+            existing["resumed"] = False
             existing["updated_at"] = time.time()
             item = dict(existing)
             _hf_cancel[job_id] = threading.Event()
@@ -2584,12 +2757,17 @@ def hf_start_download(repo: str, file: str, kind: str = "model"):
         "started_at": time.time(),
         "updated_at": time.time(),
         "path": None,
+        "progress_pct": 0.0,
+        "attempts": 0,
+        "retries": 0,
+        "resumed": False,
     }
     # resume size
     _, dest, _ = _job_dest(kind, repo, file)
     part = dest + ".part"
     if os.path.isfile(part):
         job["downloaded_bytes"] = os.path.getsize(part)
+        job["resumed"] = True
     with _hf_jobs_lock:
         _hf_jobs[job_id] = job
     _hf_cancel[job_id] = threading.Event()
@@ -2624,7 +2802,7 @@ def url_start_download(url: str, kind: str = "checkpoint"):
     with _hf_jobs_lock:
         for j in _hf_jobs.values():
             if j.get("url") == url and (j.get("kind") or "model") == kind:
-                if j.get("status") in ("queued", "downloading"):
+                if j.get("status") in ("queued", "downloading", "retrying"):
                     return j
                 if j.get("status") == "paused":
                     job_id = j["job_id"]
@@ -2665,11 +2843,16 @@ def url_start_download(url: str, kind: str = "checkpoint"):
         "started_at": time.time(),
         "updated_at": time.time(),
         "path": None,
+        "progress_pct": 0.0,
+        "attempts": 0,
+        "retries": 0,
+        "resumed": False,
     }
     _, dest, _ = _job_dest(kind, "", file)
     part = dest + ".part"
     if os.path.isfile(part):
         job["downloaded_bytes"] = os.path.getsize(part)
+        job["resumed"] = True
     with _hf_jobs_lock:
         _hf_jobs[job_id] = job
     _hf_cancel[job_id] = threading.Event()
