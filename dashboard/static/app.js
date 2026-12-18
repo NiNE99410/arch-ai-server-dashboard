@@ -6166,14 +6166,19 @@
 
   async function startComponentInstall(cid) {
     const info = componentInfo(cid) || {};
-    const label = info.name || cid;
+    const isStrata = cid === "strata";
+    const label = isStrata ? "Strata Terminal" : (info.name || cid);
     const dry = !!($("componentsDryRun") && $("componentsDryRun").checked);
     const ok = await uiConfirm({
       title: `ติดตั้ง ${label}?`,
       message: dry
-        ? "โหมด dry-run: ระบบจะรันสคริปต์ติดตั้งและแสดงคำสั่ง โดยไม่เปลี่ยนเครื่อง"
-        : "ระบบจะรันสคริปต์ติดตั้งเดิม (scripts/03_ai_backends.sh) เฉพาะคอมโพเนนต์นี้",
-      detail: dry ? undefined : "ต้องมีสิทธิ์ root (sudo แบบไม่ถามรหัสผ่าน) — ถ้าไม่มีให้เปิด dry-run เพื่อตรวจก่อน",
+        ? "โหมด dry-run: ตรวจสอบคำสั่งติดตั้งและแสดงผล โดยไม่เปลี่ยนเครื่อง"
+        : (isStrata
+            ? "ติดตั้งไปที่ ~/.local/bin/strata"
+            : "ติดตั้งเฉพาะคอมโพเนนต์ที่เลือกบนเครื่องนี้"),
+      detail: dry || isStrata
+        ? undefined
+        : "ต้องมีสิทธิ์ root (sudo แบบไม่ถามรหัสผ่าน) — ถ้าไม่มีให้เปิด dry-run เพื่อตรวจก่อน",
       confirmText: dry ? "เริ่ม dry-run" : "ติดตั้ง",
       danger: false,
     });
@@ -6195,16 +6200,14 @@
 
   async function startComponentUpdate(cid) {
     const info = componentInfo(cid) || {};
-    const label = info.name || cid;
+    const label = cid === "strata" ? "Strata Terminal" : (info.name || cid);
     const dry = !!($("componentsDryRun") && $("componentsDryRun").checked);
     const ok = await uiConfirm({
       title: `อัปเดต ${label}?`,
       message: dry
-        ? "โหมด dry-run: ระบบจะรันสคริปต์อัปเดตและแสดงคำสั่ง โดยไม่เปลี่ยนเครื่อง"
-        : "ระบบจะรันสคริปต์อัปเดต (scripts/03_ai_backends.sh) สำหรับคอมโพเนนต์นี้",
-      detail: dry
-        ? "ไม่มีการดาวน์โหลด/โหลดโมเดล"
-        : "อัปเดต Strata engine/components โดยไม่โหลดโมเดลอัตโนมัติ — ต้องมีสิทธิ์ root (sudo แบบไม่ถามรหัสผ่าน) หรือใช้ dry-run",
+        ? "โหมด dry-run: ตรวจสอบคำสั่งอัปเดตและแสดงผล โดยไม่เปลี่ยนเครื่อง"
+        : "อัปเดต Strata engine/components โดยไม่โหลดโมเดลอัตโนมัติ",
+      detail: dry ? "ไม่มีการดาวน์โหลด/โหลดโมเดล" : undefined,
       confirmText: dry ? "เริ่ม dry-run" : "อัปเดต",
       danger: false,
     });

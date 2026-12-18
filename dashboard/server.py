@@ -4962,6 +4962,7 @@ def _component_job_worker(job: dict, argv: list, child_env: dict) -> None:
 
 def component_install_start(component: str, dry_run: bool = False, action: str = "install"):
     """Validate + launch an installer/update job. Returns (http_status, payload)."""
+    component = str(component or "").strip().lower()
     if component not in COMPONENT_IDS:
         return 400, {
             "ok": False,

@@ -289,19 +289,18 @@
     "ยังไม่ได้ติดตั้ง": "not installed",
     "งานติดตั้ง:": "Install job:",
     "อัปเดตสถานะคอมโพเนนต์แล้ว": "Component status refreshed",
-    "ระบบจะรันสคริปต์ติดตั้งเดิม (scripts/03_ai_backends.sh) เฉพาะคอมโพเนนต์นี้":
-      "Runs the existing installer stage (scripts/03_ai_backends.sh) for this component only",
+    "ติดตั้งเฉพาะคอมโพเนนต์ที่เลือกบนเครื่องนี้":
+      "Installs only the selected component on this machine",
+    "ติดตั้งไปที่ ~/.local/bin/strata": "Installs to ~/.local/bin/strata",
     "ต้องมีสิทธิ์ root (sudo แบบไม่ถามรหัสผ่าน) — ถ้าไม่มีให้เปิด dry-run เพื่อตรวจก่อน":
       "Requires root (passwordless sudo) — enable dry-run to inspect first if unavailable",
-    "โหมด dry-run: ระบบจะรันสคริปต์ติดตั้งและแสดงคำสั่ง โดยไม่เปลี่ยนเครื่อง":
-      "dry-run mode: runs the installer script and shows the commands without changing the machine",
-    "โหมด dry-run: ระบบจะรันสคริปต์อัปเดตและแสดงคำสั่ง โดยไม่เปลี่ยนเครื่อง":
-      "dry-run mode: runs the update script and shows the commands without changing the machine",
-    "ระบบจะรันสคริปต์อัปเดต (scripts/03_ai_backends.sh) สำหรับคอมโพเนนต์นี้":
-      "Runs the update script (scripts/03_ai_backends.sh) for this component",
+    "โหมด dry-run: ตรวจสอบคำสั่งติดตั้งและแสดงผล โดยไม่เปลี่ยนเครื่อง":
+      "dry-run mode: checks the install commands and output without changing the machine",
+    "โหมด dry-run: ตรวจสอบคำสั่งอัปเดตและแสดงผล โดยไม่เปลี่ยนเครื่อง":
+      "dry-run mode: checks the update commands and output without changing the machine",
     "ไม่มีการดาวน์โหลด/โหลดโมเดล": "No downloads or model loading",
-    "อัปเดต Strata engine/components โดยไม่โหลดโมเดลอัตโนมัติ — ต้องมีสิทธิ์ root (sudo แบบไม่ถามรหัสผ่าน) หรือใช้ dry-run":
-      "Updates Strata engine/components without loading models automatically — requires root (passwordless sudo) or use dry-run",
+    "อัปเดต Strata engine/components โดยไม่โหลดโมเดลอัตโนมัติ":
+      "Updates Strata engine/components without loading models automatically",
     "เริ่ม dry-run": "Start dry-run",
 
     /* --- settings: power --- */
