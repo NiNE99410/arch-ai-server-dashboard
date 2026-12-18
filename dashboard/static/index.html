@@ -1056,6 +1056,24 @@
 
     <div class="panel">
       <div class="panel-head wrap">
+        <h2>Disk &amp; Cache</h2>
+        <span id="diskCacheStatus" class="badge">…</span>
+      </div>
+      <p class="muted">พื้นที่ดิสก์รวมและขนาดข้อมูลแต่ละส่วน — ปุ่มเคลียร์จะลบเฉพาะแคช Python (<code>__pycache__</code>), ไฟล์ <code>.part</code> ที่ค้างเกินกำหนด และไฟล์ <code>.tmp</code> เก่าใน state เท่านั้น (ไม่แตะโมเดล รูปภาพ presets หรือ API keys)</p>
+      <div class="kv"><span>Disk / total</span><b id="diskOverviewTotal" class="mono">—</b></div>
+      <div class="kv"><span>Used / Free</span><b id="diskOverviewUsage" class="mono">—</b></div>
+      <div class="kv"><span>Models on disk</span><b id="diskOverviewModels" class="mono">—</b></div>
+      <div class="kv"><span>State / Images / Configs</span><b id="diskOverviewState" class="mono">—</b></div>
+      <div class="kv"><span>Cache / Temp to clear</span><b id="diskOverviewCache" class="mono">—</b></div>
+      <div class="quick">
+        <button id="diskRefreshBtn" class="btn ghost small" type="button">Refresh</button>
+        <button id="clearCacheBtn" class="btn danger-ghost small" type="button">เคลียร์แคช / ไฟล์ชั่วคราว</button>
+      </div>
+      <p class="hint" id="diskCacheHint"></p>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head wrap">
         <h2>Open WebUI — สร้างรูปภาพ</h2>
         <span id="owImagesStatus" class="badge">…</span>
       </div>

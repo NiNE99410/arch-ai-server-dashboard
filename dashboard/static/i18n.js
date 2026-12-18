@@ -258,6 +258,11 @@
     "api-keys.json ไม่ถูกต้อง": "api-keys.json is invalid",
     "settings.json ไม่ถูกต้อง": "settings.json is invalid",
     "manifest.json ไม่ถูกต้อง": "manifest.json is invalid",
+    "Disk & Cache": "Disk & Cache",
+    "พื้นที่ดิสก์รวมและขนาดข้อมูลแต่ละส่วน — ปุ่มเคลียร์จะลบเฉพาะแคช Python":
+      "Total disk space and per-area sizes — the clear button removes only Python cache",
+    "เคลียร์แคช / ไฟล์ชั่วคราว": "Clear cache / temp files",
+    "เคลียร์แคชแล้ว": "Cache cleared",
 
     /* --- settings: images --- */
     "Open WebUI — สร้างรูปภาพ": "Open WebUI — image generation",

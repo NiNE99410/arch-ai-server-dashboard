@@ -4321,6 +4321,394 @@ def disk_info():
     }
 
 
+# --------------------------------------------------------------------------
+# disk overview + safe cache/temp clearing
+# --------------------------------------------------------------------------
+CACHE_STALE_MINUTES = max(0, env_int("DASHBOARD_CACHE_STALE_MINUTES", 60))
+DISK_WALK_MAX_ENTRIES = max(1000, env_int("DASHBOARD_DISK_WALK_MAX_ENTRIES", 50000))
+
+
+def _path_size(path: str, max_entries: int = DISK_WALK_MAX_ENTRIES) -> tuple[int, int]:
+    """Return (bytes, files) without following symlinks (bounded walk)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return 0, 0
+    if os.path.islink(path):
+        return 0, 0
+    if os.path.isfile(path):
+        return int(st.st_size), 1
+    if not os.path.isdir(path):
+        return 0, 0
+    total = 0
+    count = 0
+    entries = 0
+    for root, dirs, files in os.walk(
+        path, followlinks=False, onerror=lambda e: None
+    ):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+        for fname in files:
+            full = os.path.join(root, fname)
+            try:
+                if os.path.islink(full):
+                    continue
+                sz = os.lstat(full).st_size
+            except OSError:
+                continue
+            total += int(sz)
+            count += 1
+            entries += 1
+            if entries >= max_entries:
+                return total, count
+    return total, count
+
+
+def _pycache_roots() -> list[str]:
+    roots = []
+    seen = set()
+    for path in (REPO_DIR, DASHBOARD_DIR):
+        try:
+            real = os.path.realpath(path)
+        except Exception:
+            continue
+        if real and real not in seen and os.path.isdir(real):
+            seen.add(real)
+            roots.append(real)
+    return roots
+
+
+def _cache_part_roots() -> list[str]:
+    roots = []
+    seen = set()
+
+    def add(path):
+        if not path:
+            return
+        try:
+            real = os.path.realpath(path)
+        except Exception:
+            return
+        if real and real not in seen:
+            seen.add(real)
+            roots.append(real)
+
+    add(MODELS_ROOT)
+    for kind in COMPONENT_KINDS:
+        add(_comp_primary(kind))
+    add(COMFY_INPUT_DIR)
+    add(IMAGE_DIR)
+    return roots
+
+
+def _active_download_parts() -> set[str]:
+    out = set()
+    try:
+        with _hf_jobs_lock:
+            jobs = [dict(j) for j in _hf_jobs.values() if isinstance(j, dict)]
+    except Exception:
+        jobs = []
+    for j in jobs:
+        if j.get("status") not in ("queued", "downloading", "retrying", "paused"):
+            continue
+        try:
+            _dest_dir, final_path, _root = _job_dest(
+                j.get("kind") or "model",
+                j.get("repo") or "",
+                j.get("file") or "",
+            )
+            out.add(os.path.realpath(final_path + ".part"))
+        except Exception:
+            pass
+    return out
+
+
+def collect_cache_candidates() -> dict:
+    """Find only safe cache/temp targets: __pycache__, stale .part, old state .tmp."""
+    now = time.time()
+    age_limit = max(0, int(CACHE_STALE_MINUTES)) * 60
+    pycache = []
+    parts = []
+    state_tmp = []
+    seen = set()
+    active_parts = _active_download_parts()
+
+    for root in _pycache_roots():
+        base = os.path.realpath(root)
+        try:
+            for cur, dirs, _files in os.walk(
+                base, topdown=True, followlinks=False, onerror=lambda e: None
+            ):
+                if "__pycache__" in dirs:
+                    cand_raw = os.path.join(cur, "__pycache__")
+                    dirs.remove("__pycache__")
+                    if os.path.islink(cand_raw) or not os.path.isdir(cand_raw):
+                        pass
+                    else:
+                        real = os.path.realpath(cand_raw)
+                        if (
+                            real.startswith(base + os.sep)
+                            and os.path.basename(real) == "__pycache__"
+                            and real not in seen
+                        ):
+                            seen.add(real)
+                            size, cnt = _path_size(real)
+                            pycache.append(
+                                {"path": real, "bytes": size, "files": cnt, "root": base}
+                            )
+                dirs[:] = [
+                    d for d in dirs if not os.path.islink(os.path.join(cur, d))
+                ]
+        except Exception:
+            continue
+
+    for base in _cache_part_roots():
+        if not os.path.isdir(base):
+            continue
+        try:
+            for cur, dirs, files in os.walk(
+                base, topdown=True, followlinks=False, onerror=lambda e: None
+            ):
+                dirs[:] = [
+                    d for d in dirs if not os.path.islink(os.path.join(cur, d))
+                ]
+                for fname in files:
+                    if not fname.endswith(".part"):
+                        continue
+                    full = os.path.join(cur, fname)
+                    if os.path.islink(full) or not os.path.isfile(full):
+                        continue
+                    try:
+                        st = os.lstat(full)
+                    except OSError:
+                        continue
+                    if age_limit and (now - st.st_mtime) < age_limit:
+                        continue
+                    real = os.path.realpath(full)
+                    if (
+                        not real.startswith(base + os.sep)
+                        or real in active_parts
+                        or real in seen
+                    ):
+                        continue
+                    seen.add(real)
+                    parts.append({"path": real, "bytes": int(st.st_size)})
+        except Exception:
+            continue
+
+    try:
+        state_base = os.path.realpath(STATE_DIR)
+        for fname in os.listdir(state_base):
+            if not (fname.endswith(".tmp") or ".tmp." in fname):
+                continue
+            full = os.path.join(state_base, fname)
+            if os.path.islink(full) or not os.path.isfile(full):
+                continue
+            try:
+                st = os.lstat(full)
+            except OSError:
+                continue
+            if age_limit and (now - st.st_mtime) < age_limit:
+                continue
+            real = os.path.realpath(full)
+            if (
+                os.path.dirname(real) != state_base
+                or not real.startswith(state_base + os.sep)
+                or real in seen
+            ):
+                continue
+            seen.add(real)
+            state_tmp.append({"path": real, "bytes": int(st.st_size)})
+    except Exception:
+        pass
+
+    cache_bytes = sum(p["bytes"] for p in pycache)
+    cache_files = sum(p["files"] for p in pycache)
+    temp_bytes = sum(p["bytes"] for p in parts) + sum(
+        p["bytes"] for p in state_tmp
+    )
+    return {
+        "pycache": pycache,
+        "parts": parts,
+        "state_tmp": state_tmp,
+        "cache_bytes": cache_bytes,
+        "cache_files": cache_files,
+        "temp_bytes": temp_bytes,
+        "temp_files": len(parts) + len(state_tmp),
+        "active_parts": len(active_parts),
+    }
+
+
+def disk_overview():
+    disk = disk_info()
+    state_bytes, state_files = _path_size(STATE_DIR)
+    images_bytes, images_files = _path_size(IMAGE_DIR)
+    cfg_bytes, cfg_files = _path_size(MODEL_CONFIG_DIR)
+    models_bytes, models_files = _path_size(MODELS_ROOT)
+    comfy_bytes, comfy_files = _path_size(COMFY_CHECKPOINTS)
+    cands = collect_cache_candidates()
+    return {
+        "ok": True,
+        "disk": disk,
+        "breakdown": {
+            "state_bytes": state_bytes,
+            "state_files": state_files,
+            "images_bytes": images_bytes,
+            "images_files": images_files,
+            "model_configs_bytes": cfg_bytes,
+            "model_configs_files": cfg_files,
+            "models_bytes": models_bytes,
+            "models_files": models_files,
+            "comfy_checkpoints_bytes": comfy_bytes,
+            "comfy_checkpoints_files": comfy_files,
+            "cache_bytes": cands["cache_bytes"],
+            "cache_files": cands["cache_files"],
+            "temp_bytes": cands["temp_bytes"],
+            "temp_files": cands["temp_files"],
+        },
+        "cache": {
+            "pycache_dirs": len(cands["pycache"]),
+            "files": cands["cache_files"],
+            "bytes": cands["cache_bytes"],
+        },
+        "temp": {
+            "stale_parts": len(cands["parts"]),
+            "state_tmp_files": len(cands["state_tmp"]),
+            "files": cands["temp_files"],
+            "bytes": cands["temp_bytes"],
+            "active_download_parts": cands["active_parts"],
+        },
+        "stale_minutes": CACHE_STALE_MINUTES,
+    }
+
+
+def _delete_pycache_dir(real_dir: str) -> tuple[int, int]:
+    freed = 0
+    removed = 0
+    for cur, dirs, files in os.walk(
+        real_dir, topdown=False, followlinks=False, onerror=lambda e: None
+    ):
+        for fname in files:
+            full = os.path.join(cur, fname)
+            if os.path.islink(full):
+                try:
+                    os.unlink(full)
+                except OSError:
+                    pass
+                continue
+            try:
+                real = os.path.realpath(full)
+                if not real.startswith(real_dir + os.sep):
+                    continue
+                if not os.path.isfile(full):
+                    continue
+                st = os.lstat(full)
+                os.remove(full)
+                freed += int(st.st_size)
+                removed += 1
+            except OSError:
+                pass
+        for dname in dirs:
+            dpath = os.path.join(cur, dname)
+            if os.path.islink(dpath):
+                try:
+                    os.unlink(dpath)
+                except OSError:
+                    pass
+                continue
+            try:
+                if os.path.realpath(dpath).startswith(real_dir + os.sep):
+                    os.rmdir(dpath)
+            except OSError:
+                pass
+    try:
+        os.rmdir(real_dir)
+    except OSError:
+        pass
+    return freed, removed
+
+
+def clear_cache_temp():
+    """Remove only allowlisted cache/temp files; never models, images or state."""
+    cands = collect_cache_candidates()
+    now = time.time()
+    age_limit = max(0, int(CACHE_STALE_MINUTES)) * 60
+    active_parts = _active_download_parts()
+    freed = 0
+    removed_files = 0
+    removed_dirs = 0
+
+    for item in cands["pycache"]:
+        path = item["path"]
+        base = item["root"]
+        try:
+            real = os.path.realpath(path)
+            if (
+                os.path.islink(path)
+                or not os.path.isdir(real)
+                or os.path.basename(real) != "__pycache__"
+                or not real.startswith(base + os.sep)
+            ):
+                continue
+            f, n = _delete_pycache_dir(real)
+            freed += f
+            removed_files += n
+            if not os.path.exists(real):
+                removed_dirs += 1
+        except Exception:
+            continue
+
+    part_roots = _cache_part_roots()
+    for item in cands["parts"]:
+        path = item["path"]
+        if not path.endswith(".part") or os.path.islink(path):
+            continue
+        try:
+            real = os.path.realpath(path)
+            if not os.path.isfile(real):
+                continue
+            if not any(real.startswith(r + os.sep) for r in part_roots):
+                continue
+            if real in active_parts:
+                continue
+            st = os.lstat(real)
+            if age_limit and (now - st.st_mtime) < age_limit:
+                continue
+            os.remove(real)
+            freed += int(st.st_size)
+            removed_files += 1
+        except OSError:
+            pass
+
+    state_base = os.path.realpath(STATE_DIR)
+    for item in cands["state_tmp"]:
+        path = item["path"]
+        if os.path.islink(path):
+            continue
+        try:
+            real = os.path.realpath(path)
+            if os.path.dirname(real) != state_base or not os.path.isfile(real):
+                continue
+            fname = os.path.basename(real)
+            if not (fname.endswith(".tmp") or ".tmp." in fname):
+                continue
+            st = os.lstat(real)
+            if age_limit and (now - st.st_mtime) < age_limit:
+                continue
+            os.remove(real)
+            freed += int(st.st_size)
+            removed_files += 1
+        except OSError:
+            pass
+
+    return {
+        "ok": True,
+        "freed_bytes": freed,
+        "removed_files": removed_files,
+        "removed_dirs": removed_dirs,
+        "active_download_parts_skipped": len(active_parts),
+    }
+
+
 def mem_info():
     """Accurate RAM from /proc/meminfo (same numbers as `free -b`).
 
@@ -7411,6 +7799,11 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 },
             )
+        elif path == "/api/disk/overview":
+            try:
+                self.send_json(200, disk_overview())
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
         elif path == "/api/settings/lmstudio":
             info = llama_swap_info()
             self.send_json(
@@ -7921,6 +8314,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, {"ok": True})
             except Exception as e:
                 self.send_json(500, {"error": str(e)})
+        elif path == "/api/disk/clear-cache":
+            try:
+                res = clear_cache_temp()
+                log_event(
+                    "api",
+                    "cleared cache/temp: "
+                    f"{res['removed_files']} files, freed {res['freed_bytes']} bytes",
+                )
+                self.send_json(200, res)
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
         # ---- API gateway endpoints ----
         elif path == "/v1/chat/completions":
             ok, key_info = self.gateway_auth("chat")

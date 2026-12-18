@@ -4976,6 +4976,46 @@
     }
   }
 
+  async function loadDiskOverview() {
+    try {
+      const d = await api("/api/disk/overview");
+      state.diskOverview = d;
+      const disk = d.disk || {};
+      const b = d.breakdown || {};
+      $("diskOverviewTotal").textContent = fmtBytes(disk.total);
+      $("diskOverviewUsage").textContent = `${fmtBytes(disk.used)} / ${fmtBytes(disk.free)} (${Number(disk.percent || 0).toFixed(1)}%)`;
+      $("diskOverviewModels").textContent = `${fmtBytes(b.models_bytes)} · ${fmtNum(b.models_files)} ไฟล์`;
+      $("diskOverviewState").textContent = `${fmtBytes(b.state_bytes)} / ${fmtBytes(b.images_bytes)} / ${fmtBytes(b.model_configs_bytes)}`;
+      $("diskOverviewCache").textContent = `${fmtBytes((b.cache_bytes || 0) + (b.temp_bytes || 0))} · ${fmtNum((b.cache_files || 0) + (b.temp_files || 0))} ไฟล์`;
+      $("diskCacheHint").textContent = `แคช __pycache__ ${d.cache?.pycache_dirs ?? 0} โฟลเดอร์ · stale .part ${d.temp?.stale_parts ?? 0} ไฟล์ · state .tmp ${d.temp?.state_tmp_files ?? 0} ไฟล์ · เกณฑ์ .part ค้าง ${d.stale_minutes ?? 0} นาที · กำลังดาวน์โหลด ${d.temp?.active_download_parts ?? 0}`;
+      const pct = Number(disk.percent || 0);
+      setBadge($("diskCacheStatus"), `${pct.toFixed(0)}% used`, pct >= 94 ? "down" : pct >= 85 ? "warn" : "up");
+    } catch (e) {
+      setBadge($("diskCacheStatus"), "โหลดไม่ได้", "down");
+      toast(`Disk overview: ${e.message}`, true);
+    }
+  }
+
+  async function clearCacheTemp() {
+    const info = state.diskOverview || {};
+    const b = info.breakdown || {};
+    const bytes = (b.cache_bytes || 0) + (b.temp_bytes || 0);
+    const files = (b.cache_files || 0) + (b.temp_files || 0);
+    if (!confirm(`เคลียร์แคช/ไฟล์ชั่วคราว?\n\nจะลบ ${files} ไฟล์ (~${fmtBytes(bytes)}) — เฉพาะ __pycache__, .part ที่ค้าง และ .tmp เก่า (ไม่แตะโมเดล/รูปภาพ/state)`)) return;
+    const btn = $("clearCacheBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/disk/clear-cache", { method: "POST", body: "{}" });
+      setBadge($("diskCacheStatus"), "เคลียร์แล้ว", "up");
+      toast(`เคลียร์แคชแล้ว · ลบ ${fmtNum(res.removed_files)} ไฟล์ · คืน ${fmtBytes(res.freed_bytes)}`);
+      await loadDiskOverview();
+    } catch (e) {
+      toast(`เคลียร์แคชไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function loadSettings() {
     await Promise.allSettled([
       loadConfig(),
@@ -4984,6 +5024,7 @@
       loadOwImageSettings(),
       loadComfySettings(),
       loadSystemSettings(),
+      loadDiskOverview(),
     ]);
   }
 
@@ -5423,6 +5464,8 @@
       e.target.value = "";
       await importConfigZip(file);
     });
+    $("diskRefreshBtn")?.addEventListener("click", loadDiskOverview);
+    $("clearCacheBtn")?.addEventListener("click", clearCacheTemp);
     $("saveOwImages").addEventListener("click", saveOwImageSettings);
     $("syncOwImages").addEventListener("click", async () => { await syncOpenWebUI(); loadOwImageSettings(); loadComfySettings(); });
     $("restartOwuiBtn").addEventListener("click", () => restartService("open-webui"));
