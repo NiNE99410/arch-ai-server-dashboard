@@ -17,6 +17,9 @@
     idle: null,
     chat: {
       messages: [],
+      history: [],
+      currentId: null,
+      attachments: [],
       lastResponseId: null,
       lastPayload: null,
       usage: null,
@@ -58,7 +61,10 @@
       searching: false,
     },
     bench: { items: [], busy: false },
-    images: { models: [], items: [], dir: "", busy: false, components: {}, dirs: {}, source: "", sourceUploading: false },
+    images: {
+      models: [], items: [], dir: "", busy: false, components: {}, dirs: {}, source: "", sourceUploading: false,
+      library: { items: [], total: 0, offset: 0, limit: 24, q: "", model: "", loading: false, hasMore: false, stats: null, seq: 0 },
+    },
     statusBusy: false,
     modelsBusy: false,
     logsBusy: false,
@@ -217,7 +223,10 @@
     }
     if (!res.ok) {
       const msg = body?.error?.message || body?.error || body?.detail || `HTTP ${res.status}`;
-      throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+      const err = new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+      err.status = res.status;
+      err.body = body;
+      throw err;
     }
     return body;
   }
@@ -280,7 +289,11 @@
     if (name === "setup") { loadSetupStatus(); loadInstallStatus(); }
     if (name === "settings") { loadSettings(); loadSecurity(); checkOpenRgb(); }
     if (name === "api") { loadApi(); loadUsage(); }
-    if (name === "images") { loadImageModels(); loadImages(); }
+    if (name === "images") {
+      loadImageModels();
+      loadImageLibrary(true);
+      loadImageLibraryStats();
+    }
     if (name === "downloads") { loadHfJobs(); ensureHfRecommended(); }
     if (name === "terminal") initTerminal();
   }
@@ -793,7 +806,7 @@
       try { localStorage.setItem("lmstudio.model", p.model); } catch {}
       state.signatures.loaded = "";
       await Promise.all([refreshStatus(), refreshModels()]);
-      $("chatModel").value = p.model;
+      setChatModelValue(p.model);
       if (p.goto_chat) setTab("chat");
     } catch (e) {
       toast(`โหลด preset ไม่สำเร็จ: ${e.message}`, true);
@@ -972,6 +985,7 @@
       state.models = data.models || [];
       renderModels();
       renderModelSelects();
+      applyPendingChatModel();
     } catch (e) {
       const body = $("modelsBody");
       if (body) body.innerHTML = `<tr><td colspan="8" class="muted">Cannot load models: ${esc(e.message)}</td></tr>`;
@@ -1146,6 +1160,7 @@
       else if (llms.length) sel.value = llms[0].key;
     };
     fill($("chatModel"));
+    fill($("chatModelQuick"));
     fill($("presetModel"), { allowEmpty: true });
   }
 
@@ -2273,11 +2288,419 @@
     });
   }
 
-  function appendMessage(role, text) {
+  // ------------------------------------------------------------------ chat history + attachments
+  const CHAT_HISTORY_KEY = "lmstudio.chat.history";
+  const CHAT_CURRENT_KEY = "lmstudio.chat.current";
+  const CHAT_MAX_SESSIONS = 30;
+  const CHAT_MAX_TEXT_BYTES = 200 * 1024;
+  const CHAT_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
+  function cloneChatMessage(m) {
+    const out = { role: m.role || "user", content: m.content || "" };
+    if (Array.isArray(m.attachments) && m.attachments.length) {
+      out.attachments = m.attachments.map((a) => ({ ...a }));
+    }
+    return out;
+  }
+
+  function chatSessionId() {
+    return `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  function currentChatSession() {
+    return (state.chat.history || []).find((s) => s.id === state.chat.currentId) || null;
+  }
+
+  function createChatSession(persist = true) {
+    const s = {
+      id: chatSessionId(),
+      title: "แชทใหม่",
+      model: "",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      messages: [],
+      settings: {},
+    };
+    state.chat.history.unshift(s);
+    state.chat.currentId = s.id;
+    if (persist) saveChatSessions();
+    return s;
+  }
+
+  function deriveChatTitle(messages) {
+    const first = (messages || []).find((m) => m.role === "user" && String(m.content || "").trim());
+    if (!first) return "แชทใหม่";
+    const line = String(first.content).trim().split(/\r?\n/)[0].trim();
+    return line.length > 44 ? `${line.slice(0, 44)}…` : line || "แชทใหม่";
+  }
+
+  function saveChatSessions() {
+    const write = (sessions) => {
+      state.chat.history.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      state.chat.history = state.chat.history.slice(0, CHAT_MAX_SESSIONS);
+      localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(state.chat.history));
+      localStorage.setItem(CHAT_CURRENT_KEY, state.chat.currentId || "");
+    };
+    try {
+      write(state.chat.history);
+    } catch {
+      try {
+        const strip = (imgs) => state.chat.history.map((s, i) => ({
+          ...s,
+          messages: (s.messages || []).map((m) => ({
+            role: m.role,
+            content: m.content || "",
+            attachments: (m.attachments || [])
+              .filter((a) => !imgs || i === 0 || a.type !== "image")
+              .map((a) => (a.type === "image" ? { type: "text", name: a.name, size: a.size, text: "(รูปภาพถูกตัดออกจากประวัติเพื่อประหยัดพื้นที่)" } : a)),
+          })),
+        }));
+        write(strip(false));
+      } catch {
+        try {
+          write(state.chat.history.map((s) => ({
+            id: s.id, title: s.title, model: s.model, createdAt: s.createdAt, updatedAt: s.updatedAt,
+            settings: s.settings || {},
+            messages: (s.messages || []).map((m) => ({ role: m.role, content: m.content || "" })),
+          })));
+        } catch {}
+      }
+    }
+  }
+
+  function saveCurrentChatSession() {
+    let s = currentChatSession();
+    if (!s) s = createChatSession(false);
+    s.messages = (state.chat.messages || []).map(cloneChatMessage);
+    s.updatedAt = Date.now();
+    s.model = ($("chatModel") && $("chatModel").value) || s.model || "";
+    s.title = deriveChatTitle(s.messages);
+    s.settings = {
+      system: $("chatSystem") ? $("chatSystem").value : "",
+      temperature: $("chatTemp") ? $("chatTemp").value : "",
+      top_p: $("chatTopP") ? $("chatTopP").value : "",
+      maxTokens: $("chatMaxTokens") ? $("chatMaxTokens").value : "",
+      reasoning: $("chatReasoning") ? $("chatReasoning").value : "",
+    };
+    saveChatSessions();
+    renderChatHistory();
+  }
+
+  function setChatModelValue(value) {
+    let found = false;
+    for (const id of ["chatModel", "chatModelQuick"]) {
+      const sel = $(id);
+      if (sel && value && [...sel.options].some((o) => o.value === value)) {
+        sel.value = value;
+        found = true;
+      }
+    }
+    state.chat.lastResponseId = null;
+    state.chat.pendingModel = value && !found ? value : null;
+    return found;
+  }
+
+  function applyPendingChatModel() {
+    const pending = state.chat.pendingModel;
+    if (pending) {
+      if (setChatModelValue(pending)) state.chat.pendingModel = null;
+      return;
+    }
+    const cur = $("chatModel")?.value;
+    const quick = $("chatModelQuick");
+    if (cur && quick && [...quick.options].some((o) => o.value === cur)) quick.value = cur;
+  }
+
+  function syncChatModelFrom(src, dst) {
+    if (!src) return;
+    const val = src.value;
+    if (dst && [...dst.options].some((o) => o.value === val)) dst.value = val;
+    const m = modelByKey(val);
+    if (m?.max_context_length) {
+      $("chatContext").value = clamp(Math.min(Number(m.max_context_length), 8192), 128, 1048576);
+    }
+    state.chat.lastResponseId = null;
+  }
+
+  function applyChatSessionSettings(s) {
+    if (!s) return;
+    const st = s.settings || {};
+    if (st.system != null && $("chatSystem")) $("chatSystem").value = st.system;
+    if (st.temperature != null && $("chatTemp")) $("chatTemp").value = st.temperature;
+    if (st.top_p != null && $("chatTopP")) $("chatTopP").value = st.top_p;
+    if (st.maxTokens != null && $("chatMaxTokens")) $("chatMaxTokens").value = st.maxTokens;
+    if (st.reasoning != null && $("chatReasoning")) $("chatReasoning").value = st.reasoning;
+    if (s.model) setChatModelValue(s.model);
+  }
+
+  function loadChatSessions() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(CHAT_HISTORY_KEY) || "[]");
+      state.chat.history = Array.isArray(raw) ? raw.filter((s) => s && typeof s === "object" && s.id) : [];
+    } catch {
+      state.chat.history = [];
+    }
+    try { state.chat.currentId = localStorage.getItem(CHAT_CURRENT_KEY) || null; } catch { state.chat.currentId = null; }
+    if (!state.chat.history.length) createChatSession(false);
+    if (!state.chat.currentId || !state.chat.history.some((s) => s.id === state.chat.currentId)) {
+      state.chat.currentId = state.chat.history[0].id;
+    }
+  }
+
+  function renderChatHistory() {
+    const box = $("chatHistoryList");
+    if (!box) return;
+    const sessions = state.chat.history || [];
+    box.textContent = "";
+    if (!sessions.length) {
+      box.innerHTML = `<p class="muted small">ยังไม่มีประวัติ</p>`;
+      return;
+    }
+    for (const s of sessions) {
+      const item = document.createElement("div");
+      item.className = `chat-history-item${s.id === state.chat.currentId ? " active" : ""}`;
+      const main = document.createElement("button");
+      main.type = "button";
+      main.className = "chat-history-btn";
+      main.title = s.title || "แชทใหม่";
+      const title = document.createElement("b");
+      title.textContent = s.title || "แชทใหม่";
+      const meta = document.createElement("small");
+      meta.className = "muted";
+      const count = (s.messages || []).length;
+      meta.textContent = `${count} ข้อความ${s.updatedAt ? ` · ${fmtAgo(s.updatedAt / 1000)}` : ""}`;
+      main.append(title, meta);
+      main.addEventListener("click", () => switchChatSession(s.id));
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "chat-history-del";
+      del.title = "ลบแชทนี้";
+      del.setAttribute("aria-label", "ลบแชทนี้");
+      del.textContent = "✕";
+      del.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        deleteChatSession(s.id);
+      });
+      item.append(main, del);
+      box.appendChild(item);
+    }
+  }
+
+  function switchChatSession(id) {
+    if (id === state.chat.currentId) return;
+    if (state.chat.busy) { toast("รอคำตอบเสร็จก่อนสลับแชท", true); return; }
+    saveCurrentChatSession();
+    const s = state.chat.history.find((x) => x.id === id);
+    if (!s) return;
+    state.chat.currentId = id;
+    state.chat.messages = (s.messages || []).map(cloneChatMessage);
+    state.chat.lastResponseId = null;
+    state.chat.lastPayload = null;
+    applyChatSessionSettings(s);
+    try { localStorage.setItem(CHAT_CURRENT_KEY, id); } catch {}
+    renderChatMessages();
+    renderChatHistory();
+  }
+
+  function deleteChatSession(id) {
+    if (state.chat.busy) { toast("รอคำตอบเสร็จก่อนลบแชท", true); return; }
+    if (!confirm("ลบแชทนี้ออกจากประวัติ?")) return;
+    const idx = state.chat.history.findIndex((s) => s.id === id);
+    if (idx < 0) return;
+    state.chat.history.splice(idx, 1);
+    if (state.chat.currentId === id) {
+      if (state.chat.history.length) {
+        const next = state.chat.history[0];
+        state.chat.currentId = next.id;
+        state.chat.messages = (next.messages || []).map(cloneChatMessage);
+        applyChatSessionSettings(next);
+      } else {
+        state.chat.messages = [];
+        createChatSession(false);
+      }
+      renderChatMessages();
+    }
+    saveChatSessions();
+    renderChatHistory();
+  }
+
+  function clearChatHistory() {
+    if (state.chat.busy) { toast("รอคำตอบเสร็จก่อนล้างประวัติ", true); return; }
+    if (!confirm("ล้างประวัติแชททั้งหมดในเบราว์เซอร์นี้?")) return;
+    state.chat.history = [];
+    state.chat.currentId = null;
+    state.chat.messages = [];
+    state.chat.lastResponseId = null;
+    state.chat.lastPayload = null;
+    createChatSession(false);
+    saveChatSessions();
+    renderChatMessages();
+    renderChatHistory();
+    toast("ล้างประวัติแชทแล้ว");
+  }
+
+  function renderChatAttachments() {
+    const bar = $("chatAttachBar");
+    if (!bar) return;
+    const list = state.chat.attachments || [];
+    bar.textContent = "";
+    bar.classList.toggle("hidden", !list.length);
+    list.forEach((a, idx) => {
+      const chip = document.createElement("span");
+      chip.className = "attach-chip";
+      chip.title = a.name || "";
+      if (a.type === "image") {
+        const img = document.createElement("img");
+        img.src = a.dataUrl;
+        img.alt = a.name || "image";
+        chip.appendChild(img);
+      } else {
+        const tag = document.createElement("span");
+        tag.className = "attach-tag mono";
+        tag.textContent = "TXT";
+        chip.appendChild(tag);
+      }
+      const name = document.createElement("span");
+      name.className = "attach-name";
+      name.textContent = a.name || "file";
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "attach-rm";
+      rm.title = "เอาไฟล์ออก";
+      rm.setAttribute("aria-label", "เอาไฟล์ออก");
+      rm.textContent = "✕";
+      rm.addEventListener("click", () => {
+        state.chat.attachments.splice(idx, 1);
+        renderChatAttachments();
+      });
+      chip.append(name, rm);
+      bar.appendChild(chip);
+    });
+  }
+
+  function renderAttachmentDisplay(content, attachments) {
+    if (!attachments || !attachments.length) return;
+    const box = document.createElement("div");
+    box.className = "msg-attachments";
+    for (const a of attachments) {
+      if (a.type === "image") {
+        const fig = document.createElement("figure");
+        fig.className = "msg-attach-img";
+        const img = document.createElement("img");
+        img.src = a.dataUrl;
+        img.alt = a.name || "image";
+        img.loading = "lazy";
+        img.addEventListener("click", () => window.open(a.dataUrl, "_blank", "noopener"));
+        const cap = document.createElement("figcaption");
+        cap.textContent = a.name || "image";
+        fig.append(img, cap);
+        box.appendChild(fig);
+      } else {
+        const chip = document.createElement("span");
+        chip.className = "attach-chip static";
+        const tag = document.createElement("span");
+        tag.className = "attach-tag mono";
+        tag.textContent = "TXT";
+        const name = document.createElement("span");
+        name.className = "attach-name";
+        name.textContent = a.name || "file";
+        chip.append(tag, name);
+        chip.title = String(a.text || "").slice(0, 400);
+        box.appendChild(chip);
+      }
+    }
+    content.appendChild(box);
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result || ""));
+      r.onerror = () => reject(new Error("อ่านไฟล์ไม่สำเร็จ"));
+      r.readAsDataURL(file);
+    });
+  }
+
+  async function handleChatTextFiles(fileList) {
+    for (const file of [...fileList]) {
+      if (file.size > CHAT_MAX_TEXT_BYTES) {
+        toast(`ไฟล์ ${file.name} ใหญ่เกิน 200 KB`, true);
+        continue;
+      }
+      try {
+        const text = await file.text();
+        state.chat.attachments.push({ type: "text", name: file.name, size: file.size, text: String(text || "").slice(0, CHAT_MAX_TEXT_BYTES) });
+      } catch (e) {
+        toast(`อ่านไฟล์ ${file.name} ไม่สำเร็จ: ${e.message}`, true);
+      }
+    }
+    renderChatAttachments();
+  }
+
+  async function handleChatImageFiles(fileList) {
+    for (const file of [...fileList]) {
+      if (!/^image\//.test(file.type)) { toast(`${file.name} ไม่ใช่ไฟล์รูปภาพ`, true); continue; }
+      if (file.size > CHAT_MAX_IMAGE_BYTES) { toast(`รูป ${file.name} ใหญ่เกิน 5 MB`, true); continue; }
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        state.chat.attachments.push({ type: "image", name: file.name, size: file.size, dataUrl });
+      } catch (e) {
+        toast(`อ่านรูป ${file.name} ไม่สำเร็จ: ${e.message}`, true);
+      }
+    }
+    renderChatAttachments();
+  }
+
+  function chatMessageToApi(m) {
+    const role = m.role || "user";
+    const content = String(m.content || "");
+    if (role === "assistant" || !Array.isArray(m.attachments) || !m.attachments.length) {
+      return { role, content };
+    }
+    let text = content;
+    const images = [];
+    for (const a of m.attachments) {
+      if (a.type === "image" && a.dataUrl) {
+        images.push({ type: "image_url", image_url: { url: a.dataUrl } });
+      } else if (a.type === "text") {
+        text += `\n\n[ไฟล์แนบ: ${a.name || "file"}]\n\`\`\`\n${a.text || ""}\n\`\`\``;
+      }
+    }
+    if (!images.length) return { role, content: text };
+    return { role, content: [{ type: "text", text }, ...images] };
+  }
+
+  function applyOpenWebuiVisibility() {
+    const chk = $("hideOpenWebuiChk");
+    let hide = false;
+    try { hide = localStorage.getItem("lmstudio.hideOpenwebui") === "1"; } catch {}
+    if (chk) chk.checked = hide;
+    for (const id of ["openWebuiBtn", "heroOpenWebui"]) {
+      const el = $(id);
+      if (el) el.classList.toggle("hidden", hide);
+    }
+    const panel = $("owuiPanel");
+    if (panel) panel.classList.toggle("hidden", hide);
+  }
+
+  function initChatHistory() {
+    loadChatSessions();
+    const s = currentChatSession();
+    state.chat.messages = (s && s.messages ? s.messages : []).map(cloneChatMessage);
+    applyChatSessionSettings(s);
+    state.chat.attachments = [];
+    applyOpenWebuiVisibility();
+    renderChatAttachments();
+    renderChatHistory();
+    renderChatMessages();
+  }
+
+  function appendMessage(role, text, opts = {}) {
     hideChatEmpty();
     const log = $("chatLog");
     const wrap = document.createElement("div");
     wrap.className = `msg ${role}`;
+    if (opts.index != null) wrap.dataset.index = String(opts.index);
 
     const avatar = document.createElement("div");
     avatar.className = `msg-avatar ${role}`;
@@ -2294,7 +2717,7 @@
     name.textContent = CHAT_ROLE_LABEL[role] || role;
     const time = document.createElement("span");
     time.className = "msg-time";
-    time.textContent = chatTimeLabel();
+    time.textContent = opts.time || chatTimeLabel();
     head.append(name, time);
 
     const body = document.createElement("div");
@@ -2302,31 +2725,184 @@
     body.textContent = text;
 
     content.append(head, body);
+    renderAttachmentDisplay(content, opts.attachments);
 
     if (role === "assistant") {
       wrap.classList.add("streaming");
-      const actions = document.createElement("div");
-      actions.className = "msg-actions";
-      const copy = document.createElement("button");
-      copy.type = "button";
-      copy.className = "msg-action";
-      copy.textContent = "คัดลอก";
-      copy.addEventListener("click", () => {
-        copyText(body.textContent || "");
-        toast("คัดลอกข้อความแล้ว");
-      });
-      actions.appendChild(copy);
-      content.appendChild(actions);
+      if (opts.index != null) {
+        attachChatActions(wrap, opts.index);
+      } else {
+        const actions = document.createElement("div");
+        actions.className = "msg-actions";
+        const copy = document.createElement("button");
+        copy.type = "button";
+        copy.className = "msg-action";
+        copy.textContent = "คัดลอก";
+        copy.addEventListener("click", () => {
+          copyText(body.textContent || "");
+          toast("คัดลอกข้อความแล้ว");
+        });
+        actions.appendChild(copy);
+        content.appendChild(actions);
+      }
+    } else if (opts.index != null) {
+      attachChatActions(wrap, opts.index);
     }
 
     wrap.append(avatar, content);
     log.appendChild(wrap);
-    scrollChatToEnd();
+    if (!opts.noScroll) scrollChatToEnd();
     return body;
   }
 
+  function attachChatActions(wrap, index) {
+    if (!wrap || wrap.querySelector(".msg-actions")) return;
+    const msg = state.chat.messages[index];
+    const content = wrap.querySelector(".msg-content");
+    if (!msg || !content) return;
+    const actions = document.createElement("div");
+    actions.className = "msg-actions";
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "msg-action";
+    copy.textContent = "คัดลอก";
+    copy.addEventListener("click", () => {
+      copyText(msg.content || "");
+      toast("คัดลอกข้อความแล้ว");
+    });
+    actions.appendChild(copy);
+    if (msg.role === "user") {
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "msg-action";
+      edit.textContent = "แก้ไข";
+      edit.addEventListener("click", () => startEditMessage(index, wrap));
+      actions.appendChild(edit);
+      if (index === state.chat.messages.length - 1) {
+        const regen = document.createElement("button");
+        regen.type = "button";
+        regen.className = "msg-action";
+        regen.textContent = "สร้างใหม่";
+        regen.addEventListener("click", () => regenerateFrom(index));
+        actions.appendChild(regen);
+      }
+    } else if (msg.role === "assistant") {
+      const regen = document.createElement("button");
+      regen.type = "button";
+      regen.className = "msg-action";
+      regen.textContent = "สร้างใหม่";
+      regen.addEventListener("click", () => regenerateFrom(index));
+      actions.appendChild(regen);
+    }
+    content.appendChild(actions);
+  }
+
+  function startEditMessage(index, wrap) {
+    if (state.chat.busy) { toast("รอคำตอบเสร็จก่อนแก้ข้อความ", true); return; }
+    const msg = state.chat.messages[index];
+    const body = wrap.querySelector(".msg-body");
+    const content = wrap.querySelector(".msg-content");
+    if (!msg || !body || !content) return;
+    const editor = document.createElement("textarea");
+    editor.className = "input msg-edit-input";
+    editor.rows = Math.min(8, Math.max(2, String(msg.content || "").split("\n").length + 1));
+    editor.value = msg.content || "";
+    const bar = document.createElement("div");
+    bar.className = "msg-edit-bar";
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "btn small";
+    save.textContent = "บันทึกและส่งใหม่";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn ghost small";
+    cancel.textContent = "ยกเลิก";
+    const oldActions = content.querySelector(".msg-actions");
+    if (oldActions) oldActions.classList.add("hidden");
+    body.classList.add("hidden");
+    cancel.addEventListener("click", () => {
+      editor.remove();
+      bar.remove();
+      body.classList.remove("hidden");
+      oldActions?.classList.remove("hidden");
+    });
+    save.addEventListener("click", async () => {
+      const next = editor.value.trim();
+      if (!next) { toast("ข้อความว่าง", true); return; }
+      msg.content = next;
+      state.chat.messages = state.chat.messages.slice(0, index + 1);
+      editor.remove();
+      bar.remove();
+      renderChatMessages();
+      saveCurrentChatSession();
+      await runChatCompletion();
+    });
+    body.after(editor);
+    editor.after(bar);
+    editor.focus();
+    editor.setSelectionRange(editor.value.length, editor.value.length);
+  }
+
+  function regenerateFrom(index) {
+    if (state.chat.busy) { toast("รอคำตอบเสร็จก่อนสร้างใหม่", true); return; }
+    const msg = state.chat.messages[index];
+    if (!msg) return;
+    state.chat.messages = state.chat.messages.slice(0, msg.role === "assistant" ? index : index + 1);
+    while (state.chat.messages.length && state.chat.messages[state.chat.messages.length - 1].role !== "user") {
+      state.chat.messages.pop();
+    }
+    if (!state.chat.messages.length) {
+      toast("ไม่พบข้อความผู้ใช้ให้สร้างใหม่", true);
+      renderChatMessages();
+      return;
+    }
+    renderChatMessages();
+    saveCurrentChatSession();
+    runChatCompletion();
+  }
+
+  function renderChatMessages() {
+    const log = $("chatLog");
+    if (!log) return;
+    log.textContent = "";
+    state.chat.currentBody = null;
+    state.chat.currentReasoning = null;
+    state.chat.currentReasoningDetails = null;
+    state.chat.currentReasoningSummary = null;
+    state.chat.currentText = "";
+    const messages = state.chat.messages || [];
+    if (!messages.length) {
+      showChatEmpty();
+      updateChatScrollBtn();
+      return;
+    }
+    hideChatEmpty();
+    messages.forEach((m, idx) => {
+      const body = appendMessage(m.role, m.content || "", {
+        index: idx,
+        attachments: m.attachments,
+        noScroll: true,
+        time: m.time || "",
+      });
+      if (m.role === "assistant") {
+        try { renderMessageBody(body, m.content || ""); } catch {}
+        const wrap = body.closest(".msg");
+        if (wrap) wrap.classList.remove("streaming");
+      }
+    });
+    scrollChatToEnd(true);
+    updateChatScrollBtn();
+  }
+
   function newChat() {
+    if (state.chat.busy) {
+      if (state.chat.controller) { try { state.chat.controller.abort(); } catch {} }
+      toast("หยุดคำตอบแล้ว — กด New chat อีกครั้งเพื่อเริ่มแชทใหม่");
+      return;
+    }
+    saveCurrentChatSession();
     state.chat.messages = [];
+    state.chat.attachments = [];
     state.chat.lastResponseId = null;
     state.chat.lastPayload = null;
     state.chat.currentBody = null;
@@ -2337,12 +2913,24 @@
     state.chat.usage = null;
     state.chat.timings = null;
     state.chat.pinned = true;
+    const cur = currentChatSession();
+    if (cur && !(cur.messages || []).length) {
+      cur.title = "แชทใหม่";
+      cur.settings = {};
+      cur.updatedAt = Date.now();
+    } else {
+      createChatSession(false);
+    }
+    saveChatSessions();
     const log = $("chatLog");
     if (log) log.textContent = "";
+    renderChatAttachments();
     showChatEmpty();
     updateChatScrollBtn();
     resetChatStats();
     updateChatRequestPreview({});
+    renderChatHistory();
+    if ($("chatInput")) $("chatInput").focus();
   }
 
   function resetChatStats() {
@@ -2508,15 +3096,36 @@
     if (state.chat.busy) return;
     const model = $("chatModel").value;
     const input = $("chatInput").value.trim();
+    const attachments = (state.chat.attachments || []).slice();
     if (!model) { toast("เลือกโมเดลก่อน", true); return; }
-    if (!input) return;
+    if (!input && !attachments.length) return;
+    const hasImage = attachments.some((a) => a.type === "image");
+    const content = input || (hasImage ? "อธิบายรูปที่แนบให้หน่อย" : "สรุปเนื้อหาไฟล์แนบให้หน่อย");
+    const userMsg = { role: "user", content, attachments };
+    state.chat.messages.push(userMsg);
+    state.chat.attachments = [];
+    renderChatAttachments();
+    $("chatInput").value = "";
+    $("chatInput").style.height = "";
+    renderChatMessages();
+    saveCurrentChatSession();
+    await runChatCompletion();
+  }
+
+  async function runChatCompletion() {
+    if (state.chat.busy) return;
+    const model = $("chatModel").value || ($("chatModelQuick") ? $("chatModelQuick").value : "");
+    if (!model) { toast("เลือกโมเดลก่อน", true); return; }
+    const history = (state.chat.messages || []).slice();
+    if (!history.length || history[history.length - 1].role !== "user") {
+      toast("ไม่มีข้อความผู้ใช้ให้ส่ง", true);
+      return;
+    }
 
     state.chat.busy = true;
     $("chatSend").disabled = true;
     $("chatSend2").disabled = true;
     $("chatStop").disabled = false;
-    $("chatInput").value = "";
-    $("chatInput").style.height = "";
     $("chatPhase").textContent = "starting…";
     $("chatInstance").textContent = model;
     resetChatStats();
@@ -2524,10 +3133,6 @@
     $("statLoad").textContent = "auto-load…";
 
     state.chat.pinned = true;
-    appendMessage("user", input);
-    const prior = state.chat.messages.slice();
-    const userMsg = { role: "user", content: input };
-    state.chat.messages.push(userMsg);
     state.chat.currentBody = null;
     state.chat.currentReasoning = null;
     state.chat.currentReasoningDetails = null;
@@ -2545,7 +3150,7 @@
     const payloadMessages = [];
     const sys = $("chatSystem").value.trim();
     if (sys) payloadMessages.push({ role: "system", content: sys });
-    payloadMessages.push(...prior, userMsg);
+    for (const m of history) payloadMessages.push(chatMessageToApi(m));
 
     const payload = {
       model,
@@ -2633,35 +3238,19 @@
       const assistantText = state.chat.currentText || state.chat.currentBody?.textContent || "";
       const reasoningText = state.chat.currentReasoning?.textContent || "";
 
-      if (state.chat.currentBody) {
-        try { renderMessageBody(state.chat.currentBody, assistantText); } catch {}
-        const wrap = state.chat.currentBody.closest(".msg");
-        if (wrap) wrap.classList.remove("streaming");
-      }
-      if (state.chat.currentReasoningDetails) {
-        state.chat.currentReasoningDetails.open = false;
-        if (state.chat.currentReasoningSummary) {
-          state.chat.currentReasoningSummary.textContent =
-            `กระบวนการคิด · ${fmtNum(reasoningText.length)} ตัวอักษร`;
-        }
-      }
-
       if (assistantText) {
         state.chat.messages.push({ role: "assistant", content: assistantText });
-      } else if (errorPhase || stopped) {
-        // No assistant output — don't keep an unanswered user turn in history.
-        if (reasoningText) {
-          state.chat.messages.push({ role: "assistant", content: `(${reasoningText})` });
-        } else {
-          const last = state.chat.messages[state.chat.messages.length - 1];
-          if (last && last.role === "user") state.chat.messages.pop();
-        }
+      } else if (reasoningText) {
+        state.chat.messages.push({ role: "assistant", content: `(${reasoningText})` });
       }
       state.chat.busy = false;
       state.chat.controller = null;
       $("chatSend").disabled = false;
       $("chatSend2").disabled = false;
       $("chatStop").disabled = true;
+      saveCurrentChatSession();
+      renderChatMessages();
+      renderChatHistory();
       scrollChatToEnd(true);
       refreshStatus();
       if (state.activeTab === "api") loadUsage();
@@ -3778,6 +4367,7 @@
       const res = await api("/api/images/models");
       state.images.models = res.models || [];
       state.images.dir = res.checkpoints_dir || "";
+      populateImageLibModels();
       setBadge(
         $("imgStatus"),
         res.ok ? `ComfyUI: online · ${state.images.models.length} model(s)` : `ComfyUI: offline`,
@@ -3858,17 +4448,218 @@
 
   async function deleteGalleryImage(name) {
     if (!name) return;
-    if (!confirm(`ลบรูป “${name}” ออกจากแกลเลอรีและดิสก์ถาวร?\n\nไม่สามารถกู้คืนได้`)) return;
+    const ok = await uiConfirm({
+      title: "ลบรูปภาพ",
+      message: `ลบรูป “${name}” ออกจากแกลเลอรีและดิสก์ถาวร?`,
+      detail: "ไม่สามารถกู้คืนได้",
+      confirmText: "ลบรูป",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       const res = await api("/api/images/delete-file", {
         method: "POST",
         body: JSON.stringify({ name }),
       });
-      toast(`ลบรูปแล้ว · คืนพื้นที่ ${res.freed_gb ?? "?"} GB`);
-      await loadImages();
+      toast(`ลบรูปแล้ว · คืนพื้นที่ ${fmtBytes(res.freed_bytes || 0)}`);
+      await Promise.all([loadImages(), loadImageLibrary(true), loadImageLibraryStats()]);
     } catch (e) {
       toast(`ลบรูปไม่สำเร็จ: ${e.message}`, true);
     }
+  }
+
+  // ------------------------------------------------------------------ image library
+  let imgLibSearchTimer = null;
+  let imgLibObserver = null;
+
+  async function loadImageLibraryStats() {
+    const badge = $("imgLibStatsBadge");
+    const meta = $("imgLibMeta");
+    try {
+      const s = await api("/api/images/library/stats");
+      state.images.library.stats = s;
+      const files = Number(s.files) || 0;
+      setBadge(badge, `${files} ไฟล์`, "up");
+      if (meta) {
+        meta.textContent = `คลังรูปในเครื่อง · ${Number(s.entries) || 0} ชุด · ${fmtBytes(Number(s.total_bytes) || 0)}${s.dir ? ` · ${s.dir}` : ""}`;
+      }
+    } catch (e) {
+      setBadge(badge, "โหลดไม่ได้", "down");
+      if (meta) meta.textContent = `โหลดสถิติคลังรูปไม่สำเร็จ: ${e.message}`;
+    }
+  }
+
+  function populateImageLibModels() {
+    const sel = $("imgLibModel");
+    if (!sel) return;
+    const prev = sel.value;
+    sel.textContent = "";
+    const all = document.createElement("option");
+    all.value = "";
+    all.textContent = "ทุกโมเดล";
+    sel.appendChild(all);
+    for (const m of state.images.models || []) {
+      const name = m.id || m.name || "";
+      if (!name) continue;
+      const o = document.createElement("option");
+      o.value = name;
+      o.textContent = m.name || name;
+      sel.appendChild(o);
+    }
+    if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  }
+
+  async function loadImageLibrary(reset = false) {
+    const lib = state.images.library;
+    const box = $("imgLibraryGrid");
+    if (!box) return;
+    if (reset) {
+      if (lib.loading) {
+        lib.pendingReset = true;
+        return;
+      }
+      lib.offset = 0;
+      lib.items = [];
+      lib.hasMore = false;
+      box.innerHTML = `<p class="muted">กำลังโหลด…</p>`;
+    } else if (lib.loading) {
+      return;
+    }
+    lib.loading = true;
+    lib.q = ($("imgLibSearch")?.value || "").trim();
+    lib.model = $("imgLibModel")?.value || "";
+    lib.limit = Number($("imgLibLimit")?.value) || 24;
+    const params = new URLSearchParams({
+      limit: String(lib.limit),
+      offset: String(reset ? 0 : lib.items.length),
+    });
+    if (lib.q) params.set("q", lib.q);
+    if (lib.model) params.set("model", lib.model);
+    updateImageLibraryFooter();
+    try {
+      const res = await api(`/api/images/library?${params.toString()}`);
+      const items = Array.isArray(res.items) ? res.items : [];
+      lib.total = Number(res.total) || 0;
+      lib.items = reset ? items : lib.items.concat(items);
+      lib.offset = lib.items.length;
+      lib.hasMore = lib.items.length < lib.total && items.length > 0;
+      renderImageLibrary();
+    } catch (e) {
+      if (reset) box.innerHTML = `<p class="muted">โหลดคลังรูปไม่สำเร็จ: ${esc(e.message)}</p>`;
+      else toast(`โหลดคลังรูปเพิ่มไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      lib.loading = false;
+      updateImageLibraryFooter();
+      if (lib.pendingReset) {
+        lib.pendingReset = false;
+        loadImageLibrary(true);
+      }
+    }
+  }
+
+  function updateImageLibraryFooter() {
+    const lib = state.images.library;
+    const more = $("imgLibLoadMore");
+    const loaded = $("imgLibLoaded");
+    const sentinel = $("imgLibSentinel");
+    const loadedFiles = (lib.items || []).reduce((n, it) => n + (it.files?.length || 0), 0);
+    if (loaded) {
+      loaded.textContent = lib.loading
+        ? "กำลังโหลด…"
+        : `${loadedFiles} รูป · ${(lib.items || []).length}/${lib.total || 0} ชุด`;
+    }
+    if (more) {
+      more.disabled = lib.loading || !lib.hasMore;
+      more.classList.toggle("hidden", !lib.hasMore);
+    }
+    if (sentinel) sentinel.classList.toggle("hidden", !lib.hasMore);
+  }
+
+  function renderImageLibrary() {
+    const box = $("imgLibraryGrid");
+    if (!box) return;
+    const lib = state.images.library;
+    const items = lib.items || [];
+    updateImageLibraryFooter();
+    if (!items.length) {
+      box.innerHTML = lib.q || lib.model
+        ? `<p class="muted">ไม่พบรูปที่ตรงกับตัวกรอง</p>`
+        : `<p class="muted">ยังไม่มีรูปในคลัง — รูปที่สร้างจะแสดงที่นี่</p>`;
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      for (const f of item.files || []) {
+        const fig = document.createElement("figure");
+        fig.className = "gallery-item library-item";
+        const img = document.createElement("img");
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.src = f.url;
+        img.alt = item.prompt || "generated image";
+        img.addEventListener("click", () => window.open(f.url, "_blank", "noopener"));
+        const cap = document.createElement("figcaption");
+        const model = String(item.unet || item.model || "").replace(/\.(safetensors|ckpt|gguf)$/i, "") || "ไม่ทราบโมเดล";
+        const badgeLine = document.createElement("span");
+        badgeLine.className = "lib-badges";
+        const arch = document.createElement("span");
+        arch.className = "badge";
+        arch.textContent = item.arch === "flux3" ? "FLUX.3" : "SDXL";
+        badgeLine.appendChild(arch);
+        if (item.lora) {
+          const lora = document.createElement("span");
+          lora.className = "badge";
+          lora.textContent = `LoRA · ${String(item.lora).replace(/\.(safetensors|ckpt)$/i, "")}`;
+          badgeLine.appendChild(lora);
+        }
+        if (item.source_image) {
+          const edit = document.createElement("span");
+          edit.className = "badge";
+          edit.textContent = "img2img";
+          badgeLine.appendChild(edit);
+        }
+        const meta = document.createElement("div");
+        meta.className = "lib-meta-line";
+        meta.textContent = `${model} · ${item.width || "?"}×${item.height || "?"} · ${item.steps ?? "?"} steps · seed ${item.seed ?? "?"}`;
+        const prompt = document.createElement("div");
+        prompt.className = "lib-prompt";
+        prompt.textContent = item.prompt || "";
+        prompt.title = item.prompt || "";
+        const time = document.createElement("div");
+        time.className = "lib-time muted";
+        time.textContent = item.created ? fmtAgo(item.created) : "";
+        const actions = document.createElement("div");
+        actions.className = "lib-actions";
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "btn ghost small";
+        copyBtn.textContent = "คัดลอก prompt";
+        copyBtn.addEventListener("click", () => copyText(item.prompt || ""));
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn danger-ghost small";
+        delBtn.textContent = "ลบรูป";
+        delBtn.addEventListener("click", () => deleteGalleryImage(f.name));
+        actions.append(copyBtn, delBtn);
+        cap.append(badgeLine, meta, prompt, time, actions);
+        fig.append(img, cap);
+        frag.appendChild(fig);
+      }
+    }
+    box.textContent = "";
+    box.append(frag);
+  }
+
+  function observeLibSentinel() {
+    const sentinel = $("imgLibSentinel");
+    if (!sentinel || !("IntersectionObserver" in window)) return;
+    if (imgLibObserver) imgLibObserver.disconnect();
+    imgLibObserver = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      const lib = state.images.library;
+      if (lib.hasMore && !lib.loading) loadImageLibrary(false);
+    }, { rootMargin: "300px 0px" });
+    imgLibObserver.observe(sentinel);
   }
 
   function openImageDownloads() {
@@ -4174,25 +4965,56 @@
     $("imgGenerate").textContent = "กำลังสร้าง…";
     $("imgResult").classList.add("hidden");
     setBadge($("imgStatus"), "ComfyUI: กำลังสร้างรูป…", "warn");
-    try {
-      const res = await api("/api/images/generate", {
-        method: "POST",
-        body: JSON.stringify(body),
-      });
-      toast(`สร้างรูปเสร็จ ${res.files?.length || 0} รูป`);
+    const showResult = (lines) => {
       const out = $("imgResult");
-      out.textContent = JSON.stringify(
-        { model: res.model, seed: res.seed, steps: res.steps, files: res.files },
-        null,
-        2
-      );
+      if (!out) return;
+      out.textContent = lines.join("\n");
       out.classList.remove("hidden");
+    };
+    const postGenerate = (payload) => api("/api/images/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    try {
+      let res;
+      try {
+        res = await postGenerate(body);
+      } catch (e) {
+        if (e.status === 409 && e.body?.can_swap) {
+          const b = e.body || {};
+          const detailParts = [b.hint, b.error].filter(Boolean);
+          if (b.estimate?.peak_gb != null) detailParts.push(`ต้องใช้ VRAM เพิ่มประมาณ ${b.estimate.peak_gb} GB`);
+          else if (b.estimate?.peak_bytes != null) detailParts.push(`ต้องใช้ประมาณ ${fmtBytes(Number(b.estimate.peak_bytes) || 0)}`);
+          const ok = await uiConfirm({
+            title: "ต้องสลับโมเดลก่อนสร้างรูป",
+            message: "RAM/VRAM ไม่พอสำหรับโมเดลภาพพร้อมโมเดลที่โหลดอยู่",
+            detail: detailParts.join("\n"),
+            confirmText: "สลับและสร้างรูป",
+          });
+          if (!ok) {
+            toast("ยกเลิกแล้ว");
+            return;
+          }
+          res = await postGenerate({ ...body, auto_unload: true });
+        } else if (e.status === 507) {
+          throw new Error(`RAM/VRAM ไม่พอ: ${e.message}`);
+        } else {
+          throw e;
+        }
+      }
+      toast(`สร้างรูปเสร็จ ${res.files?.length || 0} รูป`);
+      const lines = [
+        `โมเดล: ${res.model || body.model || "flux3"}`,
+        `Seed: ${res.seed ?? body.seed ?? "random"}`,
+        `Steps: ${res.steps ?? body.steps}`,
+        `ไฟล์: ${(res.files || []).length} รูป`,
+      ];
+      showResult(lines);
       await loadImages();
+      await Promise.all([loadImageLibrary(true), loadImageLibraryStats()]);
     } catch (e) {
       toast(`สร้างรูปไม่สำเร็จ: ${e.message}`, true);
-      const out = $("imgResult");
-      out.textContent = e.message;
-      out.classList.remove("hidden");
+      showResult([`ไม่สำเร็จ: ${e.message}`]);
     } finally {
       state.images.busy = false;
       $("imgGenerate").disabled = false;
@@ -5507,6 +6329,21 @@
     $("imgFree").addEventListener("click", freeImageVram);
     $("imgSync").addEventListener("click", syncOpenWebUI);
 
+    $("imgLibRefresh")?.addEventListener("click", () => { loadImageLibrary(true); loadImageLibraryStats(); });
+    $("imgLibSearch")?.addEventListener("input", () => {
+      clearTimeout(imgLibSearchTimer);
+      imgLibSearchTimer = setTimeout(() => loadImageLibrary(true), 300);
+    });
+    $("imgLibModel")?.addEventListener("change", () => loadImageLibrary(true));
+    $("imgLibLimit")?.addEventListener("change", () => loadImageLibrary(true));
+    $("imgLibClear")?.addEventListener("click", () => {
+      if ($("imgLibSearch")) $("imgLibSearch").value = "";
+      if ($("imgLibModel")) $("imgLibModel").value = "";
+      loadImageLibrary(true);
+    });
+    $("imgLibLoadMore")?.addEventListener("click", () => loadImageLibrary(false));
+    observeLibSentinel();
+
     $("chatSend").addEventListener("click", sendChat);
     $("chatSend2").addEventListener("click", sendChat);
     $("chatStop").addEventListener("click", stopChat);
@@ -5538,18 +6375,32 @@
         sendChat();
       });
     });
-    $("chatModel").addEventListener("change", () => {
-      const m = modelByKey($("chatModel").value);
-      if (m?.max_context_length) {
-        $("chatContext").value = clamp(Math.min(Number(m.max_context_length), 8192), 128, 1048576);
-      }
-      state.chat.lastResponseId = null;
-    });
+    $("chatModel").addEventListener("change", () => syncChatModelFrom($("chatModel"), $("chatModelQuick")));
+    $("chatModelQuick")?.addEventListener("change", () => syncChatModelFrom($("chatModelQuick"), $("chatModel")));
     $("chatModelSettings").addEventListener("click", () => {
       const m = modelByKey($("chatModel").value);
       if (m) openModelSettings(m);
     });
     $("chatCopyCurl").addEventListener("click", chatCurl);
+    $("chatHistoryClear")?.addEventListener("click", clearChatHistory);
+    $("hideOpenWebuiChk")?.addEventListener("change", () => {
+      try { localStorage.setItem("lmstudio.hideOpenwebui", $("hideOpenWebuiChk").checked ? "1" : "0"); } catch {}
+      applyOpenWebuiVisibility();
+    });
+    $("chatAttachTextBtn")?.addEventListener("click", () => $("chatTextFiles")?.click());
+    $("chatAttachImageBtn")?.addEventListener("click", () => $("chatImageFiles")?.click());
+    $("chatTextFiles")?.addEventListener("change", async () => {
+      const input = $("chatTextFiles");
+      const files = input.files ? [...input.files] : [];
+      input.value = "";
+      if (files.length) await handleChatTextFiles(files);
+    });
+    $("chatImageFiles")?.addEventListener("change", async () => {
+      const input = $("chatImageFiles");
+      const files = input.files ? [...input.files] : [];
+      input.value = "";
+      if (files.length) await handleChatImageFiles(files);
+    });
 
     $("hfSearchBtn").addEventListener("click", hfSearch);
     document.querySelectorAll("#hfKind .seg-btn").forEach((b) => {
@@ -5699,6 +6550,7 @@
       if (el) el.href = webuiUrl;
     }
     setHfKind(state.hf.kind);
+    initChatHistory();
     let savedTab = null;
     try { savedTab = localStorage.getItem("lmstudio.tab"); } catch {}
     const initial = ["overview", "models", "chat", "images", "downloads", "api", "logs", "terminal", "setup", "settings"].includes(savedTab) ? savedTab : "overview";

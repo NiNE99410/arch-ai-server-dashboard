@@ -262,6 +262,14 @@
   <section id="tab-chat" class="tab-panel">
     <div class="chat-layout">
       <aside class="panel chat-side">
+        <div class="chat-history">
+          <div class="chat-history-head">
+            <h2>ประวัติแชท</h2>
+            <button id="chatHistoryClear" class="btn ghost small" type="button">ล้างประวัติ</button>
+          </div>
+          <div id="chatHistoryList" class="chat-history-list"><p class="muted small">ยังไม่มีประวัติ</p></div>
+        </div>
+        <hr class="sep" style="margin:12px 0">
         <h2>Playground</h2>
         <label class="field">
           <span>Model</span>
@@ -324,6 +332,9 @@
             </label>
           </div>
         </details>
+        <label class="check chat-owui-toggle" title="ซ่อนปุ่ม/link และการ์ดตั้งค่า Open WebUI">
+          <input id="hideOpenWebuiChk" type="checkbox"> ซ่อน Open WebUI
+        </label>
         <div class="quick">
           <button id="chatNew" class="btn ghost" type="button">New chat</button>
           <button id="chatBenchmark" class="btn ghost" type="button" title="รัน prompt มาตรฐานและวัด TTFT / tok/s / peak VRAM"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg> Run Benchmark</button>
@@ -350,6 +361,7 @@
               </div>
             </div>
             <div class="chat-actions">
+              <select id="chatModelQuick" class="input chat-model-quick" title="สลับโมเดล" aria-label="สลับโมเดล"></select>
               <button id="chatSend" class="btn" type="button">Generate</button>
               <button id="chatStop" class="btn danger" type="button" disabled>Stop</button>
             </div>
@@ -404,7 +416,12 @@
           <button id="chatScrollBtn" class="chat-scroll-btn hidden" type="button" title="ไปข้อความล่าสุด" aria-label="ไปข้อความล่าสุด">↓</button>
 
           <div class="composer-wrap">
+            <div id="chatAttachBar" class="chat-attach-bar hidden"></div>
             <div class="composer">
+              <button id="chatAttachTextBtn" class="btn ghost small composer-attach" type="button" title="แนบไฟล์ข้อความ" aria-label="แนบไฟล์ข้อความ">📄</button>
+              <button id="chatAttachImageBtn" class="btn ghost small composer-attach" type="button" title="แนบรูปภาพ" aria-label="แนบรูปภาพ">🖼</button>
+              <input id="chatTextFiles" class="hidden" type="file" multiple accept=".txt,.md,.json,.csv,.log,.js,.ts,.py,.html,.css,.xml,.yaml,.yml,.ini,.sh,.sql">
+              <input id="chatImageFiles" class="hidden" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif">
               <textarea id="chatInput" class="input" rows="1" placeholder="พิมพ์ข้อความ… (Enter ส่ง, Shift+Enter ขึ้นบรรทัดใหม่)"></textarea>
               <button id="chatSend2" class="btn send" type="button" title="ส่งข้อความ (Enter)">
                 <span class="send-label">ส่ง</span><span class="send-arrow" aria-hidden="true">↑</span>
@@ -435,6 +452,40 @@
 
   <!-- ================= IMAGES ================= -->
   <section id="tab-images" class="tab-panel">
+    <div class="panel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>Image Library <span id="imgLibStatsBadge" class="badge">…</span></h2>
+          <p class="muted small" id="imgLibMeta">กำลังโหลดคลังรูป…</p>
+        </div>
+        <div class="toolbar">
+          <button class="btn ghost small" id="imgLibRefresh" type="button">Refresh</button>
+        </div>
+      </div>
+      <div class="lib-toolbar">
+        <input id="imgLibSearch" class="input" type="search" placeholder="ค้นหา prompt / โมเดล / LoRA…" aria-label="ค้นหาในคลังรูป">
+        <select id="imgLibModel" class="input" aria-label="กรองตามโมเดล">
+          <option value="">ทุกโมเดล</option>
+        </select>
+        <select id="imgLibLimit" class="input" aria-label="จำนวนต่อหน้า">
+          <option value="12">12 / หน้า</option>
+          <option value="24" selected>24 / หน้า</option>
+          <option value="48">48 / หน้า</option>
+          <option value="96">96 / หน้า</option>
+        </select>
+        <button class="btn ghost small" id="imgLibClear" type="button">ล้างตัวกรอง</button>
+      </div>
+      <div id="imgLibraryGrid" class="gallery-grid library-grid">
+        <p class="muted">กำลังโหลด…</p>
+      </div>
+      <div id="imgLibSentinel" class="lib-sentinel" aria-hidden="true"></div>
+      <div class="quick">
+        <button class="btn ghost" id="imgLibLoadMore" type="button">โหลดเพิ่ม</button>
+        <span id="imgLibLoaded" class="muted small"></span>
+      </div>
+    </div>
+
+    <div id="imgLegacyWrap" class="hidden">
     <div class="panel">
       <div class="panel-head wrap">
         <h2>สร้างรูปภาพ <span id="imgStatus" class="badge down">ComfyUI: ?</span></h2>
@@ -646,6 +697,7 @@
       </div>
 
       <div id="imgComponentsList" class="hf-files"></div>
+    </div>
     </div>
   </section>
 
@@ -1190,7 +1242,7 @@
       <p class="hint" id="diskCacheHint"></p>
     </div>
 
-    <div class="panel">
+    <div class="panel" id="owuiPanel">
       <div class="panel-head wrap">
         <h2>Open WebUI — สร้างรูปภาพ</h2>
         <span id="owImagesStatus" class="badge">…</span>
