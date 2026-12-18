@@ -8463,6 +8463,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.redirect("/login")
             return
 
+        if path == "/api/setup/status":
+            # Available in both states: before setup (first-run gate above)
+            # and after setup (authenticated Setup tab refresh).
+            self.handle_setup_status()
+            return
         if path == "/api/terminal/ws":
             self.handle_terminal_ws(qs)
             return
