@@ -2,16 +2,24 @@
 # =============================================================================
 # Arch AI Server Dashboard — one-command installer
 # =============================================================================
-#   ./install.sh                     # full install (asks for sudo once)
+#   ./install.sh                     # essentials auto + interactive chooser for 5 optional components
 #   ./install.sh --dry-run           # show every action, change nothing
 #   ./install.sh --mock-gpu          # VM/GPU-less test: fake nvidia-smi (NVIDIA)
 #   ./install.sh --mock-gpu=AMD      # fake a different vendor
 #   ./install.sh --skip-llama-cpp    # reuse an existing llama-server build
+#   ./install.sh --with-ollama       # also install Ollama
 #   ./install.sh --with-openwebui    # also install Open WebUI (docker)
 #   ./install.sh --with-comfyui      # also install ComfyUI (venv)
 #   ./install.sh --with-openrgb      # also install OpenRGB (RGB lighting control)
 #   ./install.sh --with-strata       # also install/update Strata Terminal (no model load)
-#   ./install.sh --without-openwebui --without-comfyui --without-openrgb --without-strata   # defaults: all off
+#   ./install.sh --without-ollama --without-openwebui --without-comfyui --without-openrgb --without-strata
+#                                    # explicit choices skip the interactive optional-component menu
+#
+# Essentials are always installed automatically without asking: base packages,
+# Python/venv, GPU drivers/CUDA, llama.cpp + llama-swap, dashboard/deps, and
+# headless networking. Interactive runs without any --with-* / --without-* flag
+# ask ONLY about the 5 optional components above (whiptail/dialog or a numeric
+# bash menu), then show a short summary before starting.
 #
 # One-liner from a private repo:
 #   read -rsp 'GitHub token: ' GH_TOKEN && echo && \
@@ -23,7 +31,7 @@
 #   DASHBOARD_USER=youruser        INSTALL_DIR=~/local-ai-headless
 #   REPO_URL=git@github.com:NiNE99410/arch-ai-server-dashboard.git
 #   SKIP_LLAMA_CPP=1               COOKIE_SECURE=false
-#   INSTALL_OPENWEBUI=0|1          INSTALL_COMFYUI=0|1   (optional components)
+#   INSTALL_OLLAMA=0|1             INSTALL_OPENWEBUI=0|1   INSTALL_COMFYUI=0|1   (optional components)
 #   INSTALL_OPENRGB=0|1            (optional RGB lighting via OpenRGB)
 #   INSTALL_STRATA=0|1             STRATA_PORT=8080   STRATA_BIN=~/.local/bin/strata
 #   COMFYUI_DIR=~/model local ai/ComfyUI
@@ -43,6 +51,14 @@ MOCK_GPU_TYPE="${MOCK_GPU_TYPE:-}"
 SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-0}"
 ASSUME_YES="${ASSUME_YES:-0}"
 # Optional components: OFF by default so the installer never forces them.
+# Remember whether the caller already chose explicitly via env or flags; only
+# a fully interactive run with no explicit optional choices gets the menu.
+OPTIONAL_EXPLICIT=0
+for _opt_var in INSTALL_OLLAMA INSTALL_OPENWEBUI INSTALL_COMFYUI INSTALL_OPENRGB INSTALL_STRATA; do
+  case "${!_opt_var+x}" in x) OPTIONAL_EXPLICIT=1 ;; esac
+done
+unset _opt_var
+INSTALL_OLLAMA="${INSTALL_OLLAMA:-0}"
 INSTALL_OPENWEBUI="${INSTALL_OPENWEBUI:-0}"
 INSTALL_COMFYUI="${INSTALL_COMFYUI:-0}"
 INSTALL_OPENRGB="${INSTALL_OPENRGB:-0}"
@@ -65,14 +81,16 @@ while [ $# -gt 0 ]; do
     --mock-gpu=*)  MOCK_GPU_TYPE="${1#*=}"; SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-1}" ;;
     --cpu)         MOCK_GPU_TYPE=CPU; SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-1}" ;;
     --skip-llama-cpp) SKIP_LLAMA_CPP=1 ;;
-    --with-openwebui) INSTALL_OPENWEBUI=1 ;;
-    --without-openwebui) INSTALL_OPENWEBUI=0 ;;
-    --with-comfyui) INSTALL_COMFYUI=1 ;;
-    --without-comfyui) INSTALL_COMFYUI=0 ;;
-    --with-openrgb) INSTALL_OPENRGB=1 ;;
-    --without-openrgb) INSTALL_OPENRGB=0 ;;
-    --with-strata) INSTALL_STRATA=1 ;;
-    --without-strata) INSTALL_STRATA=0 ;;
+    --with-ollama) INSTALL_OLLAMA=1; OPTIONAL_EXPLICIT=1 ;;
+    --without-ollama) INSTALL_OLLAMA=0; OPTIONAL_EXPLICIT=1 ;;
+    --with-openwebui) INSTALL_OPENWEBUI=1; OPTIONAL_EXPLICIT=1 ;;
+    --without-openwebui) INSTALL_OPENWEBUI=0; OPTIONAL_EXPLICIT=1 ;;
+    --with-comfyui) INSTALL_COMFYUI=1; OPTIONAL_EXPLICIT=1 ;;
+    --without-comfyui) INSTALL_COMFYUI=0; OPTIONAL_EXPLICIT=1 ;;
+    --with-openrgb) INSTALL_OPENRGB=1; OPTIONAL_EXPLICIT=1 ;;
+    --without-openrgb) INSTALL_OPENRGB=0; OPTIONAL_EXPLICIT=1 ;;
+    --with-strata) INSTALL_STRATA=1; OPTIONAL_EXPLICIT=1 ;;
+    --without-strata) INSTALL_STRATA=0; OPTIONAL_EXPLICIT=1 ;;
     --yes|-y)      ASSUME_YES=1 ;;
     --stages=*)    STAGES="${1#*=}" ;;
     -h|--help)
@@ -98,6 +116,96 @@ note() { printf '    %s\n' "$*"; }
 warn() { printf '%s warn%s %s\n' "$(_c '1;33')" "$(_c 0)" "$*" >&2; }
 die()  { printf '%s fail%s %s\n' "$(_c '1;31')" "$(_c 0)" "$*" >&2; exit 1; }
 
+# Optional chooser runs before logging redirects stdout so whiptail/dialog
+# still see a real terminal; its result is logged in the header below.
+apply_optional_selection() {
+  local picked=" $* " tok
+  INSTALL_OLLAMA=0
+  INSTALL_OPENWEBUI=0
+  INSTALL_COMFYUI=0
+  INSTALL_OPENRGB=0
+  INSTALL_STRATA=0
+  for tok in $picked; do
+    case "$tok" in
+      ollama) INSTALL_OLLAMA=1 ;;
+      openwebui) INSTALL_OPENWEBUI=1 ;;
+      comfyui) INSTALL_COMFYUI=1 ;;
+      openrgb) INSTALL_OPENRGB=1 ;;
+      strata) INSTALL_STRATA=1 ;;
+    esac
+  done
+}
+
+choose_optional_components() {
+  local result="" tool=""
+  if command -v whiptail >/dev/null 2>&1; then
+    tool="whiptail"
+  elif command -v dialog >/dev/null 2>&1; then
+    tool="dialog"
+  fi
+
+  if [ "$tool" = "whiptail" ]; then
+    result="$(whiptail --title "Optional components" --checklist \
+      "Essentials install automatically. Select optional components (Space toggles, Enter confirms):" \
+      21 78 10 \
+      "ollama"    "Ollama — local LLM runtime"                OFF \
+      "openwebui" "Open WebUI — Docker web interface (:3000)"  OFF \
+      "comfyui"   "ComfyUI — image generation (venv)"         OFF \
+      "openrgb"   "OpenRGB — RGB lighting control"            OFF \
+      "strata"    "Strata — separate-port backend (no models auto-loaded)" OFF \
+      3>&1 1>&2 2>&3)" || die "aborted by user"
+  elif [ "$tool" = "dialog" ]; then
+    result="$(dialog --stdout --title "Optional components" --checklist \
+      "Essentials install automatically. Select optional components:" \
+      21 78 10 \
+      "ollama"    "Ollama — local LLM runtime"                off \
+      "openwebui" "Open WebUI — Docker web interface (:3000)"  off \
+      "comfyui"   "ComfyUI — image generation (venv)"         off \
+      "openrgb"   "OpenRGB — RGB lighting control"            off \
+      "strata"    "Strata — separate-port backend (no models auto-loaded)" off)" || die "aborted by user"
+  else
+    while true; do
+      cat <<'EOF'
+Select optional components (essentials are installed automatically):
+  1) Ollama
+  2) Open WebUI
+  3) ComfyUI
+  4) OpenRGB
+  5) Strata (separate port)
+EOF
+      IFS= read -r -p "Numbers separated by spaces (a = all, Enter = none): " reply || reply=""
+      reply="${reply//,/ }"
+      [ -z "$reply" ] && { result=""; break; }
+      if [ "$reply" = "a" ] || [ "$reply" = "A" ] || [ "$reply" = "all" ]; then
+        result="ollama openwebui comfyui openrgb strata"
+        break
+      fi
+      local bad=0 tok
+      for tok in $reply; do
+        case "$tok" in
+          1) result="$result ollama" ;;
+          2) result="$result openwebui" ;;
+          3) result="$result comfyui" ;;
+          4) result="$result openrgb" ;;
+          5) result="$result strata" ;;
+          *) bad=1 ;;
+        esac
+      done
+      if [ "$bad" = "0" ]; then break; fi
+      echo "Invalid selection — enter numbers 1-5 separated by spaces." >&2
+      result=""
+    done
+  fi
+  result="$(printf '%s' "$result" | tr -d '"\n')"
+  # shellcheck disable=SC2086
+  apply_optional_selection $result
+}
+
+if [ "$OPTIONAL_EXPLICIT" != "1" ] && [ "$ASSUME_YES" != "1" ] && [ -t 0 ] && [ -t 1 ]; then
+  choose_optional_components
+fi
+
+
 mkdir -p "$INSTALL_DIR"
 touch "$INSTALL_LOG"
 # Everything below is mirrored into install.log.
@@ -110,7 +218,7 @@ note "log         : $INSTALL_LOG"
 note "dry-run     : $DRY_RUN"
 note "mock gpu    : ${MOCK_GPU_TYPE:-<autodetect>}"
 note "skip llama.cpp: $SKIP_LLAMA_CPP"
-note "optional    : openwebui=$INSTALL_OPENWEBUI comfyui=$INSTALL_COMFYUI openrgb=$INSTALL_OPENRGB strata=$INSTALL_STRATA (strata port $STRATA_PORT_DISPLAY)"
+note "optional    : ollama=$INSTALL_OLLAMA openwebui=$INSTALL_OPENWEBUI comfyui=$INSTALL_COMFYUI openrgb=$INSTALL_OPENRGB strata=$INSTALL_STRATA (strata port $STRATA_PORT_DISPLAY)"
 
 # ---------------------------------------------------------------------------
 # repo bootstrap (supports `curl ... | bash`)
@@ -173,6 +281,7 @@ export_vars=(
   "COOKIE_SECURE=${COOKIE_SECURE:-false}"
   "OPENWEBUI_PORT=${OPENWEBUI_PORT:-3000}"
   "OPENWEBUI_IMAGE=${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
+  "INSTALL_OLLAMA=$INSTALL_OLLAMA"
   "INSTALL_OPENWEBUI=$INSTALL_OPENWEBUI"
   "INSTALL_COMFYUI=$INSTALL_COMFYUI"
   "INSTALL_OPENRGB=$INSTALL_OPENRGB"
@@ -196,19 +305,35 @@ run_stage() {
 }
 
 # ---------------------------------------------------------------------------
-# confirm
+# optional components chooser (5 items only; essentials are automatic)
 # ---------------------------------------------------------------------------
-if [ "$DRY_RUN" != "1" ] && [ "$ASSUME_YES" != "1" ]; then
+print_install_summary() {
+  local on off
+  on="install"; off="skip"
   cat <<EOF
 This will:
+  Essentials (automatic):
   1. audit the hardware (read-only)
-  2. install packages, GPU drivers and an AUR helper
-  3. build llama.cpp, install llama-swap (Open WebUI / ComfyUI / OpenRGB / Strata optional)
+  2. install base packages, Python/venv, GPU drivers/CUDA, Docker + AUR helper
+  3. build llama.cpp and install llama-swap
   4. enable sshd + Tailscale, disable the desktop (multi-user.target)
   5. install the dashboard as a user service with generated secrets
+  Optional components:
+  - Ollama     : $([ "$INSTALL_OLLAMA" = "1" ] && echo "$on" || echo "$off")
+  - Open WebUI : $([ "$INSTALL_OPENWEBUI" = "1" ] && echo "$on" || echo "$off")
+  - ComfyUI    : $([ "$INSTALL_COMFYUI" = "1" ] && echo "$on" || echo "$off")
+  - OpenRGB    : $([ "$INSTALL_OPENRGB" = "1" ] && echo "$on" || echo "$off")
+  - Strata     : $([ "$INSTALL_STRATA" = "1" ] && echo "$on (port $STRATA_PORT_DISPLAY)" || echo "$off")
 
 Nothing is deleted. Existing configs/databases are kept.
 EOF
+}
+
+# ---------------------------------------------------------------------------
+# confirm
+# ---------------------------------------------------------------------------
+print_install_summary
+if [ "$DRY_RUN" != "1" ] && [ "$ASSUME_YES" != "1" ]; then
   read -r -p "Continue? [y/N] " reply
   case "$reply" in y|Y|yes|YES) ;; *) die "aborted by user" ;; esac
 fi
@@ -259,6 +384,11 @@ if [ "$INSTALL_COMFYUI" = "1" ]; then
 else
   COMFYUI_LINE="not installed (optional — rerun with --with-comfyui)"
 fi
+if [ "$INSTALL_OLLAMA" = "1" ]; then
+  OLLAMA_LINE="installed (optional — ollama.service)"
+else
+  OLLAMA_LINE="not installed (optional — rerun with --with-ollama)"
+fi
 if [ "$INSTALL_OPENRGB" = "1" ]; then
   OPENRGB_LINE="installed (optional — OpenRGB + rgb-off.service at boot)"
 else
@@ -274,6 +404,7 @@ cat <<EOF
 
   Dashboard     : http://${LAN_IP:-<host>}:$PORT
   Tailscale     : ${TS_IP:+http://$TS_IP:$PORT}
+  Ollama        : $OLLAMA_LINE
   Open WebUI    : $OPENWEBUI_LINE
   ComfyUI       : $COMFYUI_LINE
   OpenRGB       : $OPENRGB_LINE
