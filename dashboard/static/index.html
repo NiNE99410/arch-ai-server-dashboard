@@ -302,6 +302,17 @@
   <section id="tab-chat" class="tab-panel">
     <div class="chat-layout">
       <aside id="chatSide" class="panel chat-side">
+        <div class="chat-side-heading">
+          <span class="chat-avatar assistant sm" id="chatHeadAvatar" aria-hidden="true">AI</span>
+          <h2>Playground</h2>
+        </div>
+        <div class="chat-side-status">
+          <div class="chat-title-row">
+            <span id="chatInstance" class="badge">no model</span>
+            <span id="chatPhase" class="chat-phase">idle</span>
+          </div>
+          <p class="chat-sub" id="chatBackendSub">llama-swap · โหลดทีละโมเดลและคืน VRAM อัตโนมัติ</p>
+        </div>
         <div class="chat-history">
           <div class="chat-history-head">
             <h2>ประวัติแชท</h2>
@@ -310,7 +321,6 @@
           <div id="chatHistoryList" class="chat-history-list"><p class="muted small">ยังไม่มีประวัติ</p></div>
         </div>
         <hr class="sep" style="margin:12px 0">
-        <h2>Playground</h2>
         <label class="field">
           <span>Model</span>
           <select id="chatModel" class="input"></select>
@@ -376,64 +386,68 @@
           <input id="hideOpenWebuiChk" type="checkbox"> ซ่อน Open WebUI
         </label>
         <div class="quick">
-          <button id="chatNew" class="btn ghost" type="button">New chat</button>
-          <button id="chatBenchmark" class="btn ghost" type="button" title="รัน prompt มาตรฐานและวัด TTFT / tok/s / peak VRAM"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg> Run Benchmark</button>
+          <button id="chatBenchmark" class="btn ghost small" type="button" title="รัน prompt มาตรฐานและวัด TTFT / tok/s / peak VRAM"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg> Run Benchmark</button>
         </div>
         <details class="req-preview">
           <summary>API request</summary>
           <pre id="chatRequestPreview" class="logbox small mono">—</pre>
           <button id="chatCopyCurl" class="btn ghost small" type="button">Copy cURL</button>
         </details>
+        <details class="chat-telemetry">
+          <summary><span>Telemetry</span><span class="chat-telemetry-hint">load · TTFT · tok/s · tokens</span></summary>
+          <div class="progress-row">
+            <div class="progress-box">
+              <div class="progress-label"><span>Model load</span><b id="statLoad" class="mono">—</b></div>
+              <div class="bar"><i id="loadProgressBar" style="width:0%"></i></div>
+            </div>
+            <div class="progress-box">
+              <div class="progress-label"><span>Processing prompt</span><b id="statPrompt" class="mono">—</b></div>
+              <div class="bar"><i id="promptProgressBar" style="width:0%"></i></div>
+            </div>
+          </div>
+          <div class="stats-grid">
+            <div class="stat"><span>Prompt tok/s</span><b id="statPromptTps" class="mono">—</b></div>
+            <div class="stat"><span>TTFT</span><b id="statTtft" class="mono">—</b></div>
+            <div class="stat"><span>Generation tok/s</span><b id="statTps" class="mono">—</b></div>
+            <div class="stat"><span>Input tokens</span><b id="statIn" class="mono">—</b></div>
+            <div class="stat"><span>Output tokens</span><b id="statOut" class="mono">—</b></div>
+            <div class="stat"><span>Total time</span><b id="statTotal" class="mono">—</b></div>
+          </div>
+        </details>
+        <div class="panel chat-benchmark-panel">
+          <div class="panel-head wrap">
+            <h2>Benchmark <span id="benchCount" class="muted mono"></span></h2>
+            <button id="benchRefresh" class="btn ghost small" type="button">Refresh</button>
+          </div>
+          <div class="table-wrap">
+            <table class="table compact">
+              <thead>
+                <tr><th>Time</th><th>Model</th><th>TTFT</th><th>tok/s</th><th>Peak VRAM</th><th>Load</th><th>Output</th></tr>
+              </thead>
+              <tbody id="benchBody"><tr><td colspan="7" class="muted">ยังไม่มีผล benchmark</td></tr></tbody>
+            </table>
+          </div>
+        </div>
       </aside>
+      <div id="chatSideBackdrop" class="chat-side-backdrop" aria-hidden="true"></div>
 
       <div class="chat-main">
-        <div class="panel chat-shell">
+        <div class="chat-shell">
           <div class="chat-head">
             <div class="chat-head-left">
               <button id="chatSideToggle" class="btn ghost small chat-side-toggle" type="button" aria-controls="chatSide" aria-expanded="true" title="ซ่อนแผง Playground">ซ่อน Playground</button>
-              <span class="chat-avatar assistant sm" id="chatHeadAvatar" aria-hidden="true">AI</span>
-              <div class="chat-head-text">
-                <div class="chat-title-row">
-                  <span id="chatInstance" class="badge">no model</span>
-                  <span id="chatPhase" class="chat-phase">idle</span>
-                </div>
-                <p class="chat-sub" id="chatBackendSub">llama-swap · โหลดทีละโมเดลและคืน VRAM อัตโนมัติ</p>
-              </div>
             </div>
             <div class="chat-actions">
               <select id="chatModelQuick" class="input chat-model-quick" title="สลับโมเดล" aria-label="สลับโมเดล"></select>
-              <button id="chatSend" class="btn" type="button">Generate</button>
-              <button id="chatStop" class="btn danger" type="button" disabled>Stop</button>
+              <button id="chatNew" class="btn ghost small chat-new-btn" type="button">New chat</button>
             </div>
           </div>
-
-          <details class="chat-telemetry" open>
-            <summary><span>Telemetry</span><span class="chat-telemetry-hint">load · TTFT · tok/s · tokens</span></summary>
-            <div class="progress-row">
-              <div class="progress-box">
-                <div class="progress-label"><span>Model load</span><b id="statLoad" class="mono">—</b></div>
-                <div class="bar"><i id="loadProgressBar" style="width:0%"></i></div>
-              </div>
-              <div class="progress-box">
-                <div class="progress-label"><span>Processing prompt</span><b id="statPrompt" class="mono">—</b></div>
-                <div class="bar"><i id="promptProgressBar" style="width:0%"></i></div>
-              </div>
-            </div>
-
-            <div class="stats-grid">
-              <div class="stat"><span>Prompt tok/s</span><b id="statPromptTps" class="mono">—</b></div>
-              <div class="stat"><span>TTFT</span><b id="statTtft" class="mono">—</b></div>
-              <div class="stat"><span>Generation tok/s</span><b id="statTps" class="mono">—</b></div>
-              <div class="stat"><span>Input tokens</span><b id="statIn" class="mono">—</b></div>
-              <div class="stat"><span>Output tokens</span><b id="statOut" class="mono">—</b></div>
-              <div class="stat"><span>Total time</span><b id="statTotal" class="mono">—</b></div>
-            </div>
-          </details>
 
           <div class="chat-stage">
             <div id="chatEmpty" class="chat-empty">
               <span class="chat-avatar assistant lg" aria-hidden="true">AI</span>
               <h2 class="chat-empty-title">วันนี้อยากให้ช่วยอะไรดี?</h2>
+              <p id="chatEmptyModel" class="chat-empty-model"></p>
               <div class="suggest-grid">
                 <button class="suggest" type="button" data-prompt="ช่วยอธิบายความแตกต่างระหว่าง Quantization Q4_K_M กับ Q8_0 แบบเข้าใจง่าย">
                   <b>อธิบายเรื่องโมเดล</b><small>Quantization ต่างกันอย่างไร</small>
@@ -462,25 +476,16 @@
               <input id="chatTextFiles" class="hidden" type="file" multiple accept=".txt,.md,.json,.csv,.log,.js,.ts,.py,.html,.css,.xml,.yaml,.yml,.ini,.sh,.sql">
               <input id="chatImageFiles" class="hidden" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif">
               <textarea id="chatInput" class="input" rows="1" placeholder="พิมพ์ข้อความ… (Enter ส่ง, Shift+Enter ขึ้นบรรทัดใหม่)"></textarea>
-              <button id="chatSend2" class="btn send" type="button" title="ส่งข้อความ (Enter)">
-                <span class="send-label">ส่ง</span><span class="send-arrow" aria-hidden="true">↑</span>
-              </button>
+              <div class="composer-actions">
+                <button id="chatSend" class="hidden" type="button">Generate</button>
+                <button id="chatStop" class="btn danger composer-stop" type="button" disabled title="หยุด" aria-label="หยุด">
+                  <span class="stop-square" aria-hidden="true">■</span><span class="stop-label">Stop</span>
+                </button>
+                <button id="chatSend2" class="btn send composer-send" type="button" title="ส่งข้อความ (Enter)">
+                  <span class="send-label">ส่ง</span><span class="send-arrow" aria-hidden="true">↑</span>
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-head wrap">
-            <h2>Benchmark <span id="benchCount" class="muted mono"></span></h2>
-            <button id="benchRefresh" class="btn ghost small" type="button">Refresh</button>
-          </div>
-          <div class="table-wrap">
-            <table class="table compact">
-              <thead>
-                <tr><th>Time</th><th>Model</th><th>TTFT</th><th>tok/s</th><th>Peak VRAM</th><th>Load</th><th>Output</th></tr>
-              </thead>
-              <tbody id="benchBody"><tr><td colspan="7" class="muted">ยังไม่มีผล benchmark</td></tr></tbody>
-            </table>
           </div>
         </div>
       </div>

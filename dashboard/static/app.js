@@ -316,6 +316,7 @@
   function setTab(name) {
     if (!name) return;
     state.activeTab = name;
+    document.body.classList.toggle("chat-active", name === "chat");
     document.querySelectorAll(".tab").forEach((b) => {
       const on = b.dataset.tab === name;
       b.classList.toggle("active", on);
@@ -1221,6 +1222,7 @@
     fill($("chatModel"));
     fill($("chatModelQuick"));
     fill($("presetModel"), { allowEmpty: true });
+    updateChatEmptyModel();
   }
 
   async function unloadModel(instanceId) {
@@ -2558,17 +2560,27 @@
     return found;
   }
 
+  function updateChatEmptyModel() {
+    const el = $("chatEmptyModel");
+    if (!el) return;
+    const key = ($("chatModel") && $("chatModel").value) || ($("chatModelQuick") && $("chatModelQuick").value) || "";
+    const m = key ? modelByKey(key) : null;
+    el.textContent = m ? (m.display_name || m.key) : (key || "");
+  }
+
   function updateChatBackendSub() {
     const sub = $("chatBackendSub");
-    if (!sub) return;
     const key = ($("chatModel") && $("chatModel").value) || ($("chatModelQuick") && $("chatModelQuick").value) || "";
     const m = modelByKey(key);
-    if (m && m.backend === "strata") {
-      const status = !m.strata_installed ? "ยังไม่ได้ติดตั้ง" : (m.strata_running ? "ทำงานอยู่" : "หยุดอยู่");
-      sub.textContent = `Strata · แยกพอร์ต ${m.strata_port ?? "—"} · ${status}`;
-    } else {
-      sub.textContent = "llama-swap · โหลดทีละโมเดลและคืน VRAM อัตโนมัติ";
+    if (sub) {
+      if (m && m.backend === "strata") {
+        const status = !m.strata_installed ? "ยังไม่ได้ติดตั้ง" : (m.strata_running ? "ทำงานอยู่" : "หยุดอยู่");
+        sub.textContent = `Strata · แยกพอร์ต ${m.strata_port ?? "—"} · ${status}`;
+      } else {
+        sub.textContent = "llama-swap · โหลดทีละโมเดลและคืน VRAM อัตโนมัติ";
+      }
     }
+    updateChatEmptyModel();
   }
 
   function applyPendingChatModel() {
@@ -2890,6 +2902,7 @@
       const nowCollapsed = !(layout && layout.classList.contains("side-collapsed"));
       applyChatSideCollapsed(nowCollapsed);
     });
+    $("chatSideBackdrop")?.addEventListener("click", () => applyChatSideCollapsed(true));
   }
 
   function initChatHistory() {
