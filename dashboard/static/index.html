@@ -301,7 +301,7 @@
   <!-- ================= CHAT ================= -->
   <section id="tab-chat" class="tab-panel">
     <div class="chat-layout">
-      <aside class="panel chat-side">
+      <aside id="chatSide" class="panel chat-side">
         <div class="chat-history">
           <div class="chat-history-head">
             <h2>ประวัติแชท</h2>
@@ -391,6 +391,7 @@
         <div class="panel chat-shell">
           <div class="chat-head">
             <div class="chat-head-left">
+              <button id="chatSideToggle" class="btn ghost small chat-side-toggle" type="button" aria-controls="chatSide" aria-expanded="true" title="ซ่อนแผง Playground">ซ่อน Playground</button>
               <span class="chat-avatar assistant sm" id="chatHeadAvatar" aria-hidden="true">AI</span>
               <div class="chat-head-text">
                 <div class="chat-title-row">

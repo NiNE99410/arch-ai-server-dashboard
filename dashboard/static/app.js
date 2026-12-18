@@ -2747,7 +2747,37 @@
     if (toggle) toggle.classList.toggle("hidden", !installed);
   }
 
+  function applyChatSideCollapsed(collapsed, persist = true) {
+    const layout = document.querySelector(".chat-layout");
+    if (!layout) return;
+    layout.classList.toggle("side-collapsed", !!collapsed);
+    const btn = $("chatSideToggle");
+    if (btn) {
+      btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      btn.textContent = collapsed ? "แสดง Playground" : "ซ่อน Playground";
+      btn.title = collapsed ? "แสดงแผง Playground" : "ซ่อนแผง Playground";
+    }
+    if (persist) {
+      try { localStorage.setItem("lmstudio.chatSideCollapsed", collapsed ? "1" : "0"); } catch {}
+    }
+  }
+
+  function initChatSideToggle() {
+    let stored = null;
+    try { stored = localStorage.getItem("lmstudio.chatSideCollapsed"); } catch {}
+    const collapsed = stored !== null
+      ? stored === "1"
+      : window.matchMedia("(max-width: 1100px)").matches;
+    applyChatSideCollapsed(collapsed, false);
+    $("chatSideToggle")?.addEventListener("click", () => {
+      const layout = document.querySelector(".chat-layout");
+      const nowCollapsed = !(layout && layout.classList.contains("side-collapsed"));
+      applyChatSideCollapsed(nowCollapsed);
+    });
+  }
+
   function initChatHistory() {
+    initChatSideToggle();
     loadChatSessions();
     const s = currentChatSession();
     state.chat.messages = (s && s.messages ? s.messages : []).map(cloneChatMessage);
