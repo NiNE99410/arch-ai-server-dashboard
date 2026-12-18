@@ -4876,6 +4876,72 @@ def restart_llama_swap():
     return (200 if (ok and ready) else 500), payload
 
 
+def health_check_llama_swap() -> dict:
+    """Probe llama-swap; detect dead/hung service via HTTP timeout."""
+    started = time.time()
+    timeout = HEALTH_CHECK_TIMEOUT
+    code, data = llama_api("GET", "/health", timeout=timeout)
+    via = "/health"
+    if code in (404, 405):
+        code, data = llama_api("GET", "/api/version", timeout=timeout)
+        via = "/api/version"
+    latency = round((time.time() - started) * 1000.0, 1)
+    if code == 200:
+        return {"ok": True, "http": code, "via": via, "latency_ms": latency}
+    err = None
+    if isinstance(data, dict):
+        err = data.get("error") or data.get("msg") or data.get("raw")
+    if not err:
+        err = f"llama-swap HTTP {code}" if code else "llama-swap no response (timeout/refused)"
+    return {
+        "ok": False,
+        "http": code,
+        "via": via,
+        "latency_ms": latency,
+        "error": str(err)[:300],
+    }
+
+
+def health_log(category: str, message: str, level: str = "INFO") -> None:
+    log_event(category, message, level)
+    if level == "ERROR":
+        log_event("error", f"[health] {message}", "ERROR")
+
+
+def health_restart_llama_swap(reason: str = "unhealthy") -> dict:
+    """Auto-restart hook used by HealthMonitor (gated by DASHBOARD_RESTART_ENABLED)."""
+    if not SYSTEM_RESTART_ENABLED:
+        return {"ok": False, "error": "restart disabled by DASHBOARD_RESTART_ENABLED=false"}
+    log_event("service", f"auto-restart llama-swap: {reason}", "WARNING")
+    rc, payload = restart_llama_swap()
+    invalidate_status_cache()
+    return {
+        "ok": rc == 200 and bool(payload.get("ok")),
+        "http": rc,
+        "method": payload.get("method"),
+        "ready": payload.get("ready"),
+        "error": payload.get("error"),
+        "output": payload.get("output"),
+    }
+
+
+HEALTH_FILE = os.path.join(STATE_DIR, "health.json")
+HEALTH_CHECK_TIMEOUT = max(1.0, min(20.0, env_float("DASHBOARD_HEALTH_CHECK_TIMEOUT_SEC", 5.0)))
+HEALTH_MONITOR = core.HealthMonitor(
+    HEALTH_FILE,
+    health_check_llama_swap,
+    health_restart_llama_swap,
+    log_fn=health_log,
+    interval=max(2.0, env_float("DASHBOARD_HEALTH_INTERVAL_SEC", 30.0)),
+    fail_threshold=max(1, min(20, env_int("DASHBOARD_HEALTH_FAIL_THRESHOLD", 3))),
+    auto_restart=env_bool("DASHBOARD_HEALTH_AUTO_RESTART", True),
+    restart_cooldown=max(
+        10.0, env_float("DASHBOARD_HEALTH_RESTART_COOLDOWN_SEC", 180.0)
+    ),
+    check_timeout=HEALTH_CHECK_TIMEOUT,
+)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "LocalAIDashboard/3.0"
@@ -6715,6 +6781,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, SYSTEM_OPS.status(fetch=fetch_flag))
         elif path == "/api/system/delete-ai/plan":
             self.send_json(200, SYSTEM_OPS.uninstall_plan())
+        elif path == "/api/health/status":
+            self.send_json(
+                200,
+                {
+                    **HEALTH_MONITOR.status_dict(),
+                    "service": "llama-swap",
+                    "url": LLAMA_SWAP,
+                },
+            )
         elif path == "/api/logs/categories":
             self.send_json(200, {**LOG_STORE.stats(), "categories_list": list(core.LOG_CATEGORIES)})
         elif path == "/api/power/summary":
@@ -7028,6 +7103,30 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, SYSTEM_OPS.uninstall_plan())
         elif path == "/api/system/delete-ai":
             self.handle_system_delete_ai(body)
+        elif path == "/api/health/check":
+            allow = body.get("allow_auto_restart", True) is not False
+            res = HEALTH_MONITOR.run_check(allow_auto_restart=bool(allow))
+            self.send_json(200, {**res, "check": "llama-swap"})
+        elif path == "/api/health/config":
+            try:
+                cfg = HEALTH_MONITOR.configure(body if isinstance(body, dict) else {})
+                log_event(
+                    "service",
+                    f"health config updated auto_restart={cfg['auto_restart']} "
+                    f"threshold={cfg['fail_threshold']} interval={cfg['interval_sec']}",
+                )
+                self.send_json(200, {"ok": True, **cfg})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+        elif path == "/api/health/restart":
+            if not SYSTEM_RESTART_ENABLED:
+                self.send_json(
+                    503,
+                    {"ok": False, "error": "restart disabled by DASHBOARD_RESTART_ENABLED=false"},
+                )
+                return
+            code, payload = restart_llama_swap()
+            self.send_json(code, payload)
         elif path == "/api/settings/lmstudio":
             self.handle_settings_lmstudio(body)
         elif path == "/api/settings/openwebui-images":
@@ -8202,6 +8301,7 @@ def main():
     log_event("system", f"dashboard starting on {BIND}:{PORT} (log_dir={LOG_DIR})")
     threading.Thread(target=idle_watchdog, daemon=True).start()
     POWER_SAMPLER.start()
+    HEALTH_MONITOR.start()
     log_event("system", f"dashboard listening on http://{BIND}:{PORT}")
     os.chdir(STATIC)
     httpd = ThreadingHTTPServer((BIND, PORT), Handler)
@@ -8213,6 +8313,7 @@ def main():
         pass
     finally:
         POWER_SAMPLER.stop()
+        HEALTH_MONITOR.stop()
 
 
 if __name__ == "__main__":
