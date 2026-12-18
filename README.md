@@ -3,10 +3,14 @@
 แดชบอร์ดควบคุมเครื่อง AI แบบ **headless** (ไม่ต้องต่อจอ) บน Arch Linux:
 
 - **llama-swap + CUDA llama.cpp** เป็น backend หลัก (OpenAI-compatible, พอร์ต 1234)
-- **Dashboard** (Python ล้วน ไม่มี dependency) สำหรับจัดการโมเดล, แชท, telemetry, API key/usage, รูปภาพ (ComfyUI), log, terminal
-- **Open WebUI** (Docker) สำหรับแชททั่วไป ต่อ llama-swap ตัวเดียวกัน
+- **Dashboard** (Python ล้วน ไม่มี dependency) สำหรับจัดการโมเดล, แชท, telemetry, API key/usage, รูปภาพ (ComfyUI), log, terminal — รันเป็น user service `arch-ai-dashboard.service`
+- **Open WebUI** (Docker) สำหรับแชททั่วไป ต่อ llama-swap ตัวเดียวกัน (optional)
+- **คอมโพเนนต์เสริมแบบเลือกติดตั้ง**: Open WebUI, ComfyUI, OpenRGB และ **Strata** (backend ทางเลือกสำหรับโมเดลบางสถาปัตยกรรม ใช้พอร์ตแยกค่าเริ่มต้น `8080`) — ดู `--with-*` และแผง Components ใน Dashboard
 - ระบบล็อกอิน **admin คนเดียว + TOTP 2FA + recovery codes** ตั้งแต่ติดตั้งครั้งแรก
 - **ตัวติดตั้งคำสั่งเดียว** (`install.sh`) ที่สแกนฮาร์ดแวร์ ติดตั้งไดรเวอร์/แพ็กเกจ แล้วเปิดใช้ได้ทันที
+
+> 🧪 **Experimental — AI-assisted project**
+> โปรเจกต์นี้เป็นงานทดลองส่วนตัว พัฒนาและปรับปรุงโดยได้รับความช่วยเหลือจาก AI (AI-assisted development) ภายใต้การดูแลและตรวจสอบของผู้ดูแลโปรเจกต์ — โค้ดและสคริปต์อาจมีการเปลี่ยนแปลงได้บ่อย โปรดอ่าน ทำความเข้าใจ และทดสอบในสภาพแวดล้อมที่ปลอดภัยก่อนนำไปใช้กับระบบสำคัญ
 
 > ⚠️ **ความปลอดภัย — อ่านก่อนติดตั้ง**
 > ระบบนี้ออกแบบให้เข้าถึงผ่าน **Tailscale หรือ LAN ที่ไว้ใจได้เท่านั้น**
@@ -69,9 +73,11 @@
 | Docker | — | system daemon | รัน Open WebUI |
 | Open WebUI | 3000 | container `open-webui` (`restart=unless-stopped`) | หน้าแชทสำเร็จรูป |
 | **llama-swap** | 1234 | `llama-swap.service` (system) | router โหลด/สลับโมเดลทีละตัว, คืน VRAM |
-| **Dashboard** | 3001 | `lmstudio-dashboard.service` (user) | เว็บควบคุมหลัก |
+| **Dashboard** | 3001 | `arch-ai-dashboard.service` (user) | เว็บควบคุมหลัก |
 | ComfyUI | 8188 | `comfyui.service` (user, ปกติปิด) | สร้างรูป SDXL/FLUX |
 | Ollama (ถ้าเปิด) | 11434 | system service | ไม่ใช่ backend หลักแล้ว |
+| Strata (ถ้าเปิด) | 8080 (แยกได้ด้วย `--port`) | `strata serve` (optional) | backend ทางเลือกสำหรับโมเดลที่รองรับ |
+| OpenRGB | — | คำสั่ง `openrgb` (optional) | ควบคุมไฟ RGB |
 
 โมเดล `.gguf` อ่านจาก `~/.lmstudio/models` (และ `~/.lmstudio/hub/models` ถ้ามี) — llama-swap auto-load เมื่อมี request แรก และสลับทีละโมเดลเพื่อคืน VRAM
 
@@ -114,7 +120,9 @@ cd ~/local-ai-headless
 # คอมโพเนนต์เสริมเป็นตัวเลือก (ค่าเริ่มต้น = ไม่ติดตั้ง):
 ./install.sh --with-openwebui     # เปิดใช้ Open WebUI container (stage 03)
 ./install.sh --with-comfyui       # ติดตั้ง ComfyUI (clone + venv/pip, ยังไม่ enable)
-./install.sh --without-openwebui --without-comfyui   # ปิดชัดเจน (default)
+./install.sh --with-openrgb       # เปิดใช้การควบคุมไฟ RGB (OpenRGB)
+./install.sh --with-strata        # ติดตั้ง/อัปเดต Strata Terminal (ไม่โหลดโมเดลอัตโนมัติ)
+./install.sh --without-openwebui --without-comfyui --without-openrgb --without-strata   # ปิดชัดเจน (default)
 ```
 
 ### environment ที่ตัวติดตั้งอ่าน
@@ -130,6 +138,9 @@ REPO_URL=git@github.com:NiNE99410/arch-ai-server-dashboard.git
 SKIP_LLAMA_CPP=1
 INSTALL_OPENWEBUI=0           # 1 = ติดตั้ง Open WebUI (optional, default 0)
 INSTALL_COMFYUI=0             # 1 = ติดตั้ง ComfyUI (optional, default 0)
+INSTALL_OPENRGB=0             # 1 = เปิดใช้ OpenRGB (optional, default 0)
+INSTALL_STRATA=0              # 1 = ติดตั้ง Strata (optional, default 0)
+STRATA_PORT=8080              # พอร์ตแยกของ Strata (ค่าเริ่มต้น 8080)
 COMFYUI_DIR=                  # default: ~/model local ai/ComfyUI
 ```
 
@@ -265,6 +276,11 @@ chmod 600 dashboard/.env
 | `OPENWEBUI_IMAGE` | `ghcr.io/open-webui/open-webui:main` | image |
 | `INSTALL_OPENWEBUI` | `0` | ตัวเลือกติดตั้ง Open WebUI (0 = ไม่ติดตั้ง) |
 | `INSTALL_COMFYUI` | `0` | ตัวเลือกติดตั้ง ComfyUI (0 = ไม่ติดตั้ง) |
+| `INSTALL_OPENRGB` | `0` | ตัวเลือกเปิดใช้ OpenRGB (0 = ไม่ติดตั้ง) |
+| `INSTALL_STRATA` | `0` | ตัวเลือกติดตั้ง Strata (0 = ไม่ติดตั้ง) |
+| `STRATA_BIN` | `~/.local/bin/strata` | path ของ executable Strata |
+| `STRATA_PORT` | `8080` | พอร์ตเริ่มต้นที่ส่งให้ `strata serve --port` (แยกจาก llama-swap `1234`) |
+| `STRATA_URL` | `http://127.0.0.1:8080` | URL ที่ Dashboard ใช้ตรวจสอบ/เชื่อมต่อ Strata |
 | `COMFYUI_DIR` | `~/model local ai/ComfyUI` | ที่ clone/ติดตั้ง ComfyUI |
 | `JWT_SECRET` | *(สุ่มให้)* | ใช้เป็น `WEBUI_SECRET_KEY` ของ Open WebUI |
 | `DASHBOARD_LOG_DIR` | `<base>/logs` | โฟลเดอร์ log แยกหมวด + rotation |
@@ -301,9 +317,9 @@ chmod 600 dashboard/.env
 |---|---|---|
 | 01 | `scripts/01_preflight.sh` | ตรวจ OS/kernel/bootloader/cmdline, CPU/RAM/ดิสก์, GPU (`DETECTED_GPU="${MOCK_GPU_TYPE:-$(lspci ...)}"`), บริการเดิม, พอร์ต, เครือข่าย — เขียนผลลง `.install-state` |
 | 02 | `scripts/02_system_deps.sh` | ติดตั้ง base tools, AUR helper (`yay`/`paru`), ไดรเวอร์ตาม vendor (NVIDIA `nvidia-dkms`+`cuda`+`nvidia-container-toolkit`, AMD `mesa`/`vulkan-radeon`, Intel, CPU), docker — โหลด nvidia module และ `nvidia-ctk` (ข้ามใน mock) |
-| 03 | `scripts/03_ai_backends.sh` | build llama.cpp (`GGML_CUDA`/`HIP`/CPU), ดาวน์โหลด llama-swap release, รัน `install-llama-swap-root.sh`; Open WebUI + ComfyUI เป็น **optional** (ข้ามโดย default เว้นแต่สั่ง `--with-openwebui` / `--with-comfyui`) |
+| 03 | `scripts/03_ai_backends.sh` | build llama.cpp (`GGML_CUDA`/`HIP`/CPU), ดาวน์โหลด llama-swap release, รัน `install-llama-swap-root.sh`; Open WebUI + ComfyUI + OpenRGB + Strata เป็น **optional** (ข้ามโดย default เว้นแต่สั่ง `--with-openwebui` / `--with-comfyui` / `--with-openrgb` / `--with-strata`) รองรับ `COMPONENTS_ONLY=1` และ dry-run |
 | 04 | `scripts/04_network_headless.sh` | เปิด `sshd` + `tailscaled`, `tailscale up` ด้วย `TAILSCALE_AUTHKEY`, ปิด display manager, `set-default multi-user.target` (จำค่าเดิม), เปิดพอร์ต firewalld ถ้ามี |
-| 05 | `scripts/05_dashboard_setup.sh` | สร้าง/รวม `.env` + สุ่ม secrets, สร้าง state dir `0700`, เขียน user unit, `enable --now`, ติดตั้ง sudoers (จำกัดคำสั่ง) + polkit rule, ตรวจ health |
+| 05 | `scripts/05_dashboard_setup.sh` | สร้าง/รวม `.env` + สุ่ม secrets, สร้าง state dir `0700`, เขียน user unit `arch-ai-dashboard.service` (พร้อม migrate จาก `lmstudio-dashboard.service` เดิมอย่างปลอดภัย), `enable --now`, ติดตั้ง sudoers (จำกัดคำสั่ง) + polkit rule, ตรวจ health |
 
 ตัวอย่างรัน stage เดี่ยว:
 
@@ -376,7 +392,7 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 
 - เขียน `state/admin.json` ใหม่ด้วย hash PBKDF2 (ไม่เก็บ plaintext)
 - ลบ `state/totp.json` (ปิด 2FA) และ `state/session-secret` (ทุก session ถูก logout)
-- restart `lmstudio-dashboard.service` ให้อัตโนมัติ (ยกเว้น `--no-restart`)
+- restart `arch-ai-dashboard.service` ให้อัตโนมัติ (ยกเว้น `--no-restart`)
 - `--wipe` จะลบ `admin.json` + `totp.json` + `session-secret` → เปิด `/setup` ใหม่ทั้งหมด
 
 หลังรีเซ็ตให้เข้า `http://<IP>:3001/login` ด้วยรหัสใหม่ แล้วไปเปิด 2FA ใหม่ที่ **ตั้งค่า → ความปลอดภัย**
@@ -392,6 +408,7 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 - **Quick Switch** โหลดโมเดล preset ด้วยคลิกเดียว
 - **Abort generation** หยุดคำตอบที่ค้าง
 - การ์ด ComfyUI พร้อม Start/Stop
+- **Components**: แผงจัดการคอมโพเนนต์เสริม (Ollama, Open WebUI, ComfyUI, OpenRGB, Strata) ตรวจสถานะ/เวอร์ชัน, ติดตั้ง/อัปเดตแบบ dry-run ได้ผ่าน `GET /api/components/status`, `POST /api/components/install` และ `POST /api/components/update`
 
 ### โมเดล (Models)
 - ค้นหา/กรอง loaded, LLM/Embedding
@@ -405,6 +422,14 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 - Enter = ส่ง, Shift+Enter = ขึ้นบรรทัดใหม่
 - Telemetry สด: load time, prompt eval, TTFT, tok/s, tokens
 - บันทึก usage ลงระบบเดียวกับ gateway
+- Sidebar Playground ย่อ/ขยายได้ (จำสถานะใน `localStorage`) — เหมาะกับจอเล็กและมือถือ
+
+### Strata (optional backend)
+- ติดตั้ง/อัปเดตผ่าน `./install.sh --with-strata`, แผง Components (`strata update`) หรือสคริปต์ `scripts/03_ai_backends.sh`
+- ตรวจพบ executable ที่ `~/.local/bin/strata` (หรือ `STRATA_BIN`) และดูเวอร์ชันจาก `strata --version`
+- เลือก backend ต่อโมเดลได้ในหน้าตั้งค่าโมเดล: `llama-swap` (ค่าเริ่มต้น) หรือ `Strata` — ตัวเลือก Strata จะใช้ได้เฉพาะเมื่อติดตั้งแล้วและสถาปัตยกรรมของโมเดลรองรับ (`qwen4exp`, `qwen35moe`, `hy_v4_flash`, `inkling2`)
+- Strata รันคนละพอร์ตจาก llama-swap โดยค่าเริ่มต้น `8080` และส่งคำสั่งในรูปแบบ `strata serve --profile <config> --port <port>` — กำหนดพอร์ตแยกต่อโมเดลได้และบันทึกใน `dashboard/state/model-configs/<model>.json`
+- Dashboard ไม่โหลดโมเดลจริงระหว่างตรวจสถานะ/ติดตั้ง และไม่แตะ llama-swap เมื่อสลับ backend
 
 ### รูปภาพ (ComfyUI)
 - เปิด/ปิด ComfyUI จากเว็บ, สร้าง SDXL/FLUX.3, gallery, img2img
@@ -578,6 +603,13 @@ curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/config/restore \
 curl -s -b cookie.txt 'http://127.0.0.1:3001/api/disk/overview'
 curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/disk/clear-cache \
   -H 'Content-Type: application/json' -d '{}'
+
+# ---- Add-ons: components status / install / update ----
+curl -s -b cookie.txt 'http://127.0.0.1:3001/api/components/status'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/components/install \
+  -H 'Content-Type: application/json' -d '{"component":"strata","confirm":true,"dry_run":true}'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/components/update \
+  -H 'Content-Type: application/json' -d '{"component":"strata","confirm":true,"dry_run":false}'
 ```
 
 ### 10.2 MCP server (read-only, stdio)
@@ -619,9 +651,11 @@ python3 ~/local-ai-headless/dashboard/mcp_server.py
 
 ---
 
-## 11. Open WebUI
+## 11. Open WebUI & component add-ons
 
 - container `open-webui` พอร์ต 3000, `restart=unless-stopped`
+- ถ้า container หยุดอยู่ แดชบอร์ดจะแสดงสถานะ `Open WebUI: stopped` แบบอ่านง่าย (ไม่โชว์ Docker stderr ดิบ) พร้อมปุ่ม **Start Open WebUI** / **Restart Open WebUI** — endpoint `POST /api/service/start-openwebui` และ `POST /api/service/restart-openwebui`
+- คอมโพเนนต์เสริมทั้งหมด (Open WebUI, ComfyUI, OpenRGB, Strata) ตรวจสถานะรวมที่ `GET /api/components/status` และติดตั้งผ่าน `POST /api/components/install` (รองรับ `dry_run`) โดยไม่บังคับติดตั้งเป็นค่าเริ่มต้น
 - ต่อ llama-swap ผ่าน `http://host.docker.internal:1234/v1`
 - ตั้ง `ollama.enable=false`, `models.base_models_cache=false` (อ่านรายการโมเดลสด)
 
@@ -648,9 +682,19 @@ docker rm -f open-webui && ./scripts/03_ai_backends.sh   # หรือ docker r
 
 ```bash
 # Dashboard (ใช้บ่อยสุด)
-systemctl --user restart lmstudio-dashboard.service
-systemctl --user status lmstudio-dashboard.service --no-pager -l
-journalctl --user -u lmstudio-dashboard.service -n 50 --no-pager
+systemctl --user restart arch-ai-dashboard.service
+systemctl --user status arch-ai-dashboard.service --no-pager -l
+journalctl --user -u arch-ai-dashboard.service -n 50 --no-pager
+
+# ย้ายจาก unit ชื่อเดิม (lmstudio-dashboard.service) — ทำด้วยมือหรือรัน stage 05 ซ้ำ
+# (สคริปต์จะ backup unit เดิม, stop/disable เฉพาะ unit เดิม, เขียน unit ใหม่ และ enable --now)
+systemctl --user disable --now lmstudio-dashboard.service
+mv ~/.config/systemd/user/lmstudio-dashboard.service \
+   ~/.config/systemd/user/lmstudio-dashboard.service.bak
+cp ~/local-ai-headless/arch-ai-dashboard.service ~/.config/systemd/user/arch-ai-dashboard.service
+systemctl --user daemon-reload
+systemctl --user enable --now arch-ai-dashboard.service
+systemctl --user status arch-ai-dashboard.service --no-pager -l
 
 # llama-swap
 sudo systemctl restart llama-swap.service
@@ -668,7 +712,7 @@ systemctl --user stop comfyui.service
 # รีสตาร์ทเรียงลำดับตอนค้างหนัก
 sudo systemctl restart llama-swap.service
 docker restart open-webui
-systemctl --user restart lmstudio-dashboard.service
+systemctl --user restart arch-ai-dashboard.service
 
 # เช็คทั้งหมด
 ~/local-ai-headless/status.sh
@@ -686,7 +730,7 @@ sudo reboot
 
 ### เช็กลิสต์หลังรีสตาร์ท
 
-- [ ] `systemctl --user is-active lmstudio-dashboard.service` → `active`
+- [ ] `systemctl --user is-active arch-ai-dashboard.service` → `active`
 - [ ] เปิด `:3001` แล้ว login + 2FA ผ่าน
 - [ ] `curl -s http://127.0.0.1:1234/v1/models` เห็นโมเดลครบ
 - [ ] Open WebUI ชื่อโมเดลไม่มี `/` แปลกปลอม
@@ -699,8 +743,8 @@ sudo reboot
 **เปิด Dashboard ไม่ได้ / หน้าขาว**
 
 ```bash
-systemctl --user status lmstudio-dashboard.service --no-pager -l | head -20
-journalctl --user -u lmstudio-dashboard.service -n 80 --no-pager
+systemctl --user status arch-ai-dashboard.service --no-pager -l | head -20
+journalctl --user -u arch-ai-dashboard.service -n 80 --no-pager
 ss -ltnp | grep :3001
 ```
 
@@ -737,7 +781,7 @@ curl -s http://127.0.0.1:1234/health; echo
 
 ```bash
 sudo bash ~/local-ai-headless/install-llama-swap-root.sh
-systemctl --user restart lmstudio-dashboard.service
+systemctl --user restart arch-ai-dashboard.service
 ```
 
 **Extra flags มีอักขระคล้ายจุด (`•`) แล้วไม่ถูกแปลง**
@@ -827,7 +871,7 @@ arch-ai-server-dashboard/
 ├── llama-swap-sync.sh            # scan + refresh + restart (ติดตั้งเป็น /usr/local/bin/llama-swap-sync)
 ├── llama-swap-config.yaml        # staging config (ก่อนติดตั้ง system service)
 ├── llama-swap-models.json        # staging registry
-├── lmstudio-dashboard.service    # user unit ของ Dashboard
+├── arch-ai-dashboard.service     # user unit ของ Dashboard (เดิมชื่อ lmstudio-dashboard.service)
 ├── comfyui.service               # user unit ของ ComfyUI
 ├── status.sh                     # สรุปสถานะทั้ง stack
 ├── .gitignore                    # กัน secrets/โมเดล/logs ขึ้น git
@@ -840,11 +884,29 @@ arch-ai-server-dashboard/
 `/etc/systemd/system/llama-swap.service`,
 `/etc/sudoers.d/local-ai-headless`,
 `/etc/polkit-1/rules.d/50-local-ai-headless.rules`,
-`~/.config/systemd/user/lmstudio-dashboard.service`
+`~/.config/systemd/user/arch-ai-dashboard.service`
 
 ไม่มีไฟล์โมเดลหรือข้อมูลผู้ใช้เดิมถูกลบ — การติดตั้งเขียนทับเฉพาะไฟล์ที่สคริปต์สร้างเอง
-(และ Open WebUI / ComfyUI จะถูกติดตั้งเฉพาะเมื่อสั่ง `--with-openwebui` / `--with-comfyui`)
+(และ Open WebUI / ComfyUI / OpenRGB / Strata จะถูกติดตั้ง/เปิดใช้เฉพาะเมื่อสั่ง `--with-openwebui` / `--with-comfyui` / `--with-openrgb` / `--with-strata`)
+
+### การย้าย service เดิม `lmstudio-dashboard.service` → `arch-ai-dashboard.service`
+
+- unit ใหม่ชื่อ `arch-ai-dashboard.service` (ไฟล์ `arch-ai-dashboard.service` ใน repo)
+- `scripts/05_dashboard_setup.sh` ตรวจพบ unit เก่าอัตโนมัติ: สำรอง unit เดิม, หยุด/ปิดใช้งานเฉพาะ `lmstudio-dashboard.service`, เขียน unit ใหม่, `daemon-reload` และ `enable --now arch-ai-dashboard.service` (โหมด `DRY_RUN=1` จะแสดงแผนโดยไม่แก้ไฟล์/ไม่แตะ systemd)
+- ตรวจสถานะและ log ด้วยชื่อใหม่: `systemctl --user status arch-ai-dashboard.service` / `journalctl --user -u arch-ai-dashboard.service`
+- หลังย้ายแล้ว ลบ backup unit เดิมได้เมื่อตรวจสอบว่าใช้งานได้: `rm ~/.config/systemd/user/lmstudio-dashboard.service.bak`
+- rollback กลับ unit เดิม (ถ้าจำเป็น): `systemctl --user disable --now arch-ai-dashboard.service && mv ~/.config/systemd/user/lmstudio-dashboard.service.bak ~/.config/systemd/user/lmstudio-dashboard.service && systemctl --user daemon-reload && systemctl --user enable --now lmstudio-dashboard.service`
 
 ---
 
-*แก้ `server.py` แล้วอย่าลืม: `systemctl --user restart lmstudio-dashboard.service`*
+## AI-Assisted Development & Credits
+
+โปรเจกต์นี้เป็นงาน Experimental/ส่วนตัวที่พัฒนาแบบ **AI-assisted** โดยมี **NiNE99410** เป็นผู้ดูแล กำหนดทิศทาง ทดสอบ และตรวจสอบผลลัพธ์
+
+- **Maintainer / Author**: NiNE99410 (`https://github.com/NiNE99410`)
+- **AI-assisted contributions**: DeepSeek V4.1 Flash, Muse Ember 1.1, SubQ Savant 1.4, Gemini 4 Hydrogen
+- โค้ด เอกสาร และสคริปต์บางส่วนถูกสร้าง/ปรับปรุงด้วยเครื่องมือ AI ภายใต้การรีวิวของผู้ดูแล — โปรดตรวจสอบความเหมาะสมกับระบบของคุณและสำรองข้อมูลก่อนใช้งานจริง
+
+---
+
+*แก้ `server.py` แล้วอย่าลืม: `systemctl --user restart arch-ai-dashboard.service`*
