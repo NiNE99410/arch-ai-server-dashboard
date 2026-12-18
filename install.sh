@@ -9,7 +9,8 @@
 #   ./install.sh --skip-llama-cpp    # reuse an existing llama-server build
 #   ./install.sh --with-openwebui    # also install Open WebUI (docker)
 #   ./install.sh --with-comfyui      # also install ComfyUI (venv)
-#   ./install.sh --without-openwebui --without-comfyui   # defaults: both off
+#   ./install.sh --with-openrgb      # also install OpenRGB (RGB lighting control)
+#   ./install.sh --without-openwebui --without-comfyui --without-openrgb   # defaults: all off
 #
 # One-liner from a private repo:
 #   read -rsp 'GitHub token: ' GH_TOKEN && echo && \
@@ -22,6 +23,7 @@
 #   REPO_URL=git@github.com:NiNE99410/arch-ai-server-dashboard.git
 #   SKIP_LLAMA_CPP=1               COOKIE_SECURE=false
 #   INSTALL_OPENWEBUI=0|1          INSTALL_COMFYUI=0|1   (optional components)
+#   INSTALL_OPENRGB=0|1            (optional RGB lighting via OpenRGB)
 #   COMFYUI_DIR=~/model local ai/ComfyUI
 # =============================================================================
 set -euo pipefail
@@ -41,6 +43,7 @@ ASSUME_YES="${ASSUME_YES:-0}"
 # Optional components: OFF by default so the installer never forces them.
 INSTALL_OPENWEBUI="${INSTALL_OPENWEBUI:-0}"
 INSTALL_COMFYUI="${INSTALL_COMFYUI:-0}"
+INSTALL_OPENRGB="${INSTALL_OPENRGB:-0}"
 COMFYUI_DIR="${COMFYUI_DIR:-}"
 STAGES="all"
 
@@ -58,10 +61,12 @@ while [ $# -gt 0 ]; do
     --without-openwebui) INSTALL_OPENWEBUI=0 ;;
     --with-comfyui) INSTALL_COMFYUI=1 ;;
     --without-comfyui) INSTALL_COMFYUI=0 ;;
+    --with-openrgb) INSTALL_OPENRGB=1 ;;
+    --without-openrgb) INSTALL_OPENRGB=0 ;;
     --yes|-y)      ASSUME_YES=1 ;;
     --stages=*)    STAGES="${1#*=}" ;;
     -h|--help)
-      sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
     *) echo "unknown option: $1 (try --help)" >&2; exit 2 ;;
   esac
@@ -95,7 +100,7 @@ note "log         : $INSTALL_LOG"
 note "dry-run     : $DRY_RUN"
 note "mock gpu    : ${MOCK_GPU_TYPE:-<autodetect>}"
 note "skip llama.cpp: $SKIP_LLAMA_CPP"
-note "optional    : openwebui=$INSTALL_OPENWEBUI comfyui=$INSTALL_COMFYUI"
+note "optional    : openwebui=$INSTALL_OPENWEBUI comfyui=$INSTALL_COMFYUI openrgb=$INSTALL_OPENRGB"
 
 # ---------------------------------------------------------------------------
 # repo bootstrap (supports `curl ... | bash`)
@@ -160,6 +165,7 @@ export_vars=(
   "OPENWEBUI_IMAGE=${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
   "INSTALL_OPENWEBUI=$INSTALL_OPENWEBUI"
   "INSTALL_COMFYUI=$INSTALL_COMFYUI"
+  "INSTALL_OPENRGB=$INSTALL_OPENRGB"
   "COMFYUI_DIR=$COMFYUI_DIR"
 )
 
@@ -183,7 +189,7 @@ if [ "$DRY_RUN" != "1" ] && [ "$ASSUME_YES" != "1" ]; then
 This will:
   1. audit the hardware (read-only)
   2. install packages, GPU drivers and an AUR helper
-  3. build llama.cpp, install llama-swap (Open WebUI / ComfyUI optional)
+  3. build llama.cpp, install llama-swap (Open WebUI / ComfyUI / OpenRGB optional)
   4. enable sshd + Tailscale, disable the desktop (multi-user.target)
   5. install the dashboard as a user service with generated secrets
 
@@ -239,6 +245,11 @@ if [ "$INSTALL_COMFYUI" = "1" ]; then
 else
   COMFYUI_LINE="not installed (optional — rerun with --with-comfyui)"
 fi
+if [ "$INSTALL_OPENRGB" = "1" ]; then
+  OPENRGB_LINE="installed (optional — OpenRGB + rgb-off.service at boot)"
+else
+  OPENRGB_LINE="not installed (optional — rerun with --with-openrgb)"
+fi
 
 cat <<EOF
 
@@ -246,6 +257,7 @@ cat <<EOF
   Tailscale     : ${TS_IP:+http://$TS_IP:$PORT}
   Open WebUI    : $OPENWEBUI_LINE
   ComfyUI       : $COMFYUI_LINE
+  OpenRGB       : $OPENRGB_LINE
   llama-swap    : http://${LAN_IP:-<host>}:1234/v1
   Env file      : $ENV_FILE (0600)
   Install log   : $INSTALL_LOG

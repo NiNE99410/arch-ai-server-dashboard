@@ -105,10 +105,11 @@ else
 fi
 
 # --- optional components ---------------------------------------------------
-# Both Open WebUI and ComfyUI are OPTIONAL and OFF by default.
-# Enable with: --with-openwebui / --with-comfyui or env INSTALL_* =1.
+# Open WebUI, ComfyUI and OpenRGB are OPTIONAL and OFF by default.
+# Enable with: --with-openwebui / --with-comfyui / --with-openrgb or env INSTALL_* =1.
 INSTALL_OPENWEBUI="${INSTALL_OPENWEBUI:-0}"
 INSTALL_COMFYUI="${INSTALL_COMFYUI:-0}"
+INSTALL_OPENRGB="${INSTALL_OPENRGB:-0}"
 
 # --- Open WebUI (optional) --------------------------------------------------
 section "open webui (optional, docker)"
@@ -208,6 +209,61 @@ EOF
     chown "$TARGET_USER:$TARGET_GROUP" "$UNIT_FILE"
     chmod 644 "$UNIT_FILE"
     info "ComfyUI unit staged (not enabled): enable with systemctl --user enable --now comfyui.service"
+  fi
+fi
+
+# --- OpenRGB (optional) ------------------------------------------------------
+section "openrgb (optional)"
+if [ "$INSTALL_OPENRGB" != "1" ]; then
+  if have openrgb; then
+    ok "openrgb already present — kept (optional, skipped)"
+  else
+    info "OpenRGB skipped (optional) — enable with --with-openrgb / INSTALL_OPENRGB=1"
+  fi
+else
+  if have openrgb; then
+    ok "openrgb already installed: $(command -v openrgb)"
+  elif is_dry; then
+    info "[dry-run] would install openrgb (pacman/AUR) and user unit rgb-off.service"
+  else
+    if pacman -Si openrgb >/dev/null 2>&1; then
+      pac_install openrgb
+    else
+      aur_install openrgb
+    fi
+    if have openrgb; then
+      ok "OpenRGB installed: $(command -v openrgb)"
+    else
+      warn "OpenRGB not installed — RGB card will stay hidden in the dashboard"
+    fi
+  fi
+  RGB_UNIT_DIR="$TARGET_HOME/.config/systemd/user"
+  RGB_UNIT_FILE="$RGB_UNIT_DIR/rgb-off.service"
+  RGB_OFF_SCRIPT="$INSTALL_DIR/rgb-off.sh"
+  if is_dry; then
+    info "[dry-run] would install user unit $RGB_UNIT_FILE (ExecStart=$RGB_OFF_SCRIPT)"
+  else
+    install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 "$RGB_UNIT_DIR"
+    [ -f "$RGB_OFF_SCRIPT" ] && chmod +x "$RGB_OFF_SCRIPT" || true
+    [ -f "$INSTALL_DIR/rgb-on.sh" ] && chmod +x "$INSTALL_DIR/rgb-on.sh" || true
+    cat > "$RGB_UNIT_FILE" <<EOF
+[Unit]
+Description=Turn off RGB lighting at boot (OpenRGB)
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=$RGB_OFF_SCRIPT
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target
+EOF
+    chown "$TARGET_USER:$TARGET_GROUP" "$RGB_UNIT_FILE"
+    chmod 644 "$RGB_UNIT_FILE"
+    runuser -u "$TARGET_USER" -- systemctl --user daemon-reload >/dev/null 2>&1 || true
+    runuser -u "$TARGET_USER" -- systemctl --user enable rgb-off.service >/dev/null 2>&1 || true
+    ok "rgb-off.service staged for $TARGET_USER (enabled at boot)"
   fi
 fi
 

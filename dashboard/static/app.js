@@ -277,7 +277,8 @@
       });
     }
     if (name === "logs") loadLogs();
-    if (name === "settings") { loadSettings(); loadSecurity(); }
+    if (name === "setup") { loadSetupStatus(); loadInstallStatus(); }
+    if (name === "settings") { loadSettings(); loadSecurity(); checkOpenRgb(); }
     if (name === "api") { loadApi(); loadUsage(); }
     if (name === "images") { loadImageModels(); loadImages(); }
     if (name === "downloads") { loadHfJobs(); ensureHfRecommended(); }
@@ -4571,6 +4572,154 @@
     }
   }
 
+  // ------------------------------------------------------------------ setup / installation
+  const OPENRGB_MISSING = /^error:/i;
+
+  function rgbDevicesOk(devices) {
+    return (Array.isArray(devices) ? devices : []).filter(
+      (d) => typeof d === "string" && d.trim() && !OPENRGB_MISSING.test(d.trim())
+    );
+  }
+
+  async function checkOpenRgb() {
+    const panel = $("rgbPanel");
+    try {
+      const res = await api("/api/rgb");
+      const devices = Array.isArray(res.devices) ? res.devices : [];
+      const okList = rgbDevicesOk(devices);
+      const installed = okList.length > 0;
+      if (panel) panel.classList.toggle("hidden", !installed);
+      return { installed, devices, okList, error: null };
+    } catch (e) {
+      if (panel) panel.classList.add("hidden");
+      return { installed: false, devices: [], okList: [], error: e.message };
+    }
+  }
+
+  function renderListBadges(box, rows) {
+    if (!box) return;
+    box.textContent = "";
+    for (const row of rows) {
+      const item = document.createElement("div");
+      item.className = "list-badge-row";
+      const label = document.createElement("span");
+      label.className = "list-badge-label";
+      label.textContent = row.label || "—";
+      if (row.title) label.title = row.title;
+      const badge = document.createElement("span");
+      badge.className = `badge ${row.cls || ""}`.trim();
+      badge.textContent = row.value || "—";
+      item.append(label, badge);
+      box.appendChild(item);
+    }
+  }
+
+  async function loadSetupStatus() {
+    try {
+      const [s, t] = await Promise.all([
+        api("/api/setup/status"),
+        api("/api/settings/2fa").catch(() => ({ ok: false, enabled: false })),
+      ]);
+      const required = !!s.required;
+      const step = s.step || (required ? "account" : "done");
+      const accountDone = !s.first_run;
+      const totpDone = step === "done";
+      const totpActive = !!t.enabled || totpDone;
+
+      setBadge($("setupWizardBadge"), required ? "ยังตั้งค่าไม่ครบ" : "ตั้งค่าครบแล้ว", required ? "warn" : "up");
+      setBadge($("setupAccountBadge"), accountDone ? "เสร็จ" : "ต้องทำ", accountDone ? "up" : "warn");
+      const acc = $("setupAccountState");
+      if (acc) acc.textContent = accountDone ? `ผู้ใช้ ${s.username || "admin"} พร้อมใช้งาน` : "ยังไม่ได้สร้างบัญชีแอดมิน";
+      setBadge($("setupTotpBadge"), totpDone ? "เสร็จ" : (step === "totp" ? "ค้างอยู่" : "รอ"), totpDone ? "up" : "warn");
+      const totp = $("setupTotpState");
+      if (totp) totp.textContent = totpDone ? "ผูกแอป Authenticator แล้ว" : (step === "totp" ? "ต้องสแกน QR และยืนยันรหัส 6 หลัก" : "จะทำหลังสร้างบัญชี");
+      setBadge($("setupDoneBadge"), required ? "ยังไม่พร้อม" : "พร้อมใช้งาน", required ? "down" : "up");
+      const done = $("setupDoneState");
+      if (done) done.textContent = required ? "ตั้งค่าให้ครบก่อนเข้าแดชบอร์ด" : "เข้าใช้งานแดชบอร์ดได้";
+
+      setBadge($("setupSecurityBadge"), totpActive ? "2FA เปิดอยู่" : "ยังไม่เปิด 2FA", totpActive ? "up" : "warn");
+      const tfa = $("setup2faState");
+      if (tfa) tfa.textContent = totpActive ? "เปิดใช้งาน" : "ปิด";
+      const req2 = $("setupRequire2fa");
+      if (req2) req2.textContent = s.require_2fa ? "บังคับ" : "ไม่บังคับ";
+      const un = $("setupUsername");
+      if (un) un.textContent = s.username || "—";
+      const link = $("setupWizardLink");
+      if (link) link.textContent = required ? "เปิด Setup Wizard" : "เปิด Setup Wizard (ตั้งค่าแล้ว)";
+      [["setupStep1", accountDone], ["setupStep2", totpDone], ["setupStep3", !required]].forEach(([id, ok]) => {
+        const el = $(id);
+        if (el) el.classList.toggle("done", ok);
+      });
+    } catch (e) {
+      setBadge($("setupWizardBadge"), `โหลดไม่ได้: ${e.message}`, "down");
+    }
+  }
+
+  async function loadInstallStatus() {
+    const [statusRes, owuiRes, comfyRes, rgbRes] = await Promise.allSettled([
+      api("/api/status"),
+      api("/api/settings/openwebui-images"),
+      api("/api/service/comfyui/status"),
+      checkOpenRgb(),
+    ]);
+    let installedCount = 0;
+    const put = (badgeId, noteId, ok, label, note, cls) => {
+      if (ok) installedCount++;
+      setBadge($(badgeId), label, cls || (ok ? "up" : "warn"));
+      const noteEl = $(noteId);
+      if (noteEl) noteEl.textContent = note;
+    };
+
+    put(
+      "installDashboardBadge", "installDashboardNote", true,
+      "พร้อมใช้งาน", `Dashboard · ${location.host || "localhost"}`,
+    );
+
+    if (statusRes.status === "fulfilled") {
+      const lm = (statusRes.value && statusRes.value.llama_swap) || {};
+      put(
+        "installLlamaBadge", "installLlamaNote", !!lm.ok,
+        lm.ok ? "พร้อมใช้งาน" : "ไม่ตอบสนอง",
+        lm.ok
+          ? `llama-swap ${lm.version?.version || ""} · ${fmtNum(lm.models)} โมเดล`.trim()
+          : `ตรวจไม่พบ llama-swap ที่ ${lm.url || "?"}`,
+        lm.ok ? "up" : "warn",
+      );
+    } else {
+      put("installLlamaBadge", "installLlamaNote", false, "ตรวจไม่ได้", "สถานะ llama-swap อ่านไม่ได้", "warn");
+    }
+
+    if (owuiRes.status === "fulfilled" && owuiRes.value && owuiRes.value.ok !== false) {
+      put("installOpenwebuiBadge", "installOpenwebuiNote", true, "ติดตั้งแล้ว", "เชื่อมต่อ Open WebUI ได้ · ซิงก์โมเดลภาพได้");
+    } else {
+      put("installOpenwebuiBadge", "installOpenwebuiNote", false, "ไม่ได้ติดตั้ง", "optional — ติดตั้งด้วย --with-openwebui", "warn");
+    }
+
+    if (comfyRes.status === "fulfilled") {
+      const c = comfyRes.value || {};
+      const installed = !!(c.ready || c.active || c.enabled);
+      put(
+        "installComfyBadge", "installComfyNote", installed,
+        installed ? (c.ready ? "พร้อมใช้งาน" : (c.active ? "กำลังทำงาน" : "ติดตั้งแล้ว")) : "ไม่ได้ติดตั้ง",
+        installed
+          ? `service ${c.active ? "active" : "inactive"} · ${c.ready ? "ready" : "not ready"}`
+          : "optional — ติดตั้งด้วย --with-comfyui",
+        installed ? (c.ready ? "up" : "warn") : "warn",
+      );
+    } else {
+      put("installComfyBadge", "installComfyNote", false, "ไม่ได้ติดตั้ง", "optional — ติดตั้งด้วย --with-comfyui", "warn");
+    }
+
+    const rgb = rgbRes.status === "fulfilled" ? rgbRes.value : { installed: false, okList: [] };
+    if (rgb.installed) {
+      put("installOpenrgbBadge", "installOpenrgbNote", true, "ติดตั้งแล้ว", `${rgb.okList.length} อุปกรณ์ · การ์ด RGB แสดงอยู่`);
+    } else {
+      put("installOpenrgbBadge", "installOpenrgbNote", false, "ไม่ได้ติดตั้ง", "optional — ติดตั้งด้วย --with-openrgb (ซ่อนการ์ด RGB)", "warn");
+    }
+
+    setBadge($("installSummaryBadge"), `${installedCount}/5 ติดตั้งแล้ว`, installedCount >= 4 ? "up" : "warn");
+  }
+
   async function loadSystemSettings() {
     try {
       const res = await api("/api/settings/system");
@@ -5142,6 +5291,13 @@
     }
   }
 
+  function renderRgbRaw(raw) {
+    const out = $("rgbStatus");
+    const details = $("rgbRawDetails");
+    if (out) out.textContent = typeof raw === "string" ? raw : JSON.stringify(raw, null, 2);
+    if (details) details.classList.remove("hidden");
+  }
+
   async function setRgb(on, color) {
     const hex = String(color || (on ? "FFF1D6" : "000000"))
       .replace("#", "")
@@ -5151,11 +5307,20 @@
         method: "POST",
         body: JSON.stringify({ on, color: hex }),
       });
-      const okCount = (res.results || []).filter((r) => r.ok).length;
+      const results = res.results || [];
+      const okCount = results.filter((r) => r.ok).length;
       toast(on ? `เปิดไฟ RGB แล้ว (${okCount} อุปกรณ์)` : `ปิดไฟ RGB แล้ว (${okCount} อุปกรณ์)`, !res.ok);
-      const out = $("rgbStatus");
-      out.textContent = JSON.stringify({ devices: res.devices, results: res.results }, null, 2);
-      out.classList.remove("hidden");
+      const rows = results.map((r) => ({
+        label: `อุปกรณ์ #${(Number(r.device) || 0) + 1}`,
+        value: r.ok ? "OK" : "Failed",
+        cls: r.ok ? "up" : "down",
+        title: r.output || "",
+      }));
+      if (!rows.length) {
+        rows.push({ label: "ผลลัพธ์", value: res.ok ? "OK" : "Failed", cls: res.ok ? "up" : "down" });
+      }
+      renderListBadges($("rgbDevicesList"), rows);
+      renderRgbRaw({ on: res.on, color: res.color, results: res.results, devices: res.devices });
     } catch (e) {
       toast(`สั่งไฟ RGB ไม่สำเร็จ: ${e.message}`, true);
     }
@@ -5164,10 +5329,26 @@
   async function loadRgbDevices() {
     try {
       const res = await api("/api/rgb");
-      const out = $("rgbStatus");
-      out.textContent = (res.devices || []).join("\n") || "ไม่พบอุปกรณ์ RGB";
-      out.classList.remove("hidden");
+      const devices = Array.isArray(res.devices) ? res.devices : [];
+      const rows = devices.map((d, i) => {
+        const ok = typeof d === "string" && d.trim() && !OPENRGB_MISSING.test(d.trim());
+        return {
+          label: String(d || `อุปกรณ์ RGB #${i + 1}`),
+          value: ok ? "ตรวจพบ" : "ไม่พร้อม",
+          cls: ok ? "up" : "warn",
+          title: String(d || ""),
+        };
+      });
+      const list = $("rgbDevicesList");
+      if (list) {
+        if (!rows.length) list.innerHTML = `<p class="muted small">ไม่พบอุปกรณ์ RGB</p>`;
+        else renderListBadges(list, rows);
+      }
+      renderRgbRaw(res);
     } catch (e) {
+      renderListBadges($("rgbDevicesList"), [
+        { label: "ตรวจอุปกรณ์ RGB", value: e.message, cls: "down" },
+      ]);
       toast(`ตรวจ RGB ไม่สำเร็จ: ${e.message}`, true);
     }
   }
@@ -5450,6 +5631,9 @@
       }
     });
     $("reloadLmSettings")?.addEventListener("click", loadLmSettings);
+    $("setupRefreshBtn")?.addEventListener("click", () => { loadSetupStatus(); loadInstallStatus(); });
+    $("setupReloadBtn")?.addEventListener("click", () => { loadSetupStatus(); loadInstallStatus(); });
+    $("installRefreshBtn")?.addEventListener("click", loadInstallStatus);
     $("saveIdle").addEventListener("click", saveIdle);
     $("idleUnloadNow").addEventListener("click", () => unloadAllModels(true));
     $("backupExport").addEventListener("click", exportBackup);
@@ -5517,7 +5701,7 @@
     setHfKind(state.hf.kind);
     let savedTab = null;
     try { savedTab = localStorage.getItem("lmstudio.tab"); } catch {}
-    const initial = ["overview", "models", "chat", "images", "downloads", "api", "logs", "terminal", "settings"].includes(savedTab) ? savedTab : "overview";
+    const initial = ["overview", "models", "chat", "images", "downloads", "api", "logs", "terminal", "setup", "settings"].includes(savedTab) ? savedTab : "overview";
     setTab(initial);
 
     await Promise.allSettled([
@@ -5530,6 +5714,8 @@
       loadBenchmarks(),
       loadIdle(),
       loadAuthInfo(),
+      loadSetupStatus(),
+      loadInstallStatus(),
     ]);
     renderLive();
     loadLogs();

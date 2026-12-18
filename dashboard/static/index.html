@@ -97,6 +97,7 @@
   <button class="tab" data-tab="api" type="button">API &amp; การใช้</button>
   <button class="tab" data-tab="logs" type="button">Log</button>
   <button class="tab" data-tab="terminal" type="button">Terminal</button>
+  <button class="tab" data-tab="setup" type="button">ติดตั้ง / Setup</button>
   <button class="tab" data-tab="settings" type="button">ตั้งค่า</button>
 </nav>
 
@@ -886,6 +887,123 @@
     </div>
   </section>
 
+  <!-- ================= SETUP / INSTALLATION ================= -->
+  <section id="tab-setup" class="tab-panel">
+    <div class="bento setup-bento">
+      <article class="panel span-8">
+        <div class="panel-head wrap">
+          <div>
+            <h2>Setup Wizard <span id="setupWizardBadge" class="badge">…</span></h2>
+          </div>
+          <div class="toolbar">
+            <button id="setupRefreshBtn" class="btn ghost small" type="button">Refresh</button>
+          </div>
+        </div>
+        <p class="muted">3 ขั้นตอน: บัญชีแอดมิน → 2FA → ใช้งานได้</p>
+        <div class="setup-flow">
+          <div class="setup-flow-step" id="setupStep1">
+            <span class="step-no">1</span>
+            <div class="step-text"><b>บัญชีแอดมิน</b><small id="setupAccountState">…</small></div>
+            <span id="setupAccountBadge" class="badge">…</span>
+          </div>
+          <div class="setup-flow-step" id="setupStep2">
+            <span class="step-no">2</span>
+            <div class="step-text"><b>Two-Factor (2FA)</b><small id="setupTotpState">…</small></div>
+            <span id="setupTotpBadge" class="badge">…</span>
+          </div>
+          <div class="setup-flow-step" id="setupStep3">
+            <span class="step-no">3</span>
+            <div class="step-text"><b>เข้าใช้งาน</b><small id="setupDoneState">…</small></div>
+            <span id="setupDoneBadge" class="badge">…</span>
+          </div>
+        </div>
+        <div class="quick">
+          <a id="setupWizardLink" class="btn" href="/setup">เปิด Setup Wizard</a>
+          <a class="btn ghost" href="/login">หน้าเข้าสู่ระบบ</a>
+          <button id="setupReloadBtn" class="btn ghost small" type="button">ตรวจสถานะอีกครั้ง</button>
+        </div>
+      </article>
+
+      <article class="panel span-4">
+        <div class="panel-head">
+          <h2>ความปลอดภัย</h2>
+          <span id="setupSecurityBadge" class="badge">…</span>
+        </div>
+        <div class="kv"><span>2FA</span><b id="setup2faState">—</b></div>
+        <div class="kv"><span>บังคับ 2FA ตอนติดตั้ง</span><b id="setupRequire2fa">—</b></div>
+        <div class="kv"><span>ผู้ใช้</span><b id="setupUsername" class="mono">—</b></div>
+        <div class="quick">
+          <button class="btn ghost small" type="button" data-goto="settings">ตั้งค่าความปลอดภัย</button>
+        </div>
+      </article>
+
+      <article class="panel span-12">
+        <div class="panel-head wrap">
+          <div>
+            <h2>รายการที่ติดตั้ง <span id="installSummaryBadge" class="badge">…</span></h2>
+          </div>
+          <button id="installRefreshBtn" class="btn ghost small" type="button">Refresh</button>
+        </div>
+        <div class="install-grid">
+          <div class="install-item" data-install="dashboard">
+            <div class="install-item-head"><b>Dashboard</b><span id="installDashboardBadge" class="badge">…</span></div>
+            <small id="installDashboardNote" class="muted">—</small>
+          </div>
+          <div class="install-item" data-install="llama-swap">
+            <div class="install-item-head"><b>llama-swap</b><span id="installLlamaBadge" class="badge">…</span></div>
+            <small id="installLlamaNote" class="muted">—</small>
+          </div>
+          <div class="install-item" data-install="openwebui">
+            <div class="install-item-head"><b>Open WebUI</b><span id="installOpenwebuiBadge" class="badge">…</span></div>
+            <small id="installOpenwebuiNote" class="muted">—</small>
+          </div>
+          <div class="install-item" data-install="comfyui">
+            <div class="install-item-head"><b>ComfyUI</b><span id="installComfyBadge" class="badge">…</span></div>
+            <small id="installComfyNote" class="muted">—</small>
+          </div>
+          <div class="install-item" data-install="openrgb">
+            <div class="install-item-head"><b>OpenRGB</b><span id="installOpenrgbBadge" class="badge">…</span></div>
+            <small id="installOpenrgbNote" class="muted">—</small>
+          </div>
+        </div>
+
+        <h3>ตัวเลือกติดตั้ง</h3>
+        <div class="install-cmds">
+          <div class="copyrow">
+            <span class="cmd-label">เริ่มติดตั้ง</span>
+            <code id="installCmdBase" class="code mono">./install.sh</code>
+            <button class="btn ghost small" data-copy="installCmdBase" type="button">Copy</button>
+          </div>
+          <div class="copyrow">
+            <span class="cmd-label">ครบชุด</span>
+            <code id="installCmdAll" class="code mono">./install.sh --with-openwebui --with-comfyui --with-openrgb</code>
+            <button class="btn ghost small" data-copy="installCmdAll" type="button">Copy</button>
+          </div>
+          <div class="copyrow">
+            <span class="cmd-label">Open WebUI</span>
+            <code id="installCmdWebui" class="code mono">./install.sh --with-openwebui</code>
+            <button class="btn ghost small" data-copy="installCmdWebui" type="button">Copy</button>
+          </div>
+          <div class="copyrow">
+            <span class="cmd-label">ComfyUI</span>
+            <code id="installCmdComfy" class="code mono">./install.sh --with-comfyui</code>
+            <button class="btn ghost small" data-copy="installCmdComfy" type="button">Copy</button>
+          </div>
+          <div class="copyrow">
+            <span class="cmd-label">OpenRGB</span>
+            <code id="installCmdOpenrgb" class="code mono">./install.sh --with-openrgb</code>
+            <button class="btn ghost small" data-copy="installCmdOpenrgb" type="button">Copy</button>
+          </div>
+        </div>
+        <details class="adv">
+          <summary>?</summary>
+          <p class="muted">component เสริมทั้งหมดเป็น optional (ปิดไว้เป็นค่าเริ่มต้น) — รัน install.sh ซ้ำด้วย flag ที่ต้องการเพื่อเพิ่มได้โดยไม่ลบข้อมูลเดิม; OpenRGB ไม่ได้ติดตั้งจะซ่อนการ์ด RGB ในหน้าเว็บ</p>
+          <p class="muted">ค่าที่รองรับ: <code>--with-openwebui</code>, <code>--with-comfyui</code>, <code>--with-openrgb</code> และ <code>--without-*</code> เพื่อปิด</p>
+        </details>
+      </article>
+    </div>
+  </section>
+
   <!-- ================= SETTINGS ================= -->
   <section id="tab-settings" class="tab-panel">
     <div class="panel">
@@ -1130,7 +1248,7 @@
       </div>
     </div>
 
-    <div class="panel">
+    <div class="panel" id="rgbPanel">
       <div class="panel-head wrap">
         <h2>ไฟ RGB (RAM / เคส)</h2>
         <span id="rgbBootStatus" class="badge">…</span>
@@ -1143,7 +1261,11 @@
         <input id="rgbColor" type="color" value="#fff1d6" title="เลือกสี">
         <button id="rgbApplyColor" class="btn ghost small" type="button">ใช้สีนี้</button>
       </div>
-      <pre id="rgbStatus" class="logbox small hidden"></pre>
+      <div id="rgbDevicesList" class="list-badges" aria-live="polite"></div>
+      <details id="rgbRawDetails" class="adv hidden">
+        <summary>Raw JSON</summary>
+        <pre id="rgbStatus" class="logbox small"></pre>
+      </details>
     </div>
 
     <div class="panel">

@@ -84,7 +84,7 @@
   <section class="login-card panel" aria-labelledby="setupTitle">
     <div class="login-logo" aria-hidden="true">LM</div>
     <h1 id="setupTitle"><span data-i18n="title">ตั้งค่าครั้งแรก</span></h1>
-    <p class="login-sub" data-i18n="sub">สร้างบัญชีแอดมินและผูก 2FA ก่อนใช้งานครั้งแรก</p>
+    <p class="login-sub" data-i18n="sub">3 ขั้นตอน: บัญชีแอดมิน → 2FA → รหัสกู้คืน</p>
 
     <div class="setup-steps" aria-hidden="true">
       <div class="setup-step active" id="stepAccount"><span class="dot"></span><span data-i18n="step1">บัญชี</span></div>
@@ -94,9 +94,7 @@
 
     <!-- Step 1: account -->
     <form id="formAccount" novalidate>
-      <p class="setup-hint" data-i18n="accHint">
-        ระบบยังไม่มีผู้ใช้ในฐานข้อมูล — กำหนดชื่อผู้ใช้และรหัสผ่านแอดมิน (อย่างน้อย 10 ตัวอักษร)
-      </p>
+      <p class="setup-hint" data-i18n="accHint">ตั้งชื่อผู้ใช้และรหัสผ่านแอดมิน (อย่างน้อย 10 ตัวอักษร)</p>
       <label class="field login-field">
         <span data-i18n="username">ชื่อผู้ใช้</span>
         <input id="setupUser" class="input login-input" type="text" value="admin"
@@ -118,9 +116,7 @@
 
     <!-- Step 2a: re-issue QR (setup was interrupted) -->
     <form id="formResume" class="hidden" novalidate>
-      <p class="setup-hint" data-i18n="resumeHint">
-        การตั้งค่าค้างอยู่ที่ขั้น 2FA — ใส่รหัสผ่านที่สร้างไว้เพื่อขอ QR Code ใหม่
-      </p>
+      <p class="setup-hint" data-i18n="resumeHint">ตั้งค่า 2FA ค้างอยู่ — ใส่รหัสผ่านเพื่อขอ QR Code ใหม่</p>
       <label class="field login-field">
         <span data-i18n="password">รหัสผ่าน</span>
         <input id="resumePassword" class="input login-input" type="password"
@@ -132,10 +128,7 @@
 
     <!-- Step 2b: scan + verify -->
     <form id="formTotp" class="hidden" novalidate>
-      <p class="setup-hint" data-i18n="totpHint">
-        สแกน QR ด้วยแอป Authenticator (Google Authenticator / Aegis / 1Password)
-        แล้วกรอกรหัส 6 หลักเพื่อยืนยัน
-      </p>
+      <p class="setup-hint" data-i18n="totpHint">สแกน QR ด้วยแอป Authenticator แล้วกรอกรหัส 6 หลัก</p>
       <div class="setup-qr" id="qrBox" aria-label="QR code"></div>
       <div class="setup-secret" id="secretBox"></div>
       <label class="field login-field">
@@ -146,17 +139,13 @@
       </label>
       <button id="totpSubmit" class="btn login-btn" type="submit" data-i18n="verify">ยืนยันและเปิด 2FA</button>
       <p class="login-error hidden" id="totpError" role="alert"></p>
-      <p class="setup-hint" style="margin-top:12px" data-i18n="manualHint">
-        สแกนไม่ได้? คัดลอก secret ด้านบนไปใส่ในแอปแบบmanual (Time-based, SHA1, 6 หลัก, 30 วินาที)
-      </p>
+      <p class="setup-hint" style="margin-top:12px" data-i18n="manualHint">สแกนไม่ได้? ใช้ secret ด้านบนแบบ manual (Time-based, SHA1, 6 หลัก, 30 วินาที)</p>
     </form>
 
     <!-- Step 3: recovery codes -->
     <div id="paneDone" class="hidden">
-      <p class="setup-hint" data-i18n="doneHint">ตั้งค่าเสร็จแล้ว — เก็บรหัสกู้คืนด้านล่างไว้ในที่ปลอดภัย</p>
-      <div class="setup-note" data-i18n="recoveryNote">
-        รหัสกู้คืนใช้ได้ครั้งละ 1 ครั้งเมื่อมือถือหาย — ระบบจะไม่แสดงซ้ำอีก
-      </div>
+      <p class="setup-hint" data-i18n="doneHint">เสร็จแล้ว — เก็บรหัสกู้คืนด้านล่างไว้ในที่ปลอดภัย</p>
+      <div class="setup-note" data-i18n="recoveryNote">รหัสกู้คืนใช้ได้ครั้งละ 1 ครั้ง และจะแสดงเพียงครั้งเดียว</div>
       <div class="setup-codes" id="codesBox"></div>
       <div class="setup-row" style="margin-bottom:10px">
         <button id="copyCodes" class="btn" type="button" data-i18n="copy">คัดลอก</button>
@@ -166,7 +155,7 @@
     </div>
   </section>
   <p class="login-foot" style="text-align:center">
-    <span data-i18n="foot">ข้อมูลผู้ใช้และ 2FA เก็บใน state/admin.json (0600) ไม่ขึ้น GitHub</span>
+    <span data-i18n="foot">บัญชีและ 2FA เก็บใน state/admin.json (0600) — ไม่อยู่ใน git</span>
   </p>
 </main>
 
@@ -175,34 +164,34 @@
   "use strict";
   var I18N = {
     th: {
-      title: "ตั้งค่าครั้งแรก", sub: "สร้างบัญชีแอดมินและผูก 2FA ก่อนใช้งานครั้งแรก",
+      title: "ตั้งค่าครั้งแรก", sub: "3 ขั้นตอน: บัญชีแอดมิน → 2FA → รหัสกู้คืน",
       step1: "บัญชี", step2: "2FA", step3: "เสร็จสิ้น",
-      accHint: "ระบบยังไม่มีผู้ใช้ในฐานข้อมูล — กำหนดชื่อผู้ใช้และรหัสผ่านแอดมิน (อย่างน้อย 10 ตัวอักษร)",
+      accHint: "ตั้งชื่อผู้ใช้และรหัสผ่านแอดมิน (อย่างน้อย 10 ตัวอักษร)",
       username: "ชื่อผู้ใช้", password: "รหัสผ่าน", confirm: "ยืนยันรหัสผ่าน",
-      create: "สร้างบัญชี", resumeHint: "การตั้งค่าค้างอยู่ที่ขั้น 2FA — ใส่รหัสผ่านที่สร้างไว้เพื่อขอ QR Code ใหม่",
+      create: "สร้างบัญชี", resumeHint: "ตั้งค่า 2FA ค้างอยู่ — ใส่รหัสผ่านเพื่อขอ QR Code ใหม่",
       showQr: "แสดง QR Code",
-      totpHint: "สแกน QR ด้วยแอป Authenticator (Google Authenticator / Aegis / 1Password) แล้วกรอกรหัส 6 หลักเพื่อยืนยัน",
+      totpHint: "สแกน QR ด้วยแอป Authenticator แล้วกรอกรหัส 6 หลัก",
       code: "รหัส 6 หลัก", verify: "ยืนยันและเปิด 2FA",
-      manualHint: "สแกนไม่ได้? คัดลอก secret ด้านบนไปใส่ในแอปแบบ manual (Time-based, SHA1, 6 หลัก, 30 วินาที)",
-      doneHint: "ตั้งค่าเสร็จแล้ว — เก็บรหัสกู้คืนด้านล่างไว้ในที่ปลอดภัย",
-      recoveryNote: "รหัสกู้คืนใช้ได้ครั้งละ 1 ครั้งเมื่อมือถือหาย — ระบบจะไม่แสดงซ้ำอีก",
+      manualHint: "สแกนไม่ได้? ใช้ secret ด้านบนแบบ manual (Time-based, SHA1, 6 หลัก, 30 วินาที)",
+      doneHint: "เสร็จแล้ว — เก็บรหัสกู้คืนด้านล่างไว้ในที่ปลอดภัย",
+      recoveryNote: "รหัสกู้คืนใช้ได้ครั้งละ 1 ครั้ง และจะแสดงเพียงครั้งเดียว",
       copy: "คัดลอก", download: "ดาวน์โหลด .txt", goDashboard: "เข้าสู่ Dashboard",
-      foot: "ข้อมูลผู้ใช้และ 2FA เก็บใน state/admin.json (0600) ไม่ขึ้น GitHub"
+      foot: "บัญชีและ 2FA เก็บใน state/admin.json (0600) — ไม่อยู่ใน git"
     },
     en: {
-      title: "First-run setup", sub: "Create the admin account and enroll 2FA before first use.",
+      title: "First-run setup", sub: "3 steps: admin account → 2FA → recovery codes",
       step1: "Account", step2: "2FA", step3: "Done",
-      accHint: "No user exists yet — choose an admin username and a password (at least 10 characters).",
+      accHint: "Choose an admin username and a password (at least 10 characters).",
       username: "Username", password: "Password", confirm: "Confirm password",
-      create: "Create account", resumeHint: "Setup stopped at the 2FA step — enter the password to re-issue the QR code.",
+      create: "Create account", resumeHint: "2FA setup is pending — enter the password to get a new QR code.",
       showQr: "Show QR code",
-      totpHint: "Scan the QR with your authenticator app (Google Authenticator / Aegis / 1Password), then enter the 6-digit code.",
+      totpHint: "Scan the QR with your authenticator app, then enter the 6-digit code.",
       code: "6-digit code", verify: "Verify and enable 2FA",
-      manualHint: "Can't scan? Enter the secret above manually (Time-based, SHA1, 6 digits, 30s).",
-      doneHint: "Setup complete — store the recovery codes below somewhere safe.",
-      recoveryNote: "Each recovery code works once if you lose your phone. They are shown only once.",
+      manualHint: "Can't scan? Use the secret above manually (Time-based, SHA1, 6 digits, 30s).",
+      doneHint: "Done — keep the recovery codes below somewhere safe.",
+      recoveryNote: "Each recovery code works once and is shown only once.",
       copy: "Copy", download: "Download .txt", goDashboard: "Open dashboard",
-      foot: "Credentials and 2FA live in state/admin.json (mode 0600), never in git."
+      foot: "Account and 2FA live in state/admin.json (0600) — never in git."
     }
   };
   var lang = (document.documentElement.getAttribute("lang") === "en") ? "en" : "th";
