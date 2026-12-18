@@ -181,6 +181,64 @@ def api_log_request(method: str, path: str) -> None:
     if path.startswith("/api/") and path not in _API_LOG_SKIP:
         log_event("api", f"{method} {path}")
 
+
+# ---- power usage SQLite store (never kept in RAM) ---------------------------
+POWER_DB = str(env("DASHBOARD_POWER_DB", os.path.join(STATE_DIR, "power.db")))
+POWER_SAMPLE_SEC = max(2.0, env_float("DASHBOARD_POWER_SAMPLE_SEC", 15.0))
+POWER_RETENTION_DAYS = max(7.0, env_float("DASHBOARD_POWER_RETENTION_DAYS", 400.0))
+POWER_CPU_IDLE_W = max(0.0, env_float("DASHBOARD_POWER_CPU_IDLE_W", 10.0))
+POWER_CPU_MAX_W = max(POWER_CPU_IDLE_W, env_float("DASHBOARD_POWER_CPU_MAX_W", 58.0))
+POWER_BASE_W = max(0.0, env_float("DASHBOARD_POWER_BASE_W", 35.0))
+POWER_STORE = core.PowerStore(
+    POWER_DB,
+    sample_interval=POWER_SAMPLE_SEC,
+    retention_days=POWER_RETENTION_DAYS,
+    cpu_idle_w=POWER_CPU_IDLE_W,
+    cpu_max_w=POWER_CPU_MAX_W,
+    base_w=POWER_BASE_W,
+)
+_power_rapl = core._RaplReader()
+
+
+def power_collect() -> dict:
+    """Read current GPU + CPU power once for the sampler/compute estimate."""
+    try:
+        gpus = gpu_info()
+    except Exception:
+        gpus = []
+    g = gpus[0] if gpus else {}
+    gpu_w = float(g.get("power") or 0.0)
+    try:
+        cpu = cpu_info()
+    except Exception:
+        cpu = {}
+    cpu_util = float(cpu.get("percent") or 0.0)
+    rapl_w = None
+    try:
+        rapl_w = _power_rapl.read()
+    except Exception:
+        rapl_w = None
+    if rapl_w is not None and rapl_w >= 0:
+        cpu_w = min(POWER_CPU_MAX_W * 2.0, rapl_w)
+        cpu_source = "rapl"
+    else:
+        cpu_w = POWER_CPU_IDLE_W + (POWER_CPU_MAX_W - POWER_CPU_IDLE_W) * (
+            max(0.0, min(100.0, cpu_util)) / 100.0
+        )
+        cpu_source = "estimate"
+    return {
+        "gpu_w": gpu_w,
+        "cpu_w": cpu_w,
+        "gpu_util": g.get("util"),
+        "cpu_util": cpu_util,
+        "gpu_mem_used_mb": g.get("mem_used"),
+        "gpu_mem_total_mb": g.get("mem_total"),
+        "cpu_source": cpu_source,
+    }
+
+
+POWER_SAMPLER = core.PowerSampler(POWER_STORE, power_collect, log_fn=log_event)
+
 # ---- new feature state files -------------------------------------------------
 PRESETS_FILE = os.path.join(STATE_DIR, "presets.json")
 IDLE_FILE = os.path.join(STATE_DIR, "idle.json")
@@ -6222,6 +6280,33 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, system_settings())
         elif path == "/api/logs/categories":
             self.send_json(200, {**LOG_STORE.stats(), "categories_list": list(core.LOG_CATEGORIES)})
+        elif path == "/api/power/summary":
+            period = str(qs.get("period", ["day"])[0] or "day").strip().lower()
+            if period not in core.POWER_PERIODS:
+                self.send_json(400, {"ok": False, "error": "period must be one of: " + ", ".join(core.POWER_PERIODS)})
+                return
+            self.send_json(200, POWER_STORE.summary(period))
+        elif path == "/api/power/samples":
+            try:
+                seconds = float(qs.get("seconds", ["3600"])[0])
+            except Exception:
+                seconds = 3600.0
+            try:
+                limit = int(qs.get("limit", ["500"])[0])
+            except Exception:
+                limit = 500
+            seconds = max(1.0, min(seconds, POWER_RETENTION_DAYS * 86400.0))
+            limit = max(1, min(5000, limit))
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "seconds": seconds,
+                    "limit": limit,
+                    "latest": POWER_STORE.latest(),
+                    "items": POWER_STORE.samples(seconds, limit),
+                },
+            )
         elif path in ("/api/logs/stream", "/api/logs/tail"):
             self.send_json(200, log_store_query(qs))
         elif path == "/api/logs":
@@ -6543,6 +6628,9 @@ class Handler(BaseHTTPRequestHandler):
             res = LOG_STORE.prune()
             log_event("system", f"logs pruned: removed={res.get('removed', 0)}")
             self.send_json(200, {"ok": True, **res, **LOG_STORE.stats()})
+        elif path == "/api/power/sample":
+            sample = POWER_SAMPLER.sample_once()
+            self.send_json(200 if sample else 500, {"ok": bool(sample), "sample": sample})
         elif path == "/api/rgb":
             self.handle_rgb(body)
         elif path == "/api/keys":
@@ -7570,15 +7658,18 @@ def main():
     _hf_load_jobs()
     log_event("system", f"dashboard starting on {BIND}:{PORT} (log_dir={LOG_DIR})")
     threading.Thread(target=idle_watchdog, daemon=True).start()
+    POWER_SAMPLER.start()
+    log_event("system", f"dashboard listening on http://{BIND}:{PORT}")
     os.chdir(STATIC)
     httpd = ThreadingHTTPServer((BIND, PORT), Handler)
     httpd.daemon_threads = True
-    log_event("system", f"dashboard listening on http://{BIND}:{PORT}")
     print(f"Local AI Dashboard (llama-swap) on http://{BIND}:{PORT}", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        POWER_SAMPLER.stop()
 
 
 if __name__ == "__main__":
