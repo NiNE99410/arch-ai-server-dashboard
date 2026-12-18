@@ -1127,6 +1127,66 @@ def setup_required() -> bool:
     return bool(FIRST_RUN or SETUP_PENDING)
 
 
+def setup_system_summary() -> dict:
+    """Read-only overview for the final onboarding step (no model loading)."""
+    info = {}
+    try:
+        info = llama_swap_info()
+    except Exception:
+        info = {}
+    version = info.get("version") if isinstance(info, dict) else None
+    if isinstance(version, dict):
+        version = version.get("version") or version.get("name") or None
+    llama = {
+        "available": bool(version),
+        "running": bool(version),
+        "version": str(version) if version else None,
+        "url": LLAMA_SWAP,
+        "models_count": int(info.get("models_count") or 0) if isinstance(info, dict) else 0,
+    }
+    try:
+        strata = _component_strata()
+    except Exception as e:
+        strata = {
+            "installed": bool(strata_binary()),
+            "running": False,
+            "version": None,
+            "port": STRATA_PORT,
+            "url": STRATA_URL,
+            "error": str(e)[:200],
+        }
+    try:
+        gpus = gpu_info() or []
+    except Exception:
+        gpus = []
+    gpu_out = []
+    for g in gpus:
+        if not isinstance(g, dict):
+            continue
+        gpu_out.append(
+            {
+                "index": g.get("index"),
+                "name": g.get("name") or "GPU",
+                "mem_used_gib": g.get("mem_used_gib"),
+                "mem_total_gib": g.get("mem_total_gib"),
+                "util": g.get("util"),
+            }
+        )
+    return {
+        "ok": True,
+        "llama_swap": llama,
+        "strata": {
+            "installed": bool(strata.get("installed")),
+            "running": bool(strata.get("running")),
+            "version": strata.get("version"),
+            "port": int(strata.get("port") or STRATA_PORT),
+            "url": strata.get("url") or strata_url_for_port(STRATA_PORT),
+        },
+        "gpu": gpu_out,
+        "generated_at": time.time(),
+    }
+
+
 def init_auth():
     """Load the admin account, migrate legacy .env password, prepare sessions."""
     global SESSION_SECRET, SESSION_DAYS, SESSION_HOURS
@@ -6915,6 +6975,7 @@ class Handler(BaseHTTPRequestHandler):
             "required": setup_required(),
             "step": "account" if FIRST_RUN else ("totp" if SETUP_PENDING else "done"),
             "require_2fa": bool(SETUP_REQUIRE_2FA),
+            "can_skip": not bool(SETUP_REQUIRE_2FA),
             "username": ADMIN_USERNAME,
             "issuer": TOTP_ISSUER,
             "pending_secret": pending_secret,
@@ -6953,7 +7014,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"ok": False, "error": "รหัสผ่านกับรหัสยืนยันไม่ตรงกัน"})
             return
         secret = new_totp_secret()
-        create_admin(username, password, totp_secret=secret, setup_pending=SETUP_REQUIRE_2FA)
+        # Always enter the 2FA step after creating the account; when 2FA is
+        # optional the user can skip it explicitly from that step.
+        create_admin(username, password, totp_secret=secret, setup_pending=True)
         with _totp_lock:
             _save_totp(
                 {
@@ -6970,9 +7033,10 @@ class Handler(BaseHTTPRequestHandler):
             200,
             {
                 "ok": True,
-                "step": "totp" if SETUP_REQUIRE_2FA else "done",
+                "step": "totp",
                 "username": username,
                 "require_2fa": bool(SETUP_REQUIRE_2FA),
+                "can_skip": not bool(SETUP_REQUIRE_2FA),
                 "secret": secret,
                 "otpauth_uri": uri,
                 "qr_svg": qr_svg(uri),
@@ -7062,13 +7126,27 @@ class Handler(BaseHTTPRequestHandler):
                 {"ok": False, "error": "ระบบบังคับเปิด 2FA (SETUP_REQUIRE_2FA=true) — ตั้งค่าไม่ครบไม่ได้"},
             )
             return
+        with _totp_lock:
+            data = _load_totp()
+            data.update(
+                {
+                    "enabled": False,
+                    "secret": "",
+                    "pending_secret": "",
+                    "recovery_hashes": [],
+                }
+            )
+            _save_totp(data)
         admin = load_admin()
         admin["setup_pending"] = False
+        admin.setdefault("totp", {})["enabled"] = False
         save_admin(admin)
         SETUP_PENDING = False
         token, expires = make_session(SESSION_DAYS)
+        print("[setup] 2FA skipped (optional) — setup complete", flush=True)
         self.send_json(
-            200, {"ok": True, "step": "done", "totp_enabled": False},
+            200,
+            {"ok": True, "step": "done", "totp_enabled": False, "can_skip": True},
             {"Set-Cookie": self.session_cookie(token, int(expires - time.time()))},
         )
 
@@ -8376,6 +8454,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/setup/status":
                 self.handle_setup_status()
                 return
+            if path == "/api/setup/summary":
+                self.send_json(200, setup_system_summary())
+                return
             if path == "/api/auth/status":
                 self.send_json(
                     200,
@@ -8467,6 +8548,9 @@ class Handler(BaseHTTPRequestHandler):
             # Available in both states: before setup (first-run gate above)
             # and after setup (authenticated Setup tab refresh).
             self.handle_setup_status()
+            return
+        if path == "/api/setup/summary":
+            self.send_json(200, setup_system_summary())
             return
         if path == "/api/terminal/ws":
             self.handle_terminal_ws(qs)

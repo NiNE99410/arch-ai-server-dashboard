@@ -1012,10 +1012,10 @@
   <!-- ================= SETUP / INSTALLATION ================= -->
   <section id="tab-setup" class="tab-panel">
     <div class="bento setup-bento">
-      <article class="panel span-8">
+      <article class="panel span-8" id="setupWizardCard">
         <div class="panel-head wrap">
           <div>
-            <h2>Setup Wizard <span id="setupWizardBadge" class="badge">…</span></h2>
+            <h2>Setup Wizard <span id="setupWizardBadge" class="badge">—</span></h2>
           </div>
           <div class="toolbar">
             <button id="setupRefreshBtn" class="btn ghost small" type="button">Refresh</button>
@@ -1025,18 +1025,18 @@
         <div class="setup-flow">
           <div class="setup-flow-step" id="setupStep1">
             <span class="step-no">1</span>
-            <div class="step-text"><b>บัญชีแอดมิน</b><small id="setupAccountState">…</small></div>
-            <span id="setupAccountBadge" class="badge">…</span>
+            <div class="step-text"><b>บัญชีแอดมิน</b><small id="setupAccountState">—</small></div>
+            <span id="setupAccountBadge" class="badge">—</span>
           </div>
           <div class="setup-flow-step" id="setupStep2">
             <span class="step-no">2</span>
-            <div class="step-text"><b>Two-Factor (2FA)</b><small id="setupTotpState">…</small></div>
-            <span id="setupTotpBadge" class="badge">…</span>
+            <div class="step-text"><b>Two-Factor (2FA)</b><small id="setupTotpState">—</small></div>
+            <span id="setupTotpBadge" class="badge">—</span>
           </div>
           <div class="setup-flow-step" id="setupStep3">
             <span class="step-no">3</span>
-            <div class="step-text"><b>เข้าใช้งาน</b><small id="setupDoneState">…</small></div>
-            <span id="setupDoneBadge" class="badge">…</span>
+            <div class="step-text"><b>เข้าใช้งาน</b><small id="setupDoneState">—</small></div>
+            <span id="setupDoneBadge" class="badge">—</span>
           </div>
         </div>
         <div class="quick">
@@ -1049,7 +1049,7 @@
       <article class="panel span-4">
         <div class="panel-head">
           <h2>ความปลอดภัย</h2>
-          <span id="setupSecurityBadge" class="badge">…</span>
+          <span id="setupSecurityBadge" class="badge">—</span>
         </div>
         <div class="kv"><span>2FA</span><b id="setup2faState">—</b></div>
         <div class="kv"><span>บังคับ 2FA ตอนติดตั้ง</span><b id="setupRequire2fa">—</b></div>
@@ -1062,33 +1062,33 @@
       <article class="panel span-12">
         <div class="panel-head wrap">
           <div>
-            <h2>รายการที่ติดตั้ง <span id="installSummaryBadge" class="badge">…</span></h2>
+            <h2>รายการที่ติดตั้ง <span id="installSummaryBadge" class="badge">—</span></h2>
           </div>
           <button id="installRefreshBtn" class="btn ghost small" type="button">Refresh</button>
         </div>
         <div class="install-grid">
           <div class="install-item" data-install="dashboard">
-            <div class="install-item-head"><b>Dashboard</b><span id="installDashboardBadge" class="badge">…</span></div>
+            <div class="install-item-head"><b>Dashboard</b><span id="installDashboardBadge" class="badge">—</span></div>
             <small id="installDashboardNote" class="muted">—</small>
           </div>
           <div class="install-item" data-install="llama-swap">
-            <div class="install-item-head"><b>llama-swap</b><span id="installLlamaBadge" class="badge">…</span></div>
+            <div class="install-item-head"><b>llama-swap</b><span id="installLlamaBadge" class="badge">—</span></div>
             <small id="installLlamaNote" class="muted">—</small>
           </div>
           <div class="install-item" data-install="openwebui">
-            <div class="install-item-head"><b>Open WebUI</b><span id="installOpenwebuiBadge" class="badge">…</span></div>
+            <div class="install-item-head"><b>Open WebUI</b><span id="installOpenwebuiBadge" class="badge">—</span></div>
             <small id="installOpenwebuiNote" class="muted">—</small>
           </div>
           <div class="install-item" data-install="comfyui">
-            <div class="install-item-head"><b>ComfyUI</b><span id="installComfyBadge" class="badge">…</span></div>
+            <div class="install-item-head"><b>ComfyUI</b><span id="installComfyBadge" class="badge">—</span></div>
             <small id="installComfyNote" class="muted">—</small>
           </div>
           <div class="install-item" data-install="openrgb">
-            <div class="install-item-head"><b>OpenRGB</b><span id="installOpenrgbBadge" class="badge">…</span></div>
+            <div class="install-item-head"><b>OpenRGB</b><span id="installOpenrgbBadge" class="badge">—</span></div>
             <small id="installOpenrgbNote" class="muted">—</small>
           </div>
           <div class="install-item" data-install="strata">
-            <div class="install-item-head"><b>Strata</b><span id="installStrataBadge" class="badge">…</span></div>
+            <div class="install-item-head"><b>Strata</b><span id="installStrataBadge" class="badge">—</span></div>
             <small id="installStrataNote" class="muted">—</small>
           </div>
         </div>
@@ -1140,7 +1140,7 @@
     <div class="panel">
       <div class="panel-head wrap">
         <div>
-          <h2>ความปลอดภัย <span id="secStatus" class="badge">…</span></h2>
+          <h2>ความปลอดภัย <span id="secStatus" class="badge">—</span></h2>
           <p class="hint">เปลี่ยนรหัสผ่านแอดมินและเปิด 2FA (TOTP) ได้จากที่นี่ ไม่ต้องแก้ไฟล์เอง</p>
         </div>
       </div>
@@ -1225,7 +1225,7 @@
     <div class="panel">
       <div class="panel-head wrap">
         <h2>llama-swap server</h2>
-        <span id="lmSettingsStatus" class="badge">…</span>
+        <span id="lmSettingsStatus" class="badge">—</span>
       </div>
       <div class="settings-grid">
         <div>
@@ -1248,7 +1248,7 @@
     <div class="panel">
       <div class="panel-head wrap">
         <h2>Auto-Unload เมื่อไม่ได้ใช้งาน</h2>
-        <span id="idleStatus" class="badge">…</span>
+        <span id="idleStatus" class="badge">—</span>
       </div>
       <p class="muted">คืน VRAM อัตโนมัติเมื่อไม่มี request เข้ามาตามเวลาที่กำหนด (มีผลกับ LLM ที่โหลดอยู่)</p>
       <div class="row2">
@@ -1278,7 +1278,7 @@
     <div class="panel" id="healthPanel">
       <div class="panel-head wrap">
         <div>
-          <h2>Health Monitor <span id="healthStatusBadge" class="badge">…</span></h2>
+          <h2>Health Monitor <span id="healthStatusBadge" class="badge">—</span></h2>
           <p class="muted small" id="healthMeta">กำลังตรวจสอบสถานะบริการ…</p>
         </div>
         <div class="toolbar">
@@ -1323,7 +1323,7 @@
     <div class="panel">
       <div class="panel-head wrap">
         <h2>Backup / Restore</h2>
-        <span id="backupStatus" class="badge">…</span>
+        <span id="backupStatus" class="badge">—</span>
       </div>
       <p class="muted">สำรอง Quick Presets, API Gateway Keys, การตั้งค่าต่อโมเดลทั้งหมด, ข้อมูล llama-swap, idle และ benchmark เป็นไฟล์ .json (config ที่ระบบสร้างจะถูกข้าม)</p>
       <div class="quick">
@@ -1337,7 +1337,7 @@
     <div class="panel">
       <div class="panel-head wrap">
         <h2>Config Backup / Restore (.zip)</h2>
-        <span id="configBackupStatus" class="badge">…</span>
+        <span id="configBackupStatus" class="badge">—</span>
       </div>
       <p class="muted">รวม Presets, ชื่อ API key, per-model configs, idle/benchmarks และ gateway switches เป็นไฟล์ .zip ก้อนเดียว — ไม่มี token หรือ hash ของคีย์อยู่ภายใน</p>
       <div class="quick">
@@ -1351,7 +1351,7 @@
     <div class="panel">
       <div class="panel-head wrap">
         <h2>Disk &amp; Cache</h2>
-        <span id="diskCacheStatus" class="badge">…</span>
+        <span id="diskCacheStatus" class="badge">—</span>
       </div>
       <p class="muted">พื้นที่ดิสก์รวมและขนาดข้อมูลแต่ละส่วน — ปุ่มเคลียร์จะลบเฉพาะแคช Python (<code>__pycache__</code>), ไฟล์ <code>.part</code> ที่ค้างเกินกำหนด และไฟล์ <code>.tmp</code> เก่าใน state เท่านั้น (ไม่แตะโมเดล รูปภาพ presets หรือ API keys)</p>
       <div class="kv"><span>Disk / total</span><b id="diskOverviewTotal" class="mono">—</b></div>
@@ -1368,7 +1368,7 @@
 
     <div class="panel" id="componentsPanel">
       <div class="panel-head wrap">
-        <h2>คอมโพเนนต์เสริม <span id="componentsStatusBadge" class="badge">…</span></h2>
+        <h2>คอมโพเนนต์เสริม <span id="componentsStatusBadge" class="badge">—</span></h2>
         <div class="toolbar">
           <label class="check"><input id="componentsDryRun" type="checkbox"> dry-run (ไม่ติดตั้งจริง)</label>
           <button id="componentsRefreshBtn" class="btn ghost small" type="button">รีเช็คสถานะ</button>
@@ -1376,27 +1376,27 @@
       </div>
       <div id="componentsGrid" class="components-grid">
         <div class="component-card" data-component="ollama">
-          <div class="component-head"><b>Ollama</b><span id="componentBadge-ollama" class="badge">…</span></div>
+          <div class="component-head"><b>Ollama</b><span id="componentBadge-ollama" class="badge">—</span></div>
           <small id="componentMeta-ollama" class="muted">—</small>
           <button id="componentInstall-ollama" class="btn small" data-component-install="ollama" type="button">ติดตั้ง</button>
         </div>
         <div class="component-card" data-component="openwebui">
-          <div class="component-head"><b>Open WebUI</b><span id="componentBadge-openwebui" class="badge">…</span></div>
+          <div class="component-head"><b>Open WebUI</b><span id="componentBadge-openwebui" class="badge">—</span></div>
           <small id="componentMeta-openwebui" class="muted">—</small>
           <button id="componentInstall-openwebui" class="btn small" data-component-install="openwebui" type="button">ติดตั้ง</button>
         </div>
         <div class="component-card" data-component="comfyui">
-          <div class="component-head"><b>ComfyUI</b><span id="componentBadge-comfyui" class="badge">…</span></div>
+          <div class="component-head"><b>ComfyUI</b><span id="componentBadge-comfyui" class="badge">—</span></div>
           <small id="componentMeta-comfyui" class="muted">—</small>
           <button id="componentInstall-comfyui" class="btn small" data-component-install="comfyui" type="button">ติดตั้ง</button>
         </div>
         <div class="component-card" data-component="openrgb">
-          <div class="component-head"><b>OpenRGB</b><span id="componentBadge-openrgb" class="badge">…</span></div>
+          <div class="component-head"><b>OpenRGB</b><span id="componentBadge-openrgb" class="badge">—</span></div>
           <small id="componentMeta-openrgb" class="muted">—</small>
           <button id="componentInstall-openrgb" class="btn small" data-component-install="openrgb" type="button">ติดตั้ง</button>
         </div>
         <div class="component-card" data-component="strata">
-          <div class="component-head"><b>Strata</b><span id="componentBadge-strata" class="badge">…</span></div>
+          <div class="component-head"><b>Strata</b><span id="componentBadge-strata" class="badge">—</span></div>
           <small id="componentMeta-strata" class="muted">—</small>
           <div class="component-actions">
             <button id="componentInstall-strata" class="btn small" data-component-install="strata" type="button">ติดตั้ง</button>
@@ -1407,7 +1407,7 @@
       <div id="componentsJobBox" class="component-job hidden">
         <div class="component-job-head">
           <span>งานติดตั้ง: <b id="componentsJobName">—</b></span>
-          <span id="componentsJobStatus" class="badge">…</span>
+          <span id="componentsJobStatus" class="badge">—</span>
           <button id="componentsJobHide" class="btn ghost small" type="button">ซ่อน</button>
         </div>
         <pre id="componentsJobLog" class="logbox small"></pre>

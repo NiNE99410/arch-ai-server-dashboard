@@ -6122,6 +6122,13 @@
       return res;
     } catch (e) {
       state.components.error = e.message;
+      state.components.loaded = false;
+      for (const cid of COMPONENT_IDS) {
+        setBadge($(`componentBadge-${cid}`), "โหลดไม่ได้", "down");
+        const meta = $(`componentMeta-${cid}`);
+        if (meta) meta.textContent = e.message || "ตรวจสอบสถานะไม่ได้";
+      }
+      setBadge($("componentsStatusBadge"), "โหลดไม่ได้", "down");
       return null;
     } finally {
       state.components.busy = false;
@@ -6325,6 +6332,8 @@
         api("/api/settings/2fa").catch(() => ({ ok: false, enabled: false })),
       ]);
       const required = !!s.required;
+      const wizardCard = $("setupWizardCard");
+      if (wizardCard) wizardCard.classList.toggle("hidden", !required);
       const step = s.step || (required ? "account" : "done");
       const accountDone = !s.first_run;
       const totpDone = step === "done";
@@ -6356,6 +6365,14 @@
       });
     } catch (e) {
       setBadge($("setupWizardBadge"), `โหลดไม่ได้: ${e.message}`, "down");
+      setBadge($("setupAccountBadge"), "โหลดไม่ได้", "down");
+      setBadge($("setupTotpBadge"), "โหลดไม่ได้", "down");
+      setBadge($("setupDoneBadge"), "โหลดไม่ได้", "down");
+      setBadge($("setupSecurityBadge"), "โหลดไม่ได้", "down");
+      for (const id of ["setupAccountState", "setupTotpState", "setupDoneState"]) {
+        const el = $(id);
+        if (el) el.textContent = "ตรวจสอบสถานะไม่ได้";
+      }
     }
   }
 

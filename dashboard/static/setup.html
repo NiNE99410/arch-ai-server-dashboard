@@ -23,180 +23,484 @@
     })();
   </script>
   <meta name="robots" content="noindex, nofollow">
-  <title>First-run setup · Local AI Dashboard</title>
+  <title>ตั้งค่าครั้งแรก · Local AI Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css">
   <style>
-    .setup-wrap { max-width: 560px; }
-    .setup-steps { display:flex; gap:8px; margin: 4px 0 18px; }
-    .setup-step {
-      flex: 1; display:flex; align-items:center; gap:8px;
-      font: 11px/1.2 var(--mono); letter-spacing:.04em; text-transform:uppercase;
-      color: var(--muted-2); border-top: 1px solid var(--line); padding-top: 8px;
+    html, body.setup-body { min-height: 100%; }
+    body.setup-body {
+      margin: 0;
+      padding: 0;
+      min-height: 100dvh;
+      background:
+        radial-gradient(760px 420px at 50% -140px, rgba(170, 180, 255, .16), transparent 68%),
+        radial-gradient(520px 320px at 110% 100%, rgba(74, 222, 128, .08), transparent 72%),
+        var(--bg);
+      overflow-x: hidden;
     }
-    .setup-step .dot { width:6px; height:6px; border-radius:50%; background: var(--muted-2); }
-    .setup-step.active { color: var(--text); border-top-color: var(--line-strong); }
-    .setup-step.active .dot { background: var(--good); }
-    .setup-step.done { color: var(--muted); }
-    .setup-step.done .dot { background: var(--good); opacity:.6; }
-    .setup-hint { font-size: 12.5px; color: var(--muted); line-height: 1.6; margin: 0 0 14px; }
-    .setup-qr {
-      display:flex; justify-content:center; padding: 12px;
-      background:#fff; border-radius: 10px; margin: 0 auto 12px; width: 220px; height: 220px;
+    .setup-shell {
+      width: 100%;
+      max-width: 500px;
+      min-height: 100dvh;
+      margin: 0 auto;
+      padding: calc(18px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 14px;
     }
-    .setup-qr svg { width:100%; height:100%; display:block; }
-    .setup-secret {
-      font: 12px/1.5 var(--mono); word-break: break-all; color: var(--muted);
-      background: var(--panel-3); border:1px solid var(--line); border-radius:8px;
-      padding: 8px 10px; margin-bottom: 14px;
+    .setup-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 4px;
     }
-    .setup-codes {
-      font: 13px/1.9 var(--mono); columns: 2; column-gap: 16px;
-      background: var(--panel-3); border: 1px solid var(--line); border-radius: 8px;
-      padding: 12px 14px; margin-bottom: 14px;
-    }
-    .setup-codes span { display:block; letter-spacing:.06em; }
-    .setup-note {
-      font-size: 12px; color: var(--warn); border:1px solid rgba(251,191,36,.28);
-      background: rgba(251,191,36,.06); border-radius:8px; padding:8px 10px; margin-bottom:14px;
-      line-height:1.55;
-    }
-    .setup-row { display:flex; gap:8px; }
-    .setup-row .btn { flex: 1; }
+    .setup-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .setup-brand .logo { width: 36px; height: 36px; border-radius: 11px; font-size: 12px; }
+    .setup-brand b { display: block; font-size: 13px; line-height: 1.2; }
+    .setup-brand small { display: block; color: var(--muted-2); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; }
     .setup-lang {
-      position: fixed; top: 14px; right: 14px; display:flex; gap:2px;
-      border:1px solid var(--line); border-radius: 999px; padding:2px; background: var(--panel);
+      display: flex;
+      gap: 2px;
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      padding: 3px;
+      background: rgba(17, 17, 20, .72);
+      backdrop-filter: blur(14px);
+      flex: 0 0 auto;
     }
     .setup-lang button {
-      font: 11px/1 var(--mono); letter-spacing:.04em; padding: 6px 9px; border-radius:999px;
-      border:0; background:transparent; color:var(--muted); cursor:pointer;
+      font: 11px/1 var(--mono);
+      letter-spacing: .04em;
+      padding: 7px 11px;
+      border-radius: 999px;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
     }
-    .setup-lang button.on { background: var(--tab-active-bg); color: var(--text); }
-    .hidden { display:none !important; }
+    .setup-lang button.on { background: var(--accent-grad); color: var(--accent-ink); font-weight: 700; }
+    .setup-card {
+      position: relative;
+      width: 100%;
+      padding: 24px 20px 22px;
+      border-radius: 24px;
+      border: 1px solid var(--line-strong);
+      background: linear-gradient(180deg, rgba(25, 25, 30, .94), rgba(13, 13, 17, .96));
+      box-shadow: 0 30px 80px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .06);
+      backdrop-filter: blur(18px);
+      overflow: hidden;
+    }
+    .setup-card::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(380px 160px at 12% 0%, rgba(var(--accent-rgb), .09), transparent 70%);
+    }
+    .setup-card > * { position: relative; }
+    .setup-steps { display: flex; gap: 6px; margin: 0 0 18px; }
+    .setup-step {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font: 10px/1.25 var(--mono);
+      letter-spacing: .03em;
+      color: var(--muted-2);
+      border-top: 2px solid var(--line);
+      padding-top: 8px;
+    }
+    .setup-step .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted-2); flex: 0 0 auto; }
+    .setup-step span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .setup-step.active { color: var(--text); border-top-color: var(--accent-2); }
+    .setup-step.active .dot { background: var(--accent-2); box-shadow: 0 0 10px rgba(var(--accent-2-rgb), .7); }
+    .setup-step.done { color: var(--muted); border-top-color: rgba(74, 222, 128, .55); }
+    .setup-step.done .dot { background: var(--good); }
+    .setup-pane { animation: setup-in .18s ease; }
+    @keyframes setup-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+    .setup-hero-logo {
+      width: 58px; height: 58px; margin: 2px 0 16px;
+      border-radius: 18px; display: grid; place-items: center;
+      background: var(--accent-grad); color: var(--accent-ink);
+      font-weight: 800; font-size: 17px; letter-spacing: .06em;
+      box-shadow: 0 0 34px rgba(var(--accent-rgb), .28), inset 0 1px 0 rgba(255, 255, 255, .4);
+    }
+    .setup-card h1 { margin: 0; font-size: 23px; line-height: 1.25; letter-spacing: -.02em; }
+    .setup-sub { color: var(--muted); font-size: 13px; line-height: 1.6; margin: 8px 0 16px; }
+    .setup-gray { color: var(--muted); }
+    .setup-hint { font-size: 12.5px; color: var(--muted); line-height: 1.6; margin: 0 0 14px; }
+    .setup-list { list-style: none; padding: 0; margin: 0 0 18px; display: grid; gap: 8px; }
+    .setup-list li {
+      display: flex; align-items: flex-start; gap: 9px;
+      padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px;
+      background: var(--panel-3); font-size: 12.5px; line-height: 1.45; color: var(--muted);
+    }
+    .setup-list b { display: block; color: var(--text); font-size: 12.5px; margin-bottom: 1px; }
+    .setup-list .setup-check { color: var(--good); font-weight: 700; flex: 0 0 auto; }
+    .setup-card .login-input {
+      text-align: left;
+      font-family: var(--sans);
+      font-size: 15px;
+      letter-spacing: normal;
+      padding: 12px 14px;
+      min-height: 48px;
+      border-radius: 12px;
+    }
+    .setup-card .login-input.setup-code-input {
+      text-align: center;
+      font-family: var(--mono);
+      font-size: 22px;
+      letter-spacing: .28em;
+      padding-left: 20px;
+    }
+    .setup-card .login-field { margin: 12px 0 8px; }
+    .setup-card .login-field > span { display: block; margin-bottom: 5px; font-size: 12px; color: var(--muted); }
+    .setup-card .login-btn { margin-top: 14px; min-height: 48px; border-radius: 13px; font-size: 14px; }
+    .setup-card .btn.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line-strong); }
+    .setup-skip-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line);
+    }
+    .setup-skip-row small { color: var(--muted-2); font-size: 11px; line-height: 1.45; }
+    .setup-skip-row .btn { flex: 0 0 auto; min-height: 38px; padding: 8px 12px; font-size: 12px; border-radius: 10px; }
+    .setup-qr {
+      display: flex; justify-content: center; padding: 10px;
+      background: #fff; border-radius: 16px; margin: 0 auto 12px;
+      width: min(220px, 66vw); aspect-ratio: 1; height: auto;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, .32);
+    }
+    .setup-qr svg { width: 100%; height: 100%; display: block; }
+    .setup-secret {
+      font: 11px/1.5 var(--mono); word-break: break-all; color: var(--muted);
+      background: var(--panel-3); border: 1px solid var(--line); border-radius: 10px;
+      padding: 8px 10px; margin-bottom: 12px;
+    }
+    .setup-codes {
+      font: 12.5px/1.9 var(--mono); columns: 2; column-gap: 14px;
+      background: var(--panel-3); border: 1px solid var(--line); border-radius: 12px;
+      padding: 10px 12px; margin-bottom: 10px;
+    }
+    .setup-codes span { display: block; letter-spacing: .05em; break-inside: avoid; }
+    .setup-note {
+      font-size: 12px; color: var(--warn); border: 1px solid rgba(251, 191, 36, .28);
+      background: rgba(251, 191, 36, .06); border-radius: 10px; padding: 9px 11px; margin-bottom: 12px;
+      line-height: 1.55;
+    }
+    .setup-row { display: flex; gap: 8px; }
+    .setup-row .btn { flex: 1; min-height: 42px; }
+    .setup-summary { display: grid; gap: 8px; margin: 0 0 14px; }
+    .summary-item {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+      padding: 11px 12px; border-radius: 12px; border: 1px solid var(--line);
+      background: var(--panel-3);
+    }
+    .summary-item b { display: block; font-size: 12.5px; }
+    .summary-item small { display: block; color: var(--muted); font-size: 11.5px; line-height: 1.45; margin-top: 2px; overflow-wrap: anywhere; }
+    .summary-item .badge { flex: 0 0 auto; white-space: nowrap; }
+    .setup-error {
+      margin: 10px 0 0;
+      padding: 10px 12px;
+      border-radius: 11px;
+      border: 1px solid rgba(251, 113, 133, .38);
+      background: rgba(251, 113, 133, .1);
+      color: var(--bad);
+      font-size: 12.5px;
+      line-height: 1.45;
+    }
+    .setup-foot { text-align: center; margin: 0; color: var(--muted-2); font-size: 10.5px; line-height: 1.6; }
+    .hidden { display: none !important; }
+    @media (max-width: 520px) {
+      .setup-shell { padding-left: 12px; padding-right: 12px; }
+      .setup-card { padding: 22px 16px 20px; border-radius: 22px; }
+      .setup-card h1 { font-size: 21px; }
+      .setup-step { font-size: 9px; }
+    }
   </style>
 </head>
-<body class="login-body">
-<div class="setup-lang" role="group" aria-label="Language">
-  <button type="button" data-lang="th" class="on">TH</button>
-  <button type="button" data-lang="en">EN</button>
-</div>
-
-<main class="login-wrap setup-wrap">
-  <section class="login-card panel" aria-labelledby="setupTitle">
-    <div class="login-logo" aria-hidden="true">LM</div>
-    <h1 id="setupTitle"><span data-i18n="title">ตั้งค่าครั้งแรก</span></h1>
-    <p class="login-sub" data-i18n="sub">3 ขั้นตอน: บัญชีแอดมิน → 2FA → รหัสกู้คืน</p>
-
-    <div class="setup-steps" aria-hidden="true">
-      <div class="setup-step active" id="stepAccount"><span class="dot"></span><span data-i18n="step1">บัญชี</span></div>
-      <div class="setup-step" id="stepTotp"><span class="dot"></span><span data-i18n="step2">2FA</span></div>
-      <div class="setup-step" id="stepDone"><span class="dot"></span><span data-i18n="step3">เสร็จสิ้น</span></div>
-    </div>
-
-    <!-- Step 1: account -->
-    <form id="formAccount" novalidate>
-      <p class="setup-hint" data-i18n="accHint">ตั้งชื่อผู้ใช้และรหัสผ่านแอดมิน (อย่างน้อย 10 ตัวอักษร)</p>
-      <label class="field login-field">
-        <span data-i18n="username">ชื่อผู้ใช้</span>
-        <input id="setupUser" class="input login-input" type="text" value="admin"
-               autocomplete="username" autocapitalize="off" spellcheck="false" required>
-      </label>
-      <label class="field login-field">
-        <span data-i18n="password">รหัสผ่าน</span>
-        <input id="setupPassword" class="input login-input" type="password"
-               autocomplete="new-password" minlength="10" required>
-      </label>
-      <label class="field login-field">
-        <span data-i18n="confirm">ยืนยันรหัสผ่าน</span>
-        <input id="setupConfirm" class="input login-input" type="password"
-               autocomplete="new-password" minlength="10" required>
-      </label>
-      <button id="accountSubmit" class="btn login-btn" type="submit" data-i18n="create">สร้างบัญชี</button>
-      <p class="login-error hidden" id="accountError" role="alert"></p>
-    </form>
-
-    <!-- Step 2a: re-issue QR (setup was interrupted) -->
-    <form id="formResume" class="hidden" novalidate>
-      <p class="setup-hint" data-i18n="resumeHint">ตั้งค่า 2FA ค้างอยู่ — ใส่รหัสผ่านเพื่อขอ QR Code ใหม่</p>
-      <label class="field login-field">
-        <span data-i18n="password">รหัสผ่าน</span>
-        <input id="resumePassword" class="input login-input" type="password"
-               autocomplete="current-password" required>
-      </label>
-      <button id="resumeSubmit" class="btn login-btn" type="submit" data-i18n="showQr">แสดง QR Code</button>
-      <p class="login-error hidden" id="resumeError" role="alert"></p>
-    </form>
-
-    <!-- Step 2b: scan + verify -->
-    <form id="formTotp" class="hidden" novalidate>
-      <p class="setup-hint" data-i18n="totpHint">สแกน QR ด้วยแอป Authenticator แล้วกรอกรหัส 6 หลัก</p>
-      <div class="setup-qr" id="qrBox" aria-label="QR code"></div>
-      <div class="setup-secret" id="secretBox"></div>
-      <label class="field login-field">
-        <span data-i18n="code">รหัส 6 หลัก</span>
-        <input id="setupCode" class="input login-input" type="text" inputmode="numeric"
-               autocomplete="one-time-code" maxlength="6" placeholder="123456"
-               pattern="[0-9]*" required>
-      </label>
-      <button id="totpSubmit" class="btn login-btn" type="submit" data-i18n="verify">ยืนยันและเปิด 2FA</button>
-      <p class="login-error hidden" id="totpError" role="alert"></p>
-      <p class="setup-hint" style="margin-top:12px" data-i18n="manualHint">สแกนไม่ได้? ใช้ secret ด้านบนแบบ manual (Time-based, SHA1, 6 หลัก, 30 วินาที)</p>
-    </form>
-
-    <!-- Step 3: recovery codes -->
-    <div id="paneDone" class="hidden">
-      <p class="setup-hint" data-i18n="doneHint">เสร็จแล้ว — เก็บรหัสกู้คืนด้านล่างไว้ในที่ปลอดภัย</p>
-      <div class="setup-note" data-i18n="recoveryNote">รหัสกู้คืนใช้ได้ครั้งละ 1 ครั้ง และจะแสดงเพียงครั้งเดียว</div>
-      <div class="setup-codes" id="codesBox"></div>
-      <div class="setup-row" style="margin-bottom:10px">
-        <button id="copyCodes" class="btn" type="button" data-i18n="copy">คัดลอก</button>
-        <button id="downloadCodes" class="btn" type="button" data-i18n="download">ดาวน์โหลด .txt</button>
+<body class="setup-body">
+<div class="setup-shell">
+  <div class="setup-top">
+    <div class="setup-brand">
+      <div class="logo" aria-hidden="true">LM</div>
+      <div>
+        <b>Local AI Dashboard</b>
+        <small data-i18n="brandSub">ตั้งค่าครั้งแรก</small>
       </div>
-      <a class="btn login-btn" href="/" data-i18n="goDashboard" style="display:block;text-align:center;text-decoration:none">เข้าสู่ Dashboard</a>
     </div>
-  </section>
-  <p class="login-foot" style="text-align:center">
+    <div class="setup-lang" role="group" aria-label="Language">
+      <button type="button" data-lang="th" class="on">ไทย</button>
+      <button type="button" data-lang="en">EN</button>
+    </div>
+  </div>
+
+  <main class="setup-card" aria-labelledby="setupTitle">
+    <div class="setup-steps" aria-hidden="true">
+      <div class="setup-step active" id="stepWelcome"><span class="dot"></span><span data-i18n="stepWelcome">ยินดีต้อนรับ</span></div>
+      <div class="setup-step" id="stepAccount"><span class="dot"></span><span data-i18n="step1">บัญชี</span></div>
+      <div class="setup-step" id="stepTotp"><span class="dot"></span><span data-i18n="step2">2FA</span></div>
+      <div class="setup-step" id="stepDone"><span class="dot"></span><span data-i18n="step3">สรุป</span></div>
+    </div>
+
+    <!-- Step 1: welcome + language -->
+    <section id="paneWelcome" class="setup-pane" aria-labelledby="setupTitle">
+      <div class="setup-hero-logo" aria-hidden="true">LM</div>
+      <h1 id="setupTitle"><span data-i18n="title">ตั้งค่าครั้งแรก</span></h1>
+      <p class="setup-sub" data-i18n="sub">ยินดีต้อนรับ — ตั้งค่าบัญชีแอดมิน เปิด 2FA และตรวจสอบระบบให้พร้อมใช้งานในไม่กี่ขั้นตอน</p>
+      <ul class="setup-list">
+        <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint1Title">บัญชีแอดมิน</b><span data-i18n="welcomePoint1Body">สร้างชื่อผู้ใช้และรหัสผ่านสำหรับเข้า Dashboard</span></span></li>
+        <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint2Title">Two-Factor (2FA)</b><span data-i18n="welcomePoint2Body">สแกน QR ด้วยแอป Authenticator และเก็บรหัสกู้คืน</span></span></li>
+        <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint3Title">สรุประบบ</b><span data-i18n="welcomePoint3Body">ตรวจสอบ llama-swap, Strata และ GPU ก่อนเข้าใช้งาน</span></span></li>
+      </ul>
+      <p class="setup-hint" data-i18n="welcomeLangHint">เลือกภาษาไทยหรือ English ได้จากปุ่มด้านบน — เปลี่ยนภาษาได้ตลอดการตั้งค่า</p>
+      <button id="welcomeStart" class="btn login-btn" type="button" data-i18n="welcomeCta">เริ่มตั้งค่า</button>
+    </section>
+
+    <!-- Step 2: account -->
+    <section id="paneAccount" class="setup-pane hidden">
+      <h1><span data-i18n="accountTitle">สร้างบัญชีแอดมิน</span></h1>
+      <p class="setup-sub" data-i18n="accHint">ตั้งชื่อผู้ใช้และรหัสผ่านแอดมิน (อย่างน้อย 10 ตัวอักษร)</p>
+      <form id="formAccount" novalidate>
+        <label class="field login-field">
+          <span data-i18n="username">ชื่อผู้ใช้</span>
+          <input id="setupUser" class="input login-input" type="text" value="admin"
+                 autocomplete="username" autocapitalize="off" spellcheck="false" required>
+        </label>
+        <label class="field login-field">
+          <span data-i18n="password">รหัสผ่าน</span>
+          <input id="setupPassword" class="input login-input" type="password"
+                 autocomplete="new-password" minlength="10" required>
+        </label>
+        <label class="field login-field">
+          <span data-i18n="confirm">ยืนยันรหัสผ่าน</span>
+          <input id="setupConfirm" class="input login-input" type="password"
+                 autocomplete="new-password" minlength="10" required>
+        </label>
+        <button id="accountSubmit" class="btn login-btn" type="submit" data-i18n="create">สร้างบัญชี</button>
+        <p class="setup-error hidden" id="accountError" role="alert"></p>
+      </form>
+    </section>
+
+    <!-- Step 3: 2FA -->
+    <section id="paneTotp" class="setup-pane hidden">
+      <h1><span data-i18n="totpTitle">ตั้งค่า Two-Factor (2FA)</span></h1>
+
+      <!-- Step 3a: re-issue QR (setup was interrupted) -->
+      <form id="formResume" class="hidden" novalidate>
+        <p class="setup-hint" data-i18n="resumeHint">ตั้งค่า 2FA ค้างอยู่ — ใส่รหัสผ่านเพื่อขอ QR Code ใหม่</p>
+        <label class="field login-field">
+          <span data-i18n="password">รหัสผ่าน</span>
+          <input id="resumePassword" class="input login-input" type="password"
+                 autocomplete="current-password" required>
+        </label>
+        <button id="resumeSubmit" class="btn login-btn" type="submit" data-i18n="showQr">แสดง QR Code</button>
+        <p class="setup-error hidden" id="resumeError" role="alert"></p>
+      </form>
+
+      <!-- Step 3b: scan + verify -->
+      <form id="formTotp" class="hidden" novalidate>
+        <p class="setup-hint" data-i18n="totpHint">สแกน QR ด้วยแอป Authenticator แล้วกรอกรหัส 6 หลัก</p>
+        <div class="setup-qr" id="qrBox" aria-label="QR code"></div>
+        <div class="setup-secret" id="secretBox"></div>
+        <label class="field login-field">
+          <span data-i18n="code">รหัส 6 หลัก</span>
+          <input id="setupCode" class="input login-input setup-code-input" type="text" inputmode="numeric"
+                 autocomplete="one-time-code" maxlength="6" placeholder="123456"
+                 pattern="[0-9]*" required>
+        </label>
+        <button id="totpSubmit" class="btn login-btn" type="submit" data-i18n="verify">ยืนยันและเปิด 2FA</button>
+        <p class="setup-error hidden" id="totpError" role="alert"></p>
+        <p class="setup-hint" style="margin-top:12px" data-i18n="manualHint">สแกนไม่ได้? ใช้ secret ด้านบนแบบ manual (Time-based, SHA1, 6 หลัก, 30 วินาที)</p>
+      </form>
+
+      <div class="setup-skip-row">
+        <small id="setupSkipHint" data-i18n="skipHint">โหมดบังคับ 2FA เปิดอยู่ — ต้องยืนยันรหัสก่อนเข้าใช้งาน</small>
+        <button id="setupSkip" class="btn ghost small" type="button" data-i18n="skip2fa">ข้าม 2FA</button>
+      </div>
+    </section>
+
+    <!-- Step 4: system summary + recovery codes + dashboard -->
+    <section id="paneDone" class="setup-pane hidden">
+      <h1><span data-i18n="doneTitle">พร้อมใช้งานแล้ว</span></h1>
+      <p class="setup-sub" data-i18n="doneHint">ตั้งค่าเสร็จสิ้น — ตรวจสอบสรุประบบด้านล่างแล้วเข้าใช้งาน Dashboard</p>
+
+      <div class="setup-summary" id="setupSummary" aria-live="polite">
+        <div class="summary-item">
+          <div><b>llama-swap</b><small id="summaryLlamaText">—</small></div>
+          <span id="summaryLlamaBadge" class="badge warn">—</span>
+        </div>
+        <div class="summary-item">
+          <div><b>Strata</b><small id="summaryStrataText">—</small></div>
+          <span id="summaryStrataBadge" class="badge warn">—</span>
+        </div>
+        <div class="summary-item">
+          <div><b>GPU</b><small id="summaryGpuText">—</small></div>
+          <span id="summaryGpuBadge" class="badge warn">—</span>
+        </div>
+      </div>
+
+      <div id="recoverySection">
+        <div class="setup-note" data-i18n="recoveryNote">รหัสกู้คืนใช้ได้ครั้งละ 1 ครั้ง และจะแสดงเพียงครั้งเดียว</div>
+        <div class="setup-codes" id="codesBox"></div>
+        <div class="setup-row" style="margin-bottom:12px">
+          <button id="copyCodes" class="btn ghost small" type="button" data-i18n="copy">คัดลอก</button>
+          <button id="downloadCodes" class="btn ghost small" type="button" data-i18n="download">ดาวน์โหลด .txt</button>
+        </div>
+      </div>
+      <div id="setupSkippedNote" class="setup-note hidden" data-i18n="skipDoneNote">ข้าม 2FA แล้ว — สามารถเปิดใช้งานภายหลังได้ที่หน้าตั้งค่าความปลอดภัย</div>
+
+      <a id="goDashboard" class="btn login-btn" href="/" data-i18n="goDashboard" style="display:flex;align-items:center;justify-content:center;text-align:center;text-decoration:none">เข้าใช้งาน Dashboard</a>
+    </section>
+  </main>
+
+  <p class="setup-foot">
     <span data-i18n="foot">บัญชีและ 2FA เก็บใน state/admin.json (0600) — ไม่อยู่ใน git</span>
   </p>
-</main>
+</div>
 
 <script>
 (function () {
   "use strict";
   var I18N = {
     th: {
-      title: "ตั้งค่าครั้งแรก", sub: "3 ขั้นตอน: บัญชีแอดมิน → 2FA → รหัสกู้คืน",
-      step1: "บัญชี", step2: "2FA", step3: "เสร็จสิ้น",
+      brandSub: "ตั้งค่าครั้งแรก", title: "ตั้งค่าครั้งแรก",
+      sub: "ยินดีต้อนรับ — ตั้งค่าบัญชีแอดมิน เปิด 2FA และตรวจสอบระบบให้พร้อมใช้งานในไม่กี่ขั้นตอน",
+      welcomePoint1Title: "บัญชีแอดมิน",
+      welcomePoint1Body: "สร้างชื่อผู้ใช้และรหัสผ่านสำหรับเข้า Dashboard",
+      welcomePoint2Title: "Two-Factor (2FA)",
+      welcomePoint2Body: "สแกน QR ด้วยแอป Authenticator และเก็บรหัสกู้คืน",
+      welcomePoint3Title: "สรุประบบ",
+      welcomePoint3Body: "ตรวจสอบ llama-swap, Strata และ GPU ก่อนเข้าใช้งาน",
+      welcomeLangHint: "เลือกภาษาไทยหรือ English ได้จากปุ่มด้านบน — เปลี่ยนภาษาได้ตลอดการตั้งค่า",
+      welcomeCta: "เริ่มตั้งค่า",
+      stepWelcome: "ยินดีต้อนรับ", step1: "บัญชี", step2: "2FA", step3: "สรุป", step4: "เสร็จสิ้น",
+      accountTitle: "สร้างบัญชีแอดมิน",
       accHint: "ตั้งชื่อผู้ใช้และรหัสผ่านแอดมิน (อย่างน้อย 10 ตัวอักษร)",
       username: "ชื่อผู้ใช้", password: "รหัสผ่าน", confirm: "ยืนยันรหัสผ่าน",
       create: "สร้างบัญชี", resumeHint: "ตั้งค่า 2FA ค้างอยู่ — ใส่รหัสผ่านเพื่อขอ QR Code ใหม่",
-      showQr: "แสดง QR Code",
+      showQr: "แสดง QR Code", totpTitle: "ตั้งค่า Two-Factor (2FA)",
       totpHint: "สแกน QR ด้วยแอป Authenticator แล้วกรอกรหัส 6 หลัก",
       code: "รหัส 6 หลัก", verify: "ยืนยันและเปิด 2FA",
       manualHint: "สแกนไม่ได้? ใช้ secret ด้านบนแบบ manual (Time-based, SHA1, 6 หลัก, 30 วินาที)",
-      doneHint: "เสร็จแล้ว — เก็บรหัสกู้คืนด้านล่างไว้ในที่ปลอดภัย",
+      skipHint: "โหมดบังคับ 2FA เปิดอยู่ — ต้องยืนยันรหัสก่อนเข้าใช้งาน",
+      skipHintAllowed: "2FA ไม่ได้บังคับ — ข้ามได้และเปิดภายหลังได้ที่หน้าตั้งค่าความปลอดภัย",
+      skip2fa: "ข้าม 2FA",
+      skipDoneNote: "ข้าม 2FA แล้ว — สามารถเปิดใช้งานภายหลังได้ที่หน้าตั้งค่าความปลอดภัย",
+      doneTitle: "พร้อมใช้งานแล้ว",
+      doneHint: "ตั้งค่าเสร็จสิ้น — ตรวจสอบสรุประบบด้านล่างแล้วเข้าใช้งาน Dashboard",
       recoveryNote: "รหัสกู้คืนใช้ได้ครั้งละ 1 ครั้ง และจะแสดงเพียงครั้งเดียว",
-      copy: "คัดลอก", download: "ดาวน์โหลด .txt", goDashboard: "เข้าสู่ Dashboard",
-      foot: "บัญชีและ 2FA เก็บใน state/admin.json (0600) — ไม่อยู่ใน git"
+      copy: "คัดลอก", copied: "คัดลอกแล้ว", download: "ดาวน์โหลด .txt",
+      goDashboard: "เข้าใช้งาน Dashboard",
+      foot: "บัญชีและ 2FA เก็บใน state/admin.json (0600) — ไม่อยู่ใน git",
+      loading: "กำลังตรวจสอบ…", summaryError: "ตรวจสอบระบบไม่สำเร็จ: ",
+      llamaOnline: "พร้อมใช้งาน", llamaOffline: "ไม่ตอบสนอง",
+      llamaVersion: "เวอร์ชัน {v} · {n} โมเดล", llamaNoVersion: "ไม่พบการตอบสนองที่ {url}",
+      strataRunning: "ทำงานอยู่", strataStopped: "ติดตั้งแล้ว", strataMissing: "ยังไม่ได้ติดตั้ง",
+      strataInfo: "เวอร์ชัน {v} · พอร์ต {port}", strataMissingText: "ไม่บังคับ — ติดตั้งภายหลังได้จาก Setup",
+      gpuFound: "พร้อมใช้งาน", gpuMissing: "ไม่พบการ์ด",
+      gpuInfo: "{name} · {used}/{total} GiB", gpuNoMem: "{name}",
+      gpuMissingText: "ไม่พบ GPU NVIDIA ในระบบ (ยังใช้ CPU/backend อื่นได้)",
+      errPasswordLen: "รหัสผ่านต้องยาวอย่างน้อย 10 ตัวอักษร",
+      errPasswordMatch: "รหัสผ่านทั้งสองช่องไม่ตรงกัน",
+      errCode: "กรอกรหัส 6 หลักจากแอป",
+      errGeneric: "ดำเนินการไม่สำเร็จ"
     },
     en: {
-      title: "First-run setup", sub: "3 steps: admin account → 2FA → recovery codes",
-      step1: "Account", step2: "2FA", step3: "Done",
+      brandSub: "First-run setup", title: "First-run setup",
+      sub: "Welcome — create the admin account, enable 2FA and check your system in a few quick steps.",
+      welcomePoint1Title: "Admin account",
+      welcomePoint1Body: "Choose the username and password used to sign in to the Dashboard.",
+      welcomePoint2Title: "Two-factor (2FA)",
+      welcomePoint2Body: "Scan the QR with an authenticator app and save your recovery codes.",
+      welcomePoint3Title: "System summary",
+      welcomePoint3Body: "Confirm llama-swap, Strata and GPU status before opening the Dashboard.",
+      welcomeLangHint: "Choose ไทย or English with the buttons above — you can switch language at any time.",
+      welcomeCta: "Get started",
+      stepWelcome: "Welcome", step1: "Account", step2: "2FA", step3: "Summary", step4: "Done",
+      accountTitle: "Create admin account",
       accHint: "Choose an admin username and a password (at least 10 characters).",
       username: "Username", password: "Password", confirm: "Confirm password",
       create: "Create account", resumeHint: "2FA setup is pending — enter the password to get a new QR code.",
-      showQr: "Show QR code",
+      showQr: "Show QR code", totpTitle: "Set up two-factor (2FA)",
       totpHint: "Scan the QR with your authenticator app, then enter the 6-digit code.",
       code: "6-digit code", verify: "Verify and enable 2FA",
       manualHint: "Can't scan? Use the secret above manually (Time-based, SHA1, 6 digits, 30s).",
-      doneHint: "Done — keep the recovery codes below somewhere safe.",
+      skipHint: "2FA is required — verify the code to continue.",
+      skipHintAllowed: "2FA is optional — you can skip now and enable it later in Security settings.",
+      skip2fa: "Skip 2FA",
+      skipDoneNote: "2FA was skipped — you can enable it later in Security settings.",
+      doneTitle: "You're all set",
+      doneHint: "Setup is complete — review the system summary below and open the Dashboard.",
       recoveryNote: "Each recovery code works once and is shown only once.",
-      copy: "Copy", download: "Download .txt", goDashboard: "Open dashboard",
-      foot: "Account and 2FA live in state/admin.json (0600) — never in git."
+      copy: "Copy", copied: "Copied", download: "Download .txt",
+      goDashboard: "Open Dashboard",
+      foot: "Account and 2FA live in state/admin.json (0600) — never in git.",
+      loading: "Checking…", summaryError: "System check failed: ",
+      llamaOnline: "Online", llamaOffline: "Offline",
+      llamaVersion: "Version {v} · {n} models", llamaNoVersion: "No response at {url}",
+      strataRunning: "Running", strataStopped: "Installed", strataMissing: "Not installed",
+      strataInfo: "Version {v} · port {port}", strataMissingText: "Optional — install it later from Setup",
+      gpuFound: "Ready", gpuMissing: "No GPU found",
+      gpuInfo: "{name} · {used}/{total} GiB", gpuNoMem: "{name}",
+      gpuMissingText: "No NVIDIA GPU detected (CPU or another backend can still be used)",
+      errPasswordLen: "Password must be at least 10 characters.",
+      errPasswordMatch: "Passwords do not match.",
+      errCode: "Enter the 6-digit code.",
+      errGeneric: "Request failed."
     }
   };
-  var lang = (document.documentElement.getAttribute("lang") === "en") ? "en" : "th";
+  function initialLang() {
+    try { return localStorage.getItem("lmstudio.lang") === "en" ? "en" : "th"; }
+    catch (e) { return document.documentElement.getAttribute("lang") === "en" ? "en" : "th"; }
+  }
+  var lang = initialLang();
   var $ = function (id) { return document.getElementById(id); };
   var recoveryCodes = [];
+  var state = { canSkip: true, summary: null, summaryError: "" };
+
+  function tr(key, vars) {
+    var table = I18N[lang] || I18N.th;
+    var text = table[key] != null ? table[key] : (I18N.th[key] != null ? I18N.th[key] : key);
+    if (vars) {
+      Object.keys(vars).forEach(function (k) {
+        text = text.replace(new RegExp("\\{" + k + "\\}", "g"), String(vars[k] == null ? "" : vars[k]));
+      });
+    }
+    return text;
+  }
+
+  function setText(id, text) {
+    var el = $(id);
+    if (el) el.textContent = text;
+  }
+  function setBadge(id, text, cls) {
+    var el = $(id);
+    if (!el) return;
+    el.textContent = text;
+    el.className = "badge " + (cls || "");
+  }
+  function show(el, on) {
+    if (!el) return;
+    el.classList.toggle("hidden", !on);
+  }
+  function err(id, msg) {
+    var box = $(id);
+    if (!box) return;
+    box.textContent = msg || "";
+    box.classList.toggle("hidden", !msg);
+  }
+
+  function updateSkipUi() {
+    var hint = $("setupSkipHint");
+    if (!hint) return;
+    var key = state.canSkip ? "skipHintAllowed" : "skipHint";
+    hint.setAttribute("data-i18n", key);
+    hint.textContent = tr(key);
+  }
 
   function applyLang(next) {
     lang = next === "en" ? "en" : "th";
@@ -204,11 +508,187 @@
     try { localStorage.setItem("lmstudio.lang", lang); } catch (e) {}
     document.querySelectorAll("[data-i18n]").forEach(function (el) {
       var key = el.getAttribute("data-i18n");
-      var text = (I18N[lang] || {})[key];
-      if (text) el.textContent = text;
+      if (I18N[lang] && typeof I18N[lang][key] === "string") el.textContent = I18N[lang][key];
     });
     document.querySelectorAll(".setup-lang button").forEach(function (b) {
       b.classList.toggle("on", b.getAttribute("data-lang") === lang);
+    });
+    document.title = (lang === "en" ? "First-run setup" : "ตั้งค่าครั้งแรก") + " · Local AI Dashboard";
+    updateSkipUi();
+    renderSummary();
+  }
+
+  function setStep(n) {
+    [["stepWelcome", 1], ["stepAccount", 2], ["stepTotp", 3], ["stepDone", 4]].forEach(function (pair) {
+      var el = $(pair[0]);
+      if (!el) return;
+      el.classList.toggle("active", pair[1] === n);
+      el.classList.toggle("done", pair[1] < n);
+    });
+  }
+  function showPane(id) {
+    ["paneWelcome", "paneAccount", "paneTotp", "paneDone"].forEach(function (pid) {
+      show($(pid), pid === id);
+    });
+  }
+  function openWelcome() {
+    setStep(1);
+    showPane("paneWelcome");
+  }
+  function openAccount() {
+    setStep(2);
+    showPane("paneAccount");
+    show($("formAccount"), true);
+    err("accountError", "");
+    var u = $("setupUser");
+    if (u) u.focus();
+  }
+  function openTotpPane() {
+    setStep(3);
+    showPane("paneTotp");
+    updateSkipUi();
+  }
+  function openResume() {
+    openTotpPane();
+    show($("formResume"), true);
+    show($("formTotp"), false);
+    err("resumeError", "");
+    var p = $("resumePassword");
+    if (p) p.focus();
+  }
+  function showTotp(payload) {
+    openTotpPane();
+    show($("formResume"), false);
+    show($("formTotp"), true);
+    var svg = payload.qr_svg || "";
+    var qr = $("qrBox");
+    if (qr) qr.innerHTML = svg || "";
+    show(qr, !!svg);
+    var secret = $("secretBox");
+    if (secret) {
+      secret.textContent = (payload.otpauth_uri || "") +
+        (payload.secret ? ((payload.otpauth_uri ? "\n" : "") + "Secret: " + payload.secret) : "");
+      show(secret, !!(payload.otpauth_uri || payload.secret));
+    }
+    if (payload.can_skip != null) state.canSkip = !!payload.can_skip;
+    updateSkipUi();
+    setText("totpSubmit", tr("verify"));
+    err("totpError", "");
+    var code = $("setupCode");
+    if (code) {
+      code.value = "";
+      code.focus();
+    }
+  }
+
+  function renderSummary() {
+    if (!$("paneDone") || $("paneDone").classList.contains("hidden")) return;
+    if (state.summaryError) {
+      setBadge("summaryLlamaBadge", lang === "en" ? "Error" : "ผิดพลาด", "down");
+      setBadge("summaryStrataBadge", lang === "en" ? "Error" : "ผิดพลาด", "down");
+      setBadge("summaryGpuBadge", lang === "en" ? "Error" : "ผิดพลาด", "down");
+      setText("summaryLlamaText", tr("summaryError") + state.summaryError);
+      setText("summaryStrataText", tr("summaryError") + state.summaryError);
+      setText("summaryGpuText", tr("summaryError") + state.summaryError);
+      return;
+    }
+    var data = state.summary;
+    if (!data) {
+      setBadge("summaryLlamaBadge", "…", "warn");
+      setBadge("summaryStrataBadge", "…", "warn");
+      setBadge("summaryGpuBadge", "…", "warn");
+      setText("summaryLlamaText", tr("loading"));
+      setText("summaryStrataText", tr("loading"));
+      setText("summaryGpuText", tr("loading"));
+      return;
+    }
+    var ls = data.llama_swap || {};
+    if (ls.available || ls.running) {
+      setBadge("summaryLlamaBadge", tr("llamaOnline"), "up");
+      setText("summaryLlamaText", ls.version
+        ? tr("llamaVersion", { v: ls.version, n: Number(ls.models_count || 0) })
+        : tr("llamaNoVersion", { url: ls.url || "llama-swap" }));
+    } else {
+      setBadge("summaryLlamaBadge", tr("llamaOffline"), "warn");
+      setText("summaryLlamaText", tr("llamaNoVersion", { url: ls.url || "llama-swap" }));
+    }
+    var st = data.strata || {};
+    if (st.installed) {
+      setBadge("summaryStrataBadge", st.running ? tr("strataRunning") : tr("strataStopped"), st.running ? "up" : "warn");
+      setText("summaryStrataText", tr("strataInfo", { v: st.version || "—", port: st.port || "—" }));
+    } else {
+      setBadge("summaryStrataBadge", tr("strataMissing"), "warn");
+      setText("summaryStrataText", tr("strataMissingText"));
+    }
+    var gpus = Array.isArray(data.gpu) ? data.gpu : [];
+    if (gpus.length) {
+      var first = gpus[0] || {};
+      var label = gpus.length > 1
+        ? String(first.name || "GPU") + " +" + (gpus.length - 1)
+        : String(first.name || "GPU");
+      var hasMem = first.mem_used_gib != null && first.mem_total_gib != null;
+      setBadge("summaryGpuBadge", tr("gpuFound"), "up");
+      setText("summaryGpuText", hasMem
+        ? tr("gpuInfo", { name: label, used: first.mem_used_gib, total: first.mem_total_gib })
+        : tr("gpuNoMem", { name: label }));
+    } else {
+      setBadge("summaryGpuBadge", tr("gpuMissing"), "warn");
+      setText("summaryGpuText", tr("gpuMissingText"));
+    }
+  }
+
+  function loadSummary() {
+    state.summary = null;
+    state.summaryError = "";
+    renderSummary();
+    return fetch("/api/setup/summary", { headers: { Accept: "application/json" } })
+      .then(function (r) {
+        return r.json().then(function (data) {
+          if (!r.ok || !data || data.ok === false) {
+            throw new Error((data && data.error) || ("HTTP " + r.status));
+          }
+          return data;
+        });
+      })
+      .then(function (data) { state.summary = data; renderSummary(); })
+      .catch(function (e) { state.summaryError = (e && e.message) || String(e); renderSummary(); });
+  }
+
+  function showDone(codes, meta) {
+    setStep(4);
+    showPane("paneDone");
+    recoveryCodes = Array.isArray(codes) ? codes : [];
+    var box = $("codesBox");
+    if (box) {
+      box.innerHTML = "";
+      recoveryCodes.forEach(function (c) {
+        var s = document.createElement("span");
+        s.textContent = c;
+        box.appendChild(s);
+      });
+    }
+    var hasCodes = recoveryCodes.length > 0;
+    show($("recoverySection"), hasCodes);
+    var skipped = $("setupSkippedNote");
+    if (skipped) {
+      show(skipped, !hasCodes);
+      skipped.textContent = (meta && meta.totp_skipped) ? tr("skipDoneNote") : "";
+    }
+    state.summary = null;
+    state.summaryError = "";
+    renderSummary();
+    loadSummary();
+  }
+
+  function api(path, body) {
+    return fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body || {})
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        return { ok: res.ok, status: res.status, data: data || {} };
+      });
     });
   }
 
@@ -217,81 +697,18 @@
   });
   applyLang(lang);
 
-  function show(el, on) { el.classList.toggle("hidden", !on); }
-  function setStep(n) {
-    [["stepAccount", 1], ["stepTotp", 2], ["stepDone", 3]].forEach(function (pair) {
-      var el = $(pair[0]);
-      el.classList.toggle("active", pair[1] === n);
-      el.classList.toggle("done", pair[1] < n);
-    });
-  }
-  function err(id, msg) {
-    var box = $(id);
-    box.textContent = msg || "";
-    box.classList.toggle("hidden", !msg);
-  }
-  function api(path, body) {
-    return fetch(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(body || {})
-    }).then(async function (res) {
-      var data = {};
-      try { data = await res.json(); } catch (e) {}
-      return { ok: res.ok, status: res.status, data: data };
-    });
-  }
-
-  function showTotp(payload) {
-    setStep(2);
-    show($("formAccount"), false);
-    show($("formResume"), false);
-    show($("formTotp"), true);
-    var svg = payload.qr_svg || "";
-    $("qrBox").innerHTML = svg || "";
-    show($("qrBox"), !!svg);
-    $("secretBox").textContent = (payload.otpauth_uri || "") + (payload.secret ? "\n" : "");
-    $("setupCode").value = "";
-    $("setupCode").focus();
-    err("totpError", "");
-  }
-
-  function showDone(codes) {
-    setStep(3);
-    show($("formAccount"), false);
-    show($("formResume"), false);
-    show($("formTotp"), false);
-    show($("paneDone"), true);
-    recoveryCodes = Array.isArray(codes) ? codes : [];
-    $("codesBox").innerHTML = "";
-    recoveryCodes.forEach(function (c) {
-      var s = document.createElement("span");
-      s.textContent = c;
-      $("codesBox").appendChild(s);
-    });
-  }
-
-  // Detect current wizard state (fresh install vs interrupted 2FA enrolment).
-  fetch("/api/setup/status", { headers: { Accept: "application/json" } })
-    .then(function (r) { return r.json(); })
-    .then(function (s) {
-      if (!s || s.required !== true) { location.replace("/"); return; }
-      if (s.step === "totp") { setStep(2); show($("formResume"), true); }
-      else { setStep(1); }
-      if (s.username) $("setupUser").value = s.username;
-    })
-    .catch(function () { setStep(1); });
+  $("welcomeStart").addEventListener("click", openAccount);
 
   $("formAccount").addEventListener("submit", async function (ev) {
     ev.preventDefault();
     err("accountError", "");
     var password = $("setupPassword").value;
     if (password.length < 10) {
-      err("accountError", lang === "en" ? "Password must be at least 10 characters." : "รหัสผ่านต้องยาวอย่างน้อย 10 ตัวอักษร");
+      err("accountError", tr("errPasswordLen"));
       return;
     }
     if (password !== $("setupConfirm").value) {
-      err("accountError", lang === "en" ? "Passwords do not match." : "รหัสผ่านทั้งสองช่องไม่ตรงกัน");
+      err("accountError", tr("errPasswordMatch"));
       return;
     }
     var btn = $("accountSubmit");
@@ -302,9 +719,9 @@
         password: password,
         confirm: $("setupConfirm").value
       });
-      if (!r.ok || !r.data.ok) throw new Error(r.data.error || "setup failed");
-      if (r.data.require_2fa) showTotp(r.data);
-      else showDone([]);
+      if (!r.ok || !r.data.ok) throw new Error(r.data.error || tr("errGeneric"));
+      if (r.data.step === "done") showDone([], { totp_skipped: true });
+      else showTotp(r.data);
     } catch (e) {
       err("accountError", e.message || String(e));
     } finally {
@@ -315,12 +732,16 @@
   $("formResume").addEventListener("submit", async function (ev) {
     ev.preventDefault();
     err("resumeError", "");
+    var btn = $("resumeSubmit");
+    btn.disabled = true;
     try {
       var r = await api("/api/setup/qr", { password: $("resumePassword").value });
-      if (!r.ok || !r.data.ok) throw new Error(r.data.error || "failed");
+      if (!r.ok || !r.data.ok) throw new Error(r.data.error || tr("errGeneric"));
       showTotp(r.data);
     } catch (e) {
       err("resumeError", e.message || String(e));
+    } finally {
+      btn.disabled = false;
     }
   });
 
@@ -329,15 +750,15 @@
     err("totpError", "");
     var code = $("setupCode").value.replace(/\D/g, "");
     if (code.length !== 6) {
-      err("totpError", lang === "en" ? "Enter the 6-digit code." : "กรอกรหัส 6 หลักจากแอป");
+      err("totpError", tr("errCode"));
       return;
     }
     var btn = $("totpSubmit");
     btn.disabled = true;
     try {
       var r = await api("/api/setup/2fa", { code: code });
-      if (!r.ok || !r.data.ok) throw new Error(r.data.error || "invalid code");
-      showDone(r.data.recovery_codes || []);
+      if (!r.ok || !r.data.ok) throw new Error(r.data.error || tr("errGeneric"));
+      showDone(r.data.recovery_codes || [], { totp_enabled: true });
     } catch (e) {
       err("totpError", e.message || String(e));
       $("setupCode").select();
@@ -346,14 +767,34 @@
     }
   });
 
+  $("setupSkip").addEventListener("click", async function () {
+    err("totpError", "");
+    var btn = $("setupSkip");
+    btn.disabled = true;
+    try {
+      var r = await api("/api/setup/skip", {});
+      if (!r.ok || !r.data.ok) throw new Error(r.data.error || tr("errGeneric"));
+      showDone([], { totp_skipped: true });
+    } catch (e) {
+      err("totpError", e.message || String(e));
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   $("copyCodes").addEventListener("click", function () {
     var text = recoveryCodes.join("\n");
-    if (navigator.clipboard) navigator.clipboard.writeText(text).then(function () {
-      $("copyCodes").textContent = lang === "en" ? "Copied" : "คัดลอกแล้ว";
-      setTimeout(function () { applyLang(lang); }, 1200);
-    });
+    if (!text) return;
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(text).then(function () {
+        $("copyCodes").textContent = tr("copied");
+        setTimeout(function () { $("copyCodes").textContent = tr("copy"); }, 1400);
+      });
+    }
   });
+
   $("downloadCodes").addEventListener("click", function () {
+    if (!recoveryCodes.length) return;
     var blob = new Blob([
       "Local AI Dashboard — recovery codes\n",
       "Each code works once. Keep this file offline.\n\n",
@@ -366,6 +807,19 @@
     a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   });
+
+  // Detect the current wizard state (fresh install vs interrupted 2FA).
+  fetch("/api/setup/status", { headers: { Accept: "application/json" } })
+    .then(function (r) { return r.json(); })
+    .then(function (s) {
+      if (!s || s.required !== true) { location.replace("/"); return; }
+      state.canSkip = s.can_skip !== false;
+      if (s.username) $("setupUser").value = s.username;
+      updateSkipUi();
+      if (s.step === "totp") openResume();
+      else openWelcome();
+    })
+    .catch(function () { openWelcome(); });
 })();
 </script>
 </body>
