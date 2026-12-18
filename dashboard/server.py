@@ -154,6 +154,54 @@ LOG_MAX_AGE_DAYS = max(1.0, env_float("DASHBOARD_LOG_MAX_AGE_DAYS", 14.0))
 LOG_BACKUPS = max(1, min(20, env_int("DASHBOARD_LOG_BACKUPS", 5)))
 LOG_STORE = core.LogStore(LOG_DIR, LOG_MAX_BYTES, LOG_MAX_AGE_DAYS, LOG_BACKUPS)
 
+# ---- MCP read-only access (separate token, localhost/Tailscale only) -------
+# The MCP server (dashboard/mcp_server.py) talks to the normal dashboard HTTP
+# API with a dedicated token. Only whitelisted read-only GET endpoints accept
+# it; browser session auth still protects everything else and all writes.
+MCP_ENABLED = env_bool("DASHBOARD_MCP_ENABLED", True)
+MCP_TOKEN = str(env("MCP_TOKEN", "")).strip()
+MCP_TOKEN_FILE = str(env("MCP_TOKEN_FILE", os.path.join(STATE_DIR, "mcp-token")))
+MCP_ALLOW_TAILSCALE = env_bool("DASHBOARD_MCP_ALLOW_TAILSCALE", True)
+MCP_READ_PATHS = frozenset(
+    {
+        "/api/status",
+        "/api/models",
+        "/api/power/summary",
+        "/api/power/samples",
+        "/api/health/status",
+        "/api/settings/system",
+        "/api/logs/stream",
+        "/api/logs/categories",
+    }
+)
+
+
+def ensure_mcp_token() -> str:
+    """Return the MCP token, creating state/mcp-token (0600) if needed."""
+    global MCP_TOKEN
+    if MCP_TOKEN:
+        return MCP_TOKEN
+    token = ""
+    try:
+        with open(MCP_TOKEN_FILE, "r", encoding="utf-8") as f:
+            token = f.read().strip()
+    except OSError:
+        token = ""
+    if len(token) < 16:
+        token = secrets.token_urlsafe(32)
+        parent = os.path.dirname(MCP_TOKEN_FILE)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        fd = os.open(MCP_TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(token + "\n")
+        try:
+            os.chmod(MCP_TOKEN_FILE, 0o600)
+        except OSError:
+            pass
+    MCP_TOKEN = token
+    return token
+
 
 def log_event(category: str, message: str, level: str = "INFO") -> None:
     """Best-effort categorized log write; never breaks request handling."""
@@ -5003,6 +5051,24 @@ class Handler(BaseHTTPRequestHandler):
         morsel = jar.get(name)
         return morsel.value if morsel is not None else None
 
+    def mcp_check(self, path: str):
+        """Validate MCP token access for a read-only GET path."""
+        if not MCP_ENABLED:
+            return False, 403, "MCP disabled (DASHBOARD_MCP_ENABLED=false)"
+        ip = self.client_address[0] if self.client_address else ""
+        if not core.mcp_ip_allowed(ip, allow_tailscale=MCP_ALLOW_TAILSCALE):
+            return False, 403, "MCP access allowed only from localhost/Tailscale"
+        if path not in MCP_READ_PATHS:
+            return False, 403, "MCP token is read-only and limited to whitelisted GET paths"
+        supplied = str(self.headers.get("X-MCP-Token") or "").strip()
+        expected = ensure_mcp_token()
+        if not supplied or not hmac.compare_digest(
+            supplied.encode("utf-8"), expected.encode("utf-8")
+        ):
+            log_event("error", f"MCP auth rejected ip={ip} path={path}", "WARNING")
+            return False, 401, "invalid MCP token"
+        return True, 200, ""
+
     def is_authed(self) -> bool:
         return bool(verify_session(self.cookie_value(AUTH_COOKIE)))
 
@@ -6535,6 +6601,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
+        self._mcp_ok = False
         api_log_request("GET", path)
 
         # ---- first-run / incomplete-setup gate --------------------------
@@ -6577,6 +6644,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.redirect("/setup")
                 return
 
+        # ---- MCP dedicated-token access (read-only whitelist) --------------
+        if self.headers.get("X-MCP-Token"):
+            mok, mcode, merr = self.mcp_check(path)
+            if not mok:
+                self.send_json(mcode, {"ok": False, "error": merr})
+                return
+            self._mcp_ok = True
+
         if path in ("/login", "/login.html"):
             if self.is_authed():
                 self.redirect("/")
@@ -6614,7 +6689,7 @@ class Handler(BaseHTTPRequestHandler):
             or path.startswith("/v1/")
             or path.startswith("/api/v1/")
         )
-        if not public and not self.is_authed():
+        if not public and not self._mcp_ok and not self.is_authed():
             if path.startswith("/api/"):
                 self.send_json(
                     401,
@@ -8397,6 +8472,14 @@ def main():
     load_presets()
     _hf_load_jobs()
     log_event("system", f"dashboard starting on {BIND}:{PORT} (log_dir={LOG_DIR})")
+    if MCP_ENABLED:
+        ensure_mcp_token()
+        log_event(
+            "system",
+            "MCP read-only API enabled "
+            f"(token_file={MCP_TOKEN_FILE}, source="
+            f"{'env' if str(env('MCP_TOKEN', '')).strip() else 'file'})",
+        )
     threading.Thread(target=idle_watchdog, daemon=True).start()
     POWER_SAMPLER.start()
     HEALTH_MONITOR.start()

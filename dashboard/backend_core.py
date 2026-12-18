@@ -25,6 +25,7 @@ import datetime as _dt
 import errno
 import glob
 import http.client
+import ipaddress
 import json
 import math
 import os
@@ -1933,3 +1934,29 @@ def library_stats(index: list, image_dir: str) -> dict:
         "total_gib": gib(total_bytes),
         "dir": image_dir,
     }
+
+
+# ---------------------------------------------------------------------------
+# 11. MCP access control helpers
+# ---------------------------------------------------------------------------
+
+_TAILSCALE_V4 = ipaddress.ip_network("100.64.0.0/10")
+_TAILSCALE_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
+
+
+def mcp_ip_allowed(ip: str, allow_tailscale: bool = True) -> bool:
+    """MCP token access is limited to localhost and (optionally) Tailscale."""
+    try:
+        addr = ipaddress.ip_address(str(ip or "").strip())
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if addr.is_loopback:
+        return True
+    if allow_tailscale and (
+        (addr.version == 4 and addr in _TAILSCALE_V4)
+        or (addr.version == 6 and addr in _TAILSCALE_V6)
+    ):
+        return True
+    return False
