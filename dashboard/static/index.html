@@ -216,6 +216,46 @@
         <div id="serviceBody" class="service-body"><p class="muted">…</p></div>
       </article>
 
+      <article class="panel span-12 power-panel" id="powerPanel">
+        <div class="panel-head wrap">
+          <div>
+            <h2>Power Usage <span id="powerStatus" class="badge">…</span></h2>
+            <p class="muted small" id="powerMeta">กำลังโหลดข้อมูลการใช้ไฟ…</p>
+          </div>
+          <div class="seg" id="powerPeriods" role="tablist" aria-label="ช่วงเวลา Power">
+            <button class="seg-btn" data-power-period="now" type="button">Now</button>
+            <button class="seg-btn" data-power-period="hour" type="button">Hour</button>
+            <button class="seg-btn active" data-power-period="day" type="button">Day</button>
+            <button class="seg-btn" data-power-period="week" type="button">Week</button>
+            <button class="seg-btn" data-power-period="month" type="button">Month</button>
+            <button class="seg-btn" data-power-period="year" type="button">Year</button>
+          </div>
+        </div>
+        <div class="stats-grid power-stats">
+          <div class="stat"><span>Total</span><b id="powerTotal" class="mono">—</b></div>
+          <div class="stat"><span>GPU</span><b id="powerGpu" class="mono">—</b></div>
+          <div class="stat"><span>CPU</span><b id="powerCpu" class="mono">—</b></div>
+          <div class="stat"><span>Base</span><b id="powerBase" class="mono">—</b></div>
+          <div class="stat"><span>เฉลี่ย</span><b id="powerAvg" class="mono">—</b></div>
+          <div class="stat"><span>สูงสุด</span><b id="powerMax" class="mono">—</b></div>
+          <div class="stat"><span>พลังงาน</span><b id="powerEnergy" class="mono">—</b></div>
+          <div class="stat"><span>Samples</span><b id="powerSamples" class="mono">—</b></div>
+        </div>
+        <div class="power-chart-wrap">
+          <canvas id="powerChart" class="power-chart" aria-label="กราฟการใช้ไฟรวม / GPU / CPU"></canvas>
+        </div>
+        <div class="power-legend">
+          <span><i class="legend-dot dot-total"></i>Total</span>
+          <span><i class="legend-dot dot-gpu"></i>GPU</span>
+          <span><i class="legend-dot dot-cpu"></i>CPU</span>
+        </div>
+        <div id="powerBreakdown" class="list-badges"></div>
+        <details class="adv" id="powerRawDetails">
+          <summary>Raw JSON</summary>
+          <pre id="powerRawJson" class="logbox small"></pre>
+        </details>
+      </article>
+
     </div>
   </section>
 
@@ -921,8 +961,20 @@
   <section id="tab-logs" class="tab-panel">
     <div class="panel">
       <div class="panel-head wrap">
-        <h2>Server logs</h2>
+        <div>
+          <h2>Server logs <span id="logsBadge" class="badge">…</span></h2>
+          <p class="muted small" id="logsSummary">กำลังโหลดข้อมูล log…</p>
+        </div>
         <div class="toolbar">
+          <select id="logLevel" class="input" aria-label="ระดับ log">
+            <option value="">ทุกระดับ</option>
+            <option value="DEBUG">DEBUG</option>
+            <option value="INFO">INFO</option>
+            <option value="WARNING">WARNING</option>
+            <option value="ERROR">ERROR</option>
+            <option value="CRITICAL">CRITICAL</option>
+          </select>
+          <input id="logSearch" class="input" type="search" placeholder="ค้นหา log…" aria-label="ค้นหา log">
           <select id="logLines" class="input">
             <option value="100">100 lines</option>
             <option value="200" selected>200 lines</option>
@@ -931,11 +983,28 @@
           </select>
           <label class="check"><input id="logAuto" type="checkbox" checked> auto refresh</label>
           <button class="btn ghost" id="logRefresh" type="button">Refresh</button>
+          <button class="btn ghost" id="logPrune" type="button">Prune</button>
           <button class="btn danger-ghost" id="logAbort" type="button"><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg> Abort generation</button>
         </div>
       </div>
-      <div id="logFile" class="muted mono"></div>
+      <div class="seg log-cats" id="logCategories" role="tablist" aria-label="หมวด log">
+        <button class="seg-btn active" data-log-cat="all" type="button">ทั้งหมด</button>
+        <button class="seg-btn" data-log-cat="system" type="button">System</button>
+        <button class="seg-btn" data-log-cat="service" type="button">Service</button>
+        <button class="seg-btn" data-log-cat="model" type="button">Model</button>
+        <button class="seg-btn" data-log-cat="api" type="button">API</button>
+        <button class="seg-btn" data-log-cat="error" type="button">Error</button>
+      </div>
+      <div id="logStatsBadges" class="list-badges log-stats"></div>
+      <div class="log-file-row">
+        <span id="logFile" class="muted mono"></span>
+        <span id="logCount" class="muted small mono"></span>
+      </div>
       <pre id="logPre" class="logbox">Loading…</pre>
+      <details class="adv" id="logRawDetails">
+        <summary>Raw JSON</summary>
+        <pre id="logRawJson" class="logbox small"></pre>
+      </details>
     </div>
   </section>
 
@@ -1196,6 +1265,51 @@
       </div>
     </div>
 
+    <div class="panel" id="healthPanel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>Health Monitor <span id="healthStatusBadge" class="badge">…</span></h2>
+          <p class="muted small" id="healthMeta">กำลังตรวจสอบสถานะบริการ…</p>
+        </div>
+        <div class="toolbar">
+          <button class="btn ghost small" id="healthRefresh" type="button">Refresh</button>
+        </div>
+      </div>
+      <div class="stats-grid health-stats">
+        <div class="stat"><span>สถานะ</span><b id="healthState" class="mono">—</b></div>
+        <div class="stat"><span>ล้มเหลวต่อเนื่อง</span><b id="healthFailures" class="mono">—</b></div>
+        <div class="stat"><span>ตรวจล่าสุด</span><b id="healthLastCheck" class="mono">—</b></div>
+        <div class="stat"><span>สำเร็จล่าสุด</span><b id="healthLastOk" class="mono">—</b></div>
+        <div class="stat"><span>Latency</span><b id="healthLatency" class="mono">—</b></div>
+        <div class="stat"><span>Restart count</span><b id="healthRestartCount" class="mono">—</b></div>
+        <div class="stat"><span>Restart ล่าสุด</span><b id="healthLastRestart" class="mono">—</b></div>
+        <div class="stat"><span>กำลัง restart</span><b id="healthRestarting" class="mono">—</b></div>
+      </div>
+      <p class="muted small" id="healthLastError">—</p>
+      <div class="row2 health-config">
+        <label class="check"><input id="healthAutoRestart" type="checkbox"> เปิด auto-restart เมื่อล้มเหลวครบเกณฑ์</label>
+        <label class="field">
+          <span>เกณฑ์ล้มเหลว (1-20)</span>
+          <input id="healthFailThreshold" class="input" type="number" min="1" max="20" step="1">
+        </label>
+        <label class="field">
+          <span>ตรวจทุก (วินาที 2-3600)</span>
+          <input id="healthInterval" class="input" type="number" min="2" max="3600" step="1">
+        </label>
+      </div>
+      <div class="quick">
+        <button class="btn" id="healthSaveCfg" type="button">บันทึกการตั้งค่า</button>
+        <button class="btn ghost" id="healthCheckNow" type="button">ตรวจตอนนี้</button>
+        <button class="btn danger-ghost" id="healthRestartBtn" type="button">Restart llama-swap</button>
+      </div>
+      <h3>Incidents</h3>
+      <div id="healthIncidents" class="list-badges"><p class="muted small">ยังไม่มีเหตุการณ์</p></div>
+      <details class="adv" id="healthRawDetails">
+        <summary>Raw JSON</summary>
+        <pre id="healthRawJson" class="logbox small"></pre>
+      </details>
+    </div>
+
     <div class="panel">
       <div class="panel-head wrap">
         <h2>Backup / Restore</h2>
@@ -1320,6 +1434,52 @@
       </details>
     </div>
 
+    <div class="panel" id="systemOpsPanel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>อัปเดต / Rollback <span id="sysOpsStatus" class="badge">…</span></h2>
+          <p class="muted small" id="sysOpsMeta">กำลังตรวจสอบสถานะ repo…</p>
+        </div>
+        <div class="toolbar">
+          <button class="btn ghost small" id="sysOpsRefresh" type="button">ตรวจอัปเดต (fetch)</button>
+        </div>
+      </div>
+      <div class="stats-grid sysops-stats">
+        <div class="stat"><span>Branch</span><b id="sysOpsBranch" class="mono">—</b></div>
+        <div class="stat"><span>Commit</span><b id="sysOpsCommit" class="mono">—</b></div>
+        <div class="stat"><span>Upstream</span><b id="sysOpsUpstream" class="mono">—</b></div>
+        <div class="stat"><span>Ahead / Behind</span><b id="sysOpsAheadBehind" class="mono">—</b></div>
+        <div class="stat"><span>เงื่อนไข repo</span><b id="sysOpsClean" class="mono">—</b></div>
+        <div class="stat"><span>Remote</span><b id="sysOpsRemote" class="mono">—</b></div>
+        <div class="stat"><span>Remote commit</span><b id="sysOpsRemoteCommit" class="mono">—</b></div>
+        <div class="stat"><span>Restart hook</span><b id="sysOpsRestartHook" class="mono">—</b></div>
+      </div>
+      <p class="muted small" id="sysOpsMessage">—</p>
+      <div class="row2">
+        <label class="field">
+          <span>เป้าหมาย Rollback (tag / commit — เว้นว่างใช้ backup ล่าสุด)</span>
+          <input id="rollbackTarget" class="input mono" type="text" placeholder="backup-..." autocomplete="off" spellcheck="false">
+        </label>
+        <div class="field">
+          <span>ตัวเลือก</span>
+          <label class="check"><input id="sysOpsRestart" type="checkbox" checked> Restart llama-swap หลังอัปเดต / rollback</label>
+          <label class="check"><input id="rollbackRestoreState" type="checkbox" checked> คืน state snapshot ตอน rollback</label>
+        </div>
+      </div>
+      <div class="quick">
+        <button class="btn" id="sysOpsUpdateBtn" type="button">อัปเดตโค้ด (git pull --ff-only)</button>
+        <button class="btn danger-ghost" id="sysOpsRollbackBtn" type="button">Rollback</button>
+      </div>
+      <h3>Backup tags</h3>
+      <div id="sysOpsBackups" class="list-badges"><p class="muted small">—</p></div>
+      <h3>ประวัติการอัปเดต / Rollback</h3>
+      <div id="sysOpsHistory" class="list-badges"><p class="muted small">—</p></div>
+      <details class="adv" id="sysOpsRawDetails">
+        <summary>Raw JSON</summary>
+        <pre id="sysOpsRawJson" class="logbox small"></pre>
+      </details>
+    </div>
+
     <div class="panel">
       <div class="panel-head wrap">
         <h2>System / paths</h2>
@@ -1367,6 +1527,74 @@
         <p class="hint" id="rebootMsg"></p>
         <p class="hint" id="shutdownMsg"></p>
       </div>
+    </div>
+
+    <div class="panel danger-panel" id="resetAiPanel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>Reset AI เป็นค่าเริ่มต้น <span id="resetAiBadge" class="badge">…</span></h2>
+          <p class="muted small">ล้าง presets, idle, benchmarks และ per-model overrides กลับค่าเริ่มต้น โดยไม่แตะบัญชี/คีย์ API/โมเดล/ประวัติ</p>
+        </div>
+      </div>
+      <div id="resetAiPreview" class="preview-grid">
+        <p class="muted small">กด “เตรียม Reset” เพื่อดูล่วงหน้าว่าอะไรจะถูกล้างและอะไรถูกเก็บไว้</p>
+      </div>
+      <div class="quick">
+        <button id="resetAiPrepareBtn" class="btn danger-ghost" type="button">เตรียม Reset</button>
+        <button id="resetAiConfirmBtn" class="btn danger" type="button" disabled>ยืนยัน Reset AI</button>
+      </div>
+      <p class="muted small" id="resetAiMsg"></p>
+    </div>
+
+    <div class="panel danger-panel" id="deleteAiPanel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>ลบ AI ออกจากเครื่อง (Delete AI) <span id="deleteAiBadge" class="badge down">อันตราย</span></h2>
+          <p class="muted small">ถอนการติดตั้ง llama-swap / dashboard / บริการเสริมตามตัวเลือก ต้องยืนยันด้วยข้อความ DELETE AI</p>
+        </div>
+        <div class="toolbar">
+          <button id="deleteAiRefresh" class="btn ghost small" type="button">โหลดแผน</button>
+        </div>
+      </div>
+      <div class="stats-grid delete-ai-stats">
+        <div class="stat"><span>Repo</span><b id="deleteAiRepo" class="mono">—</b></div>
+        <div class="stat"><span>State</span><b id="deleteAiState" class="mono">—</b></div>
+        <div class="stat"><span>Uninstall script</span><b id="deleteAiScript" class="mono">—</b></div>
+        <div class="stat"><span>สถานะ script</span><b id="deleteAiScriptState" class="mono">—</b></div>
+      </div>
+      <div class="preview-grid">
+        <div class="preview-section">
+          <h3>จะลบ / Removes</h3>
+          <div id="deleteAiRemoves"><p class="muted small">—</p></div>
+        </div>
+        <div class="preview-section">
+          <h3>เก็บไว้ / Keeps</h3>
+          <div id="deleteAiKeeps"><p class="muted small">—</p></div>
+        </div>
+      </div>
+      <h3>ตัวเลือกเพิ่มเติม</h3>
+      <div class="adv-checks" id="deleteAiOptions">
+        <label class="check"><input type="checkbox" data-delete-flag="--keep-dashboard"> เก็บ dashboard ไว้ (ไม่ลบ service/state)</label>
+        <label class="check"><input type="checkbox" data-delete-flag="--purge-models"> ลบโมเดลด้วย (--purge-models)</label>
+        <label class="check"><input type="checkbox" data-delete-flag="--purge-comfyui"> ลบ ComfyUI ด้วย (--purge-comfyui)</label>
+        <label class="check"><input type="checkbox" data-delete-flag="--purge-repo"> ลบ repo ด้วย (--purge-repo)</label>
+      </div>
+      <label class="field">
+        <span>คำสั่งรันด้วยมือ (ถ้าไม่มี sudoers / script)</span>
+        <div class="copyrow">
+          <code id="deleteAiManualCmd" class="code">—</code>
+          <button id="deleteAiCopyCmd" class="btn ghost small" type="button">Copy</button>
+        </div>
+      </label>
+      <div class="quick">
+        <button id="deleteAiPrepareBtn" class="btn danger-ghost" type="button">โหลดแผน / ตรวจสอบ</button>
+        <button id="deleteAiConfirmBtn" class="btn danger" type="button" disabled>ลบ AI ออกจากเครื่อง…</button>
+      </div>
+      <p class="muted small" id="deleteAiMsg"></p>
+      <details id="deleteAiRawDetails" class="adv">
+        <summary>Raw JSON</summary>
+        <pre id="deleteAiRawJson" class="logbox small"></pre>
+      </details>
     </div>
 
     <div class="panel">
@@ -1942,6 +2170,10 @@
     <h2 id="confirmTitle">Confirm</h2>
     <p id="confirmText"></p>
     <div id="confirmDetail" class="confirm-detail hidden"></div>
+    <div id="confirmPhraseBox" class="confirm-phrase hidden">
+      <label for="confirmPhraseInput" id="confirmPhraseLabel">Type the phrase to confirm</label>
+      <input id="confirmPhraseInput" class="input mono" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false">
+    </div>
     <div class="confirm-actions">
       <button id="confirmCancel" class="btn ghost" type="button">Cancel</button>
       <button id="confirmOk" class="btn danger" type="button">Confirm</button>

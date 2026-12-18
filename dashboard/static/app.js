@@ -68,6 +68,12 @@
     statusBusy: false,
     modelsBusy: false,
     logsBusy: false,
+    logs: { category: "all", level: "", q: "", meta: null, last: null },
+    power: { period: "day", seq: 0, busy: false, data: null, samples: null, points: [], error: null },
+    health: { busy: false, data: null },
+    systemOps: { busy: false, data: null },
+    resetAi: { challenge: null, preview: null, busy: false, timer: null },
+    deleteAi: { plan: null, busy: false },
     apiBusy: false,
     usageBusy: false,
     estimateSeq: 0,
@@ -132,17 +138,45 @@
 
   // ------------------------------------------------------------------ confirm modal
   let confirmResolver = null;
+  let confirmPhraseExpected = "";
 
   function settleConfirm(value) {
     const resolve = confirmResolver;
+    if (value && confirmPhraseExpected) {
+      const input = $("confirmPhraseInput");
+      if (!input || input.value.trim() !== confirmPhraseExpected) return;
+    }
     confirmResolver = null;
+    confirmPhraseExpected = "";
+    const box = $("confirmPhraseBox");
+    if (box) box.classList.add("hidden");
+    const input = $("confirmPhraseInput");
+    if (input) input.value = "";
+    const ok = $("confirmOk");
+    if (ok) ok.disabled = false;
     $("confirmModal")?.classList.add("hidden");
     if (resolve) resolve(value);
   }
 
+  function updateConfirmPhraseState() {
+    const ok = $("confirmOk");
+    if (!ok) return;
+    const input = $("confirmPhraseInput");
+    if (!confirmPhraseExpected) {
+      ok.disabled = false;
+      return;
+    }
+    ok.disabled = !input || input.value.trim() !== confirmPhraseExpected;
+  }
+
   function uiConfirm(opts = {}) {
     const modal = $("confirmModal");
-    if (!modal) return Promise.resolve(window.confirm(opts.message || "Confirm?"));
+    if (!modal) {
+      const fallback = window.confirm(opts.message || "Confirm?");
+      if (!fallback || !opts.phrase) return Promise.resolve(fallback);
+      const typed = window.prompt(`Type ${opts.phrase} to confirm`, "");
+      return Promise.resolve(String(typed || "").trim() === opts.phrase);
+    }
     $("confirmTitle").textContent = opts.title || "ยืนยัน";
     $("confirmText").textContent = opts.message || "";
     const detail = $("confirmDetail");
@@ -153,13 +187,27 @@
       detail.textContent = "";
       detail.classList.add("hidden");
     }
+    const phrase = String(opts.phrase || "");
+    confirmPhraseExpected = phrase;
+    const phraseBox = $("confirmPhraseBox");
+    const phraseInput = $("confirmPhraseInput");
+    const phraseLabel = $("confirmPhraseLabel");
+    if (phraseBox && phraseInput && phraseLabel) {
+      phraseBox.classList.toggle("hidden", !phrase);
+      phraseInput.value = "";
+      if (phrase) {
+        phraseLabel.textContent = `พิมพ์ ${phrase} เพื่อยืนยัน`;
+        phraseInput.placeholder = phrase;
+      }
+    }
     const ok = $("confirmOk");
     ok.textContent = opts.confirmText || "ยืนยัน";
     ok.className = `btn ${opts.danger === false ? "" : "danger"}`.trim();
+    ok.disabled = !!phrase;
     const cancel = $("confirmCancel");
     cancel.textContent = opts.cancelText || "ยกเลิก";
     modal.classList.remove("hidden");
-    setTimeout(() => cancel.focus(), 20);
+    setTimeout(() => (phrase ? phraseInput : cancel)?.focus(), 20);
     return new Promise((resolve) => { confirmResolver = resolve; });
   }
 
@@ -189,6 +237,7 @@
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.content = THEME_COLORS[theme];
     if (typeof redrawSparks === "function" && state?.spark) redrawSparks();
+    if (typeof drawPowerChart === "function") drawPowerChart();
   }
 
   function closeThemeMenu() {
@@ -276,7 +325,7 @@
       p.classList.toggle("active", p.id === `tab-${name}`);
     });
     try { localStorage.setItem("lmstudio.tab", name); } catch {}
-    if (name === "overview") { refreshStatus(); pollLiveFromUsage(); }
+    if (name === "overview") { refreshStatus(); pollLiveFromUsage(); loadPower(); }
     if (name === "models" || name === "chat") refreshModels();
     if (name === "chat") {
       loadBenchmarks();
@@ -285,9 +334,16 @@
         scrollChatToEnd(true);
       });
     }
-    if (name === "logs") loadLogs();
+    if (name === "logs") { loadLogs(); loadLogsMeta(); }
     if (name === "setup") { loadSetupStatus(); loadInstallStatus(); }
-    if (name === "settings") { loadSettings(); loadSecurity(); checkOpenRgb(); }
+    if (name === "settings") {
+      loadSettings();
+      loadSecurity();
+      checkOpenRgb();
+      loadHealth();
+      loadSystemOps(true);
+      loadDeleteAiPlan();
+    }
     if (name === "api") { loadApi(); loadUsage(); }
     if (name === "images") {
       loadImageModels();
@@ -5109,21 +5165,345 @@
   }
 
   // ------------------------------------------------------------------ logs
+  function logCatLabel(cat) {
+    const labels = { all: "ทั้งหมด", system: "System", service: "Service", model: "Model", api: "API", error: "Error" };
+    return labels[cat] || cat || "all";
+  }
+
+  async function loadLogsMeta() {
+    try {
+      const meta = await api("/api/logs/categories");
+      state.logs.meta = meta;
+      const rows = [];
+      const cats = Array.isArray(meta.categories) ? meta.categories : [];
+      for (const c of cats) {
+        const size = Number(c.size) || 0;
+        const rot = Number(c.rotated_bytes) || 0;
+        const rotN = Array.isArray(c.rotated) ? c.rotated.length : 0;
+        rows.push({
+          label: `Log · ${String(c.category || "").toUpperCase()}`,
+          value: `${fmtBytes(size + rot)}${rotN ? ` · ${rotN} rotated` : ""}`,
+          cls: size + rot > 0 ? "up" : "",
+          title: c.file || "",
+        });
+      }
+      renderListBadges($("logStatsBadges"), rows);
+      const summary = $("logsSummary");
+      if (summary) {
+        summary.textContent = `${cats.length || 5} หมวด · ${fmtBytes(Number(meta.total_bytes) || 0)} · เก็บย้อนหลัง ${meta.max_age_days ?? "?"} วัน · สูงสุด ${fmtBytes(meta.max_bytes)} / ไฟล์ · ${meta.backups ?? "?"} backups`;
+      }
+      const raw = $("logRawJson");
+      if (raw) raw.textContent = JSON.stringify(meta, null, 2);
+    } catch (e) {
+      const summary = $("logsSummary");
+      if (summary) summary.textContent = `โหลดข้อมูล log ไม่สำเร็จ: ${e.message}`;
+    }
+  }
+
   async function loadLogs() {
     if (state.logsBusy) return;
     state.logsBusy = true;
+    const pre = $("logPre");
+    const category = state.logs.category || "all";
+    const lines = Number($("logLines")?.value) || 200;
+    const level = $("logLevel")?.value || "";
+    const q = ($("logSearch")?.value || "").trim();
+    state.logs.level = level;
+    state.logs.q = q;
     try {
-      const lines = Number($("logLines").value) || 200;
-      const data = await api(`/api/logs?lines=${lines}`);
-      $("logFile").textContent = data.file || "(no log file yet)";
-      const pre = $("logPre");
-      const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
-      pre.textContent = (data.lines || []).join("");
-      if (atBottom) pre.scrollTop = pre.scrollHeight;
+      const params = new URLSearchParams({ category, lines: String(lines) });
+      if (level) params.set("level", level);
+      if (q) params.set("q", q);
+      const data = await api(`/api/logs/stream?${params.toString()}`);
+      state.logs.last = data;
+      const fileEl = $("logFile");
+      if (fileEl) fileEl.textContent = data.file || "(no log file yet)";
+      const items = Array.isArray(data.lines) ? data.lines : [];
+      const countEl = $("logCount");
+      if (countEl) {
+        countEl.textContent = `${fmtNum(items.length)} บรรทัด · หมวด ${logCatLabel(data.category || category)}${level ? ` · ระดับ ${level}` : ""}${q ? ` · ค้นหา “${q}”` : ""}`;
+      }
+      setBadge($("logsBadge"), `${fmtNum(items.length)} lines`, items.length ? "up" : "");
+      const atBottom = pre ? pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30 : true;
+      if (pre) {
+        pre.textContent = items.length ? items.join("\n") : "(ไม่มีรายการ log ตามตัวกรองนี้)";
+        if (atBottom) pre.scrollTop = pre.scrollHeight;
+      }
+      const raw = $("logRawJson");
+      if (raw) {
+        const rawMeta = state.logs.meta || {};
+        raw.textContent = JSON.stringify(
+          {
+            query: { category, lines, level: level || null, q: q || null },
+            category: data.category,
+            file: data.file,
+            count: data.count ?? items.length,
+            source: data.source,
+            categories: rawMeta.categories || null,
+            total_bytes: rawMeta.total_bytes,
+          },
+          null,
+          2
+        );
+      }
     } catch (e) {
-      $("logPre").textContent = `Cannot load logs: ${e.message}`;
+      if (pre) pre.textContent = `Cannot load logs: ${e.message}`;
+      setBadge($("logsBadge"), "โหลดไม่ได้", "down");
+      const countEl = $("logCount");
+      if (countEl) countEl.textContent = e.message;
     } finally {
       state.logsBusy = false;
+    }
+  }
+
+  async function pruneLogs() {
+    const ok = await uiConfirm({
+      title: "Prune / หมุนไฟล์ log?",
+      message: "ลบไฟล์ log ที่เก่าเกินกำหนดและหมุนไฟล์ที่ใหญ่เกินขีดจำกัด — ไม่แตะ log ปัจจุบันที่ยังใช้งานอยู่",
+      detail: "POST /api/logs/prune",
+      confirmText: "Prune logs",
+    });
+    if (!ok) return;
+    try {
+      const res = await api("/api/logs/prune", { method: "POST", body: "{}" });
+      toast(`Prune log แล้ว · ลบ ${fmtNum(res.removed || 0)} ไฟล์`);
+      await Promise.all([loadLogsMeta(), loadLogs()]);
+    } catch (e) {
+      toast(`Prune log ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  // ------------------------------------------------------------------ power usage
+  function powerPeriodLabel(period) {
+    return { now: "Now", hour: "Hour", day: "Day", week: "Week", month: "Month", year: "Year" }[period] || period;
+  }
+
+  function fmtW(n) {
+    if (n == null || isNaN(n)) return "—";
+    return `${Number(n).toFixed(1)} W`;
+  }
+
+  function fmtWindow(sec) {
+    const s = Number(sec) || 0;
+    if (!s) return "—";
+    if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m`;
+    return `${Math.round(s / 3600)}h`;
+  }
+
+  function currentPowerSeries(data, samples) {
+    const period = state.power.period;
+    const series = [];
+    if (period === "now") {
+      const items = Array.isArray(samples?.items) ? samples.items : [];
+      for (const s of items) {
+        series.push({
+          ts: s.ts,
+          total: Number(s.total_w) || 0,
+          gpu: Number(s.gpu_w) || 0,
+          cpu: Number(s.cpu_w) || 0,
+        });
+      }
+      return series;
+    }
+    const raw = Array.isArray(data?.series) ? data.series : [];
+    for (const b of raw) {
+      series.push({
+        ts: b.ts,
+        total: Number(b.avg_w) || 0,
+        gpu: Number(b.avg_gpu_w) || 0,
+        cpu: Number(b.avg_cpu_w) || 0,
+      });
+    }
+    return series;
+  }
+
+  function drawPowerChart() {
+    const canvas = $("powerChart");
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.floor(rect.width || canvas.parentElement?.clientWidth || 0);
+    const h = Math.floor(rect.height || 220);
+    const pts = state.power.points || [];
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (w > 0 && (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr))) {
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const cw = canvas.width / dpr;
+    const ch = canvas.height / dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+    const css = getComputedStyle(document.documentElement);
+    const accent = (css.getPropertyValue("--accent") || "#e9e7f0").trim() || "#e9e7f0";
+    const grid = "rgba(255,255,255,.07)";
+    const muted = (css.getPropertyValue("--muted-2") || "#70707a").trim() || "#70707a";
+    if (!pts.length) {
+      ctx.fillStyle = muted;
+      ctx.font = '12px "JetBrains Mono", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("ยังไม่มีข้อมูล power สำหรับช่วงนี้", cw / 2, ch / 2);
+      return;
+    }
+    const padL = 46, padR = 12, padT = 12, padB = 24;
+    const innerW = Math.max(1, cw - padL - padR);
+    const innerH = Math.max(1, ch - padT - padB);
+    let maxVal = 0;
+    for (const p of pts) maxVal = Math.max(maxVal, p.total, p.gpu, p.cpu);
+    maxVal = Math.max(50, maxVal * 1.15);
+    const t0 = Number(pts[0].ts) || 0;
+    const t1 = Number(pts[pts.length - 1].ts) || t0 + 1;
+    const span = Math.max(1, t1 - t0);
+    const xFor = (p, i) => padL + (pts.length > 1 ? ((Number(p.ts || t0) - t0) / span) * innerW : innerW / 2);
+    const yFor = (v) => padT + innerH - (clamp(Number(v) || 0, 0, maxVal) / maxVal) * innerH;
+
+    // horizontal grid + y labels
+    ctx.lineWidth = 1;
+    ctx.font = '10px "JetBrains Mono", monospace';
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let i = 0; i <= 4; i++) {
+      const y = padT + (innerH * i) / 4;
+      ctx.strokeStyle = grid;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(cw - padR, y);
+      ctx.stroke();
+      const val = maxVal * (1 - i / 4);
+      ctx.fillStyle = muted;
+      ctx.fillText(`${val.toFixed(0)}W`, padL - 7, y);
+    }
+    // x time labels (start/middle/end)
+    ctx.textBaseline = "top";
+    const labels = [pts[0], pts[Math.floor((pts.length - 1) / 2)], pts[pts.length - 1]];
+    const xs = [padL, padL + innerW / 2, cw - padR];
+    ctx.fillStyle = muted;
+    for (let i = 0; i < labels.length; i++) {
+      const ts = Number(labels[i]?.ts);
+      if (!ts) continue;
+      ctx.textAlign = i === 0 ? "left" : i === labels.length - 1 ? "right" : "center";
+      const d = new Date(ts * 1000);
+      const label = state.power.period === "year" || state.power.period === "month"
+        ? d.toLocaleDateString(undefined, { month: "short", day: "numeric" })
+        : d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+      ctx.fillText(label, xs[i], ch - padB + 7);
+    }
+    const lines = [
+      { key: "total", color: accent },
+      { key: "gpu", color: "#a78bfa" },
+      { key: "cpu", color: "#fbbf24" },
+    ];
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    for (const line of lines) {
+      ctx.strokeStyle = line.color;
+      ctx.lineWidth = line.key === "total" ? 2.1 : 1.5;
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        const x = xFor(p, i);
+        const y = yFor(p[line.key]);
+        if (i) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+      });
+      ctx.stroke();
+      if (line.key === "total") {
+        const last = pts[pts.length - 1];
+        ctx.fillStyle = line.color;
+        ctx.beginPath();
+        ctx.arc(xFor(last, pts.length - 1), yFor(last.total), 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  function renderPower(data, samples) {
+    const period = data.period || state.power.period;
+    const latest = data.latest || null;
+    const cur = data.current || {};
+    const stats = data.stats || {};
+    const isNow = period === "now";
+    const total = isNow ? (cur.total_w ?? latest?.total_w ?? 0) : (latest?.total_w ?? stats.avg_w ?? 0);
+    const gpu = isNow ? (cur.gpu_w ?? latest?.gpu_w ?? 0) : (latest?.gpu_w ?? stats.avg_gpu_w ?? 0);
+    const cpu = isNow ? (cur.cpu_w ?? latest?.cpu_w ?? 0) : (latest?.cpu_w ?? stats.avg_cpu_w ?? 0);
+    const base = isNow ? (cur.base_w ?? latest?.base_w ?? 0) : (latest?.base_w ?? stats.avg_base_w ?? 0);
+    const setText = (id, txt) => { const el = $(id); if (el) el.textContent = txt; };
+    setText("powerTotal", fmtW(total));
+    setText("powerGpu", fmtW(gpu));
+    setText("powerCpu", fmtW(cpu));
+    setText("powerBase", fmtW(base));
+    setText("powerAvg", fmtW(stats.avg_w));
+    setText("powerMax", fmtW(stats.max_w));
+    setText("powerEnergy", isNow ? "—" : `${Number(stats.energy_kwh || 0).toFixed(3)} kWh`);
+    setText("powerSamples", fmtNum(stats.samples ?? 0));
+    const meta = $("powerMeta");
+    if (meta) {
+      const lastTs = latest?.ts || data.generated_at;
+      meta.textContent = `${powerPeriodLabel(period)} · อัปเดต ${fmtAgo(lastTs)} · ตัวอย่างทุก ${data.sample_interval_sec ?? "?"} วิ · เก็บย้อนหลัง ${data.retention_days ?? "?"} วัน${stats.window_sec ? ` · ช่วง ${fmtNum(Math.round(stats.window_sec / 60))} นาที` : ""}`;
+    }
+    const okLive = !!latest;
+    setBadge($("powerStatus"), `${powerPeriodLabel(period)}${okLive ? "" : " · ไม่มีข้อมูล"}`, okLive ? "up" : "warn");
+    const rows = [
+      { label: "GPU avg / util", value: `${fmtW(stats.avg_gpu_w)} · ${stats.avg_gpu_util != null ? `${Number(stats.avg_gpu_util).toFixed(0)}%` : "—"}`, cls: "up" },
+      { label: "CPU avg / util", value: `${fmtW(stats.avg_cpu_w)} · ${stats.avg_cpu_util != null ? `${Number(stats.avg_cpu_util).toFixed(0)}%` : "—"}`, cls: "warn" },
+      { label: "Base / sensor", value: `${fmtW(stats.avg_base_w)} · ${latest?.cpu_source || cur.cpu_source || "—"}`, cls: "" },
+    ];
+    if (isNow) {
+      rows.push({ label: "GPU util / CPU util", value: `${cur.gpu_util != null ? `${Number(cur.gpu_util).toFixed(0)}%` : "—"} / ${cur.cpu_util != null ? `${Number(cur.cpu_util).toFixed(0)}%` : "—"}`, cls: "" });
+      rows.push({ label: "ตัวอย่างล่าสุด", value: latest?.time ? fmtTime(latest.ts) : "—", cls: "" });
+    } else {
+      rows.push({ label: "ช่วงเวลา / bucket", value: `${fmtWindow(stats.window_sec)} · ${stats.bucket_sec ? `${fmtNum(stats.bucket_sec)}s` : "—"}`, cls: "" });
+      rows.push({ label: "ข้อมูลล่าสุด", value: latest?.time ? fmtTime(latest.ts) : "—", cls: "" });
+    }
+    renderListBadges($("powerBreakdown"), rows);
+    const raw = $("powerRawJson");
+    if (raw) {
+      raw.textContent = JSON.stringify({
+        summary: data,
+        samples: isNow ? (samples?.items || []) : undefined,
+      }, null, 2);
+    }
+  }
+
+  async function loadPower() {
+    const period = state.power.period || "day";
+    const seq = ++state.power.seq;
+    state.power.busy = true;
+    try {
+      const summaryUrl = `/api/power/summary?period=${encodeURIComponent(period)}`;
+      let data;
+      let samples = null;
+      if (period === "now") {
+        [data, samples] = await Promise.all([
+          api(summaryUrl),
+          api("/api/power/samples?seconds=300&limit=120"),
+        ]);
+      } else {
+        data = await api(summaryUrl);
+      }
+      if (seq !== state.power.seq) return;
+      state.power.data = data;
+      state.power.samples = samples;
+      state.power.error = null;
+      state.power.points = currentPowerSeries(data, samples);
+      renderPower(data, samples);
+      drawPowerChart();
+    } catch (e) {
+      if (seq !== state.power.seq) return;
+      state.power.error = e.message;
+      state.power.points = [];
+      setBadge($("powerStatus"), "โหลดไม่ได้", "down");
+      const meta = $("powerMeta");
+      if (meta) meta.textContent = `โหลดข้อมูลการใช้ไฟไม่สำเร็จ: ${e.message}`;
+      renderListBadges($("powerBreakdown"), [
+        { label: "สถานะ", value: e.message, cls: "down", title: String(e.message) },
+      ]);
+      const raw = $("powerRawJson");
+      if (raw) raw.textContent = JSON.stringify({ error: e.message, period }, null, 2);
+      drawPowerChart();
+    } finally {
+      if (seq === state.power.seq) state.power.busy = false;
     }
   }
 
@@ -6176,6 +6556,579 @@
   }
 
   // ------------------------------------------------------------------ bind / init
+  // ------------------------------------------------------------------ health / system ops / danger zone
+  function fillPlainList(container, items, emptyText = "—") {
+    if (!container) return;
+    container.textContent = "";
+    const ul = document.createElement("ul");
+    ul.className = "plain-list";
+    const list = Array.isArray(items) && items.length ? items : [emptyText];
+    for (const item of list) {
+      const li = document.createElement("li");
+      li.textContent = String(item);
+      ul.appendChild(li);
+    }
+    container.appendChild(ul);
+  }
+
+  function renderResetPreview(preview = {}) {
+    const box = $("resetAiPreview");
+    if (!box) return;
+    box.textContent = "";
+    const sections = [
+      { title: "จะล้าง / Resets", items: preview.resets, cls: "preview-resets" },
+      { title: "เก็บไว้ / Kept", items: preview.kept, cls: "preview-kept" },
+    ];
+    for (const sec of sections) {
+      const wrap = document.createElement("div");
+      wrap.className = `preview-section ${sec.cls || ""}`.trim();
+      const h = document.createElement("h3");
+      h.textContent = sec.title;
+      const list = document.createElement("div");
+      fillPlainList(list, sec.items, "—");
+      wrap.append(h, list);
+      box.appendChild(wrap);
+    }
+  }
+
+  async function loadHealth() {
+    if (state.health.busy) return;
+    state.health.busy = true;
+    try {
+      const data = await api("/api/health/status");
+      state.health.data = data;
+      const status = String(data.status || "unknown");
+      const cls = status === "healthy" ? "up" : status === "degraded" ? "warn" : status === "unhealthy" ? "down" : "warn";
+      setBadge($("healthStatusBadge"), status.toUpperCase(), cls);
+      const cfg = data.config || {};
+      const setText = (id, txt, title = "") => {
+        const el = $(id);
+        if (!el) return;
+        el.textContent = txt;
+        if (title !== undefined) el.title = title;
+      };
+      setText("healthState", status);
+      setText("healthFailures", fmtNum(data.consecutive_failures ?? 0));
+      setText("healthLastCheck", data.last_check ? fmtAgo(data.last_check) : "—", data.last_check_iso || "");
+      setText("healthLastOk", data.last_ok ? fmtAgo(data.last_ok) : "—", data.last_ok_iso || "");
+      setText("healthLatency", data.last_latency_ms != null ? `${fmtNum(Number(data.last_latency_ms).toFixed(1))} ms` : "—");
+      setText("healthRestartCount", fmtNum(data.restart_count ?? 0));
+      setText("healthLastRestart", data.last_restart ? fmtAgo(data.last_restart) : "—", data.last_restart_iso || "");
+      setText("healthRestarting", data.restart_in_progress ? "กำลัง restart" : "ไม่ใช่");
+      const meta = $("healthMeta");
+      if (meta) meta.textContent = `บริการ ${data.service || "llama-swap"} · ${data.url || "—"} · ตรวจทุก ${cfg.interval_sec ?? "?"} วิ · เกณฑ์ ${cfg.fail_threshold ?? "?"} ครั้ง · cooldown ${cfg.restart_cooldown_sec ?? "?"} วิ`;
+      const errEl = $("healthLastError");
+      if (errEl) {
+        errEl.textContent = data.last_error ? `ข้อผิดพลาดล่าสุด: ${data.last_error}` : "ไม่มีข้อผิดพลาดล่าสุด";
+        errEl.classList.toggle("bad-text", !!data.last_error);
+      }
+      if ($("healthAutoRestart")) $("healthAutoRestart").checked = !!cfg.auto_restart;
+      if ($("healthFailThreshold") && document.activeElement !== $("healthFailThreshold")) {
+        $("healthFailThreshold").value = cfg.fail_threshold ?? 3;
+      }
+      if ($("healthInterval") && document.activeElement !== $("healthInterval")) {
+        $("healthInterval").value = cfg.interval_sec ?? 30;
+      }
+      const incidents = Array.isArray(data.incidents) ? data.incidents.slice().reverse() : [];
+      if (incidents.length) {
+        renderListBadges(
+          $("healthIncidents"),
+          incidents.map((inc) => {
+            const type = String(inc.type || "incident");
+            const incCls = /fail|error|unhealthy/i.test(type) ? "down" : /recover|ok/i.test(type) ? "up" : "warn";
+            const when = inc.ts ? fmtTime(inc.ts) : (inc.time || "");
+            const msg = inc.message || inc.reason || "—";
+            return {
+              label: `${when} · ${msg}`,
+              value: type,
+              cls: incCls,
+              title: JSON.stringify(inc),
+            };
+          })
+        );
+      } else {
+        const box = $("healthIncidents");
+        if (box) box.innerHTML = '<p class="muted small">ยังไม่มีเหตุการณ์</p>';
+      }
+      const raw = $("healthRawJson");
+      if (raw) raw.textContent = JSON.stringify(data, null, 2);
+    } catch (e) {
+      setBadge($("healthStatusBadge"), "โหลดไม่ได้", "down");
+      const meta = $("healthMeta");
+      if (meta) meta.textContent = `โหลดสถานะ Health ไม่สำเร็จ: ${e.message}`;
+      const raw = $("healthRawJson");
+      if (raw) raw.textContent = JSON.stringify({ error: e.message }, null, 2);
+    } finally {
+      state.health.busy = false;
+    }
+  }
+
+  async function saveHealthConfig() {
+    const auto = !!$("healthAutoRestart")?.checked;
+    const threshold = Number($("healthFailThreshold")?.value);
+    const interval = Number($("healthInterval")?.value);
+    if (!Number.isInteger(threshold) || threshold < 1 || threshold > 20) {
+      toast("fail_threshold ต้องเป็นจำนวนเต็ม 1-20", true);
+      return;
+    }
+    if (!Number.isFinite(interval) || interval < 2 || interval > 3600) {
+      toast("interval_sec ต้องอยู่ระหว่าง 2-3600", true);
+      return;
+    }
+    const btn = $("healthSaveCfg");
+    if (btn) btn.disabled = true;
+    try {
+      await api("/api/health/config", {
+        method: "POST",
+        body: JSON.stringify({ auto_restart: auto, fail_threshold: threshold, interval_sec: interval }),
+      });
+      toast("บันทึกการตั้งค่า Health Monitor แล้ว");
+      await loadHealth();
+    } catch (e) {
+      toast(`บันทึกการตั้งค่าไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function checkHealthNow() {
+    const btn = $("healthCheckNow");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/health/check", {
+        method: "POST",
+        body: JSON.stringify({ allow_auto_restart: false }),
+      });
+      toast(
+        res.ok
+          ? `ตรวจแล้ว: ปกติ · ${Number(res.latency_ms || 0).toFixed(1)} ms`
+          : `ตรวจแล้ว: ผิดปกติ${res.error ? ` — ${res.error}` : ""}`,
+        !res.ok
+      );
+      await loadHealth();
+    } catch (e) {
+      toast(`ตรวจสถานะไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function restartHealthService() {
+    const ok = await uiConfirm({
+      title: "Restart llama-swap?",
+      message: "llama-swap และโมเดลที่โหลดอยู่จะถูก restart — คำขอที่กำลังทำงานอาจถูกตัด",
+      detail: "POST /api/health/restart",
+      confirmText: "Restart",
+      danger: true,
+    });
+    if (!ok) return;
+    const btn = $("healthRestartBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/health/restart", { method: "POST", body: "{}" });
+      toast(res.ok ? `Restart llama-swap แล้ว${res.method ? ` (${res.method})` : ""}` : `Restart ไม่สำเร็จ: ${res.error || res.output || "unknown"}`, !res.ok);
+      await Promise.allSettled([loadHealth(), refreshStatus(), refreshModels()]);
+    } catch (e) {
+      toast(`Restart llama-swap ไม่สำเร็จ: ${e.message}`, true);
+      await loadHealth();
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function shortRef(v) {
+    return v ? String(v).slice(0, 8) : "—";
+  }
+
+  async function loadSystemOps(fetch = false) {
+    const seq = (state.systemOps.seq = (state.systemOps.seq || 0) + 1);
+    state.systemOps.busy = true;
+    const refreshBtn = $("sysOpsRefresh");
+    if (refreshBtn) refreshBtn.disabled = true;
+    try {
+      const data = await api(`/api/system/update/status${fetch ? "?fetch=1" : ""}`);
+      if (state.systemOps.seq !== seq) return;
+      state.systemOps.data = data;
+      const setText = (id, txt, title = "") => {
+        const el = $(id);
+        if (!el) return;
+        el.textContent = txt;
+        if (title !== undefined) el.title = title;
+      };
+      const dirty = Array.isArray(data.dirty) ? data.dirty : [];
+      setText("sysOpsBranch", data.branch || "—");
+      setText("sysOpsCommit", shortRef(data.commit_short || data.commit), data.commit || "");
+      setText("sysOpsUpstream", data.upstream || "—");
+      setText("sysOpsAheadBehind", `${data.ahead ?? "—"} / ${data.behind ?? "—"}`);
+      setText("sysOpsClean", data.clean ? "สะอาด" : `สกปรก · ${fmtNum(dirty.length)} ไฟล์`, dirty.join("\n"));
+      setText("sysOpsRemote", data.remote || "—");
+      setText("sysOpsRemoteCommit", shortRef(data.remote_commit), data.remote_commit || "");
+      setText("sysOpsRestartHook", data.restart_hook ? "พร้อม" : "ปิด");
+      const meta = $("sysOpsMeta");
+      if (meta) meta.textContent = `repo: ${data.repo_dir || "—"} · backup: ${data.backup_dir || "—"}`;
+      const msg = $("sysOpsMessage");
+      const badge = $("sysOpsStatus");
+      const behindN = Number(data.behind ?? 0);
+      const aheadN = Number(data.ahead ?? 0);
+      if (!data.ok || data.is_git === false) {
+        setBadge(badge, data.is_git === false ? "ไม่ใช่ git" : "โหลดไม่ได้", "down");
+        if (msg) msg.textContent = data.error || "ไม่สามารถอ่านสถานะ repo ได้";
+      } else if (data.fetch_error) {
+        setBadge(badge, "fetch ไม่สำเร็จ", "warn");
+        if (msg) msg.textContent = `git fetch ไม่สำเร็จ: ${data.fetch_error}`;
+      } else if (!data.upstream) {
+        setBadge(badge, "ไม่ทราบ", "warn");
+        if (msg) msg.textContent = "ยังไม่ได้ตั้ง upstream ให้ branch นี้";
+      } else if (behindN > 0) {
+        setBadge(badge, "มีอัปเดต", "warn");
+        if (msg) msg.textContent = `มี commit ใหม่ที่ upstream ${fmtNum(behindN)} รายการ${data.clean ? "" : ` · มีไฟล์แก้ค้าง ${fmtNum(dirty.length)} ไฟล์`}`;
+      } else if (aheadN > 0) {
+        setBadge(badge, "นำหน้า upstream", "up");
+        if (msg) msg.textContent = `นำหน้า upstream ${fmtNum(aheadN)} รายการ${data.clean ? "" : ` · มีไฟล์แก้ค้าง ${fmtNum(dirty.length)} ไฟล์`}`;
+      } else if (data.up_to_date === true) {
+        setBadge(badge, "ล่าสุดแล้ว", "up");
+        if (msg) msg.textContent = data.clean ? "โค้ดล่าสุดแล้ว และ repo สะอาด" : `โค้ดล่าสุดแล้ว · มีไฟล์แก้ค้าง ${fmtNum(dirty.length)} ไฟล์ — ต้อง commit/stash ก่อนอัปเดต`;
+      } else {
+        setBadge(badge, "ไม่ทราบ", "warn");
+        if (msg) msg.textContent = "ไม่สามารถเทียบ commit กับ upstream ได้";
+      }
+      const backups = Array.isArray(data.backups) ? data.backups : [];
+      if (backups.length) {
+        renderListBadges(
+          $("sysOpsBackups"),
+          backups.map((b) => ({
+            label: b.tag || "—",
+            value: b.created ? fmtTime(b.created) : shortRef(b.commit),
+            cls: "",
+            title: b.commit || "",
+          }))
+        );
+      } else {
+        const box = $("sysOpsBackups");
+        if (box) box.innerHTML = '<p class="muted small">ยังไม่มี backup tag</p>';
+      }
+      const history = Array.isArray(data.history) ? data.history.slice().reverse() : [];
+      if (history.length) {
+        renderListBadges(
+          $("sysOpsHistory"),
+          history.map((h) => {
+            const type = String(h.type || "action");
+            const fromTo = h.from || h.to ? `${shortRef(h.from)} → ${shortRef(h.to)}` : (h.target || h.tag || "");
+            return {
+              label: `${h.ts ? fmtTime(h.ts) : (h.time || "")} · ${type}${fromTo ? ` · ${fromTo}` : ""}`,
+              value: h.ok === false ? "ไม่สำเร็จ" : "สำเร็จ",
+              cls: h.ok === false ? "down" : "up",
+              title: JSON.stringify(h),
+            };
+          })
+        );
+      } else {
+        const box = $("sysOpsHistory");
+        if (box) box.innerHTML = '<p class="muted small">ยังไม่มีประวัติการอัปเดต / rollback</p>';
+      }
+      const raw = $("sysOpsRawJson");
+      if (raw) raw.textContent = JSON.stringify(data, null, 2);
+    } catch (e) {
+      if (state.systemOps.seq !== seq) return;
+      setBadge($("sysOpsStatus"), "โหลดไม่ได้", "down");
+      const meta = $("sysOpsMeta");
+      if (meta) meta.textContent = `ตรวจสถานะ repo ไม่สำเร็จ: ${e.message}`;
+      const msg = $("sysOpsMessage");
+      if (msg) msg.textContent = e.message;
+      const raw = $("sysOpsRawJson");
+      if (raw) raw.textContent = JSON.stringify({ error: e.message, status: e.status, body: e.body || null }, null, 2);
+    } finally {
+      if (state.systemOps.seq === seq) {
+        state.systemOps.busy = false;
+        if (refreshBtn) refreshBtn.disabled = false;
+      }
+    }
+  }
+
+  async function updateSystemFromUi() {
+    if (state.systemOps.busy) { toast("รอการตรวจสอบสถานะเสร็จก่อน", true); return; }
+    const restart = !!$("sysOpsRestart")?.checked;
+    const ok = await uiConfirm({
+      title: "อัปเดตโค้ดจาก upstream?",
+      message: "ระบบจะ git fetch แล้ว merge --ff-only เข้า branch ปัจจุบัน พร้อมสร้าง backup tag และ snapshot ก่อนอัปเดต",
+      detail: `ต้องมี repo สะอาดและ upstream เป็น fast-forward\nหลังอัปเดต: ${restart ? "restart llama-swap" : "ไม่ restart"}`,
+      phrase: "UPDATE",
+      confirmText: "อัปเดต",
+      danger: false,
+    });
+    if (!ok) return;
+    const btn = $("sysOpsUpdateBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/system/update", {
+        method: "POST",
+        body: JSON.stringify({ confirm: true, phrase: "UPDATE", restart }),
+      });
+      const msg = res.updated
+        ? `อัปเดตแล้ว ${shortRef(res.from)} → ${shortRef(res.to)}${res.restarted ? " · restart llama-swap แล้ว" : ""}`
+        : (res.message || "อัปเดตล่าสุดแล้ว");
+      toast(msg);
+      const box = $("sysOpsMessage");
+      if (box) box.textContent = msg;
+      await loadSystemOps(false);
+    } catch (e) {
+      toast(`อัปเดตไม่สำเร็จ: ${e.message}`, true);
+      const box = $("sysOpsMessage");
+      if (box) box.textContent = `อัปเดตไม่สำเร็จ: ${e.message}`;
+      await loadSystemOps(false);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function rollbackSystemFromUi() {
+    if (state.systemOps.busy) { toast("รอการตรวจสอบสถานะเสร็จก่อน", true); return; }
+    const target = ($("rollbackTarget")?.value || "").trim();
+    const restart = !!$("sysOpsRestart")?.checked;
+    const restoreState = !!$("rollbackRestoreState")?.checked;
+    const ok = await uiConfirm({
+      title: "Rollback โค้ด?",
+      message: `จะ git reset --hard ไปยัง ${target || "backup ล่าสุด"} — ระบบจะสร้าง safety backup tag ก่อนย้อนกลับ`,
+      detail: `เป้าหมาย: ${target || "(backup ล่าสุดจากประวัติ)"}\nคืน state snapshot: ${restoreState ? "ใช่" : "ไม่"}\nหลัง rollback: ${restart ? "restart llama-swap" : "ไม่ restart"}`,
+      phrase: "ROLLBACK",
+      confirmText: "Rollback",
+      danger: true,
+    });
+    if (!ok) return;
+    const btn = $("sysOpsRollbackBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const payload = { confirm: true, phrase: "ROLLBACK", restore_state: restoreState, restart };
+      if (target) payload.target = target;
+      const res = await api("/api/system/rollback", { method: "POST", body: JSON.stringify(payload) });
+      const msg = `Rollback แล้ว ${shortRef(res.from)} → ${shortRef(res.to)} (${res.target || target || "backup"})${res.restarted ? " · restart llama-swap แล้ว" : ""}`;
+      toast(msg);
+      const box = $("sysOpsMessage");
+      if (box) box.textContent = msg;
+      await loadSystemOps(false);
+    } catch (e) {
+      toast(`Rollback ไม่สำเร็จ: ${e.message}`, true);
+      const box = $("sysOpsMessage");
+      if (box) box.textContent = `Rollback ไม่สำเร็จ: ${e.message}`;
+      await loadSystemOps(false);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function clearResetAiTimer() {
+    if (state.resetAi.timer) {
+      clearTimeout(state.resetAi.timer);
+      state.resetAi.timer = null;
+    }
+  }
+
+  function invalidateResetAi(msgText) {
+    clearResetAiTimer();
+    state.resetAi.challenge = null;
+    state.resetAi.preview = null;
+    const btn = $("resetAiConfirmBtn");
+    if (btn) btn.disabled = true;
+    setBadge($("resetAiBadge"), "ต้องเตรียมใหม่", "warn");
+    if (msgText) {
+      const msg = $("resetAiMsg");
+      if (msg) msg.textContent = msgText;
+    }
+  }
+
+  async function prepareResetAi() {
+    if (state.resetAi.busy) return;
+    state.resetAi.busy = true;
+    const btn = $("resetAiPrepareBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/system/reset/confirm", { method: "POST", body: "{}" });
+      clearResetAiTimer();
+      state.resetAi.challenge = res.challenge || res.challenge_token || "";
+      state.resetAi.preview = res.preview || {};
+      renderResetPreview(state.resetAi.preview);
+      setBadge($("resetAiBadge"), "พร้อมยืนยัน", "warn");
+      const confirmBtn = $("resetAiConfirmBtn");
+      if (confirmBtn) confirmBtn.disabled = !state.resetAi.challenge;
+      const msg = $("resetAiMsg");
+      const phrase = res.phrase || "RESET AI";
+      if (msg) {
+        msg.textContent = `พร้อมยืนยัน · ต้องพิมพ์ ${phrase} ในหน้าต่างยืนยัน · challenge หมดอายุใน ${fmtNum(res.expires_in || 120)} วินาที · backup: ${res.preview?.backup || "—"}`;
+      }
+      const ttl = Math.max(10, Number(res.expires_in) || 120) * 1000;
+      state.resetAi.timer = setTimeout(() => invalidateResetAi("challenge หมดอายุแล้ว — กด “เตรียม Reset” ใหม่"), ttl);
+    } catch (e) {
+      toast(`เตรียม Reset ไม่สำเร็จ: ${e.message}`, true);
+      invalidateResetAi(`เตรียม Reset ไม่สำเร็จ: ${e.message}`);
+      setBadge($("resetAiBadge"), "โหลดไม่ได้", "down");
+    } finally {
+      state.resetAi.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function confirmResetAi() {
+    if (state.resetAi.busy) return;
+    if (!state.resetAi.challenge) {
+      toast("กด “เตรียม Reset” ก่อน", true);
+      return;
+    }
+    const preview = state.resetAi.preview || {};
+    const resets = Array.isArray(preview.resets) ? preview.resets : [];
+    const ok = await uiConfirm({
+      title: "ยืนยัน Reset AI?",
+      message: "ล้าง presets / idle / benchmarks / per-model overrides กลับค่าเริ่มต้น แล้ว resync และ restart llama-swap",
+      detail: `จะล้าง:\n${resets.map((x) => `• ${x}`).join("\n")}\n\nสำรองก่อนล้าง: ${preview.backup || "—"}`,
+      phrase: "RESET AI",
+      confirmText: "Reset AI",
+      danger: true,
+    });
+    if (!ok) return;
+    state.resetAi.busy = true;
+    const btn = $("resetAiConfirmBtn");
+    if (btn) btn.disabled = true;
+    const msg = $("resetAiMsg");
+    try {
+      const res = await api("/api/system/reset", {
+        method: "POST",
+        body: JSON.stringify({ challenge: state.resetAi.challenge, confirm: true, phrase: "RESET AI" }),
+      });
+      clearResetAiTimer();
+      state.resetAi.challenge = null;
+      state.resetAi.preview = null;
+      setBadge($("resetAiBadge"), "Reset แล้ว", "up");
+      const r = res.reset || {};
+      const backupText = res.backup?.tag ? res.backup.tag : res.backup?.skipped ? "ข้าม" : "—";
+      if (msg) {
+        msg.textContent = `Reset สำเร็จ · presets ${fmtNum(r.presets ?? 0)} · idle ${r.idle ? "อัปเดต" : "ปิด"} · benchmarks ${fmtNum(r.benchmarks ?? 0)} · model configs ที่ลบ ${fmtNum(r.model_configs_removed ?? 0)} · backup ${backupText}`;
+      }
+      toast("Reset AI เป็นค่าเริ่มต้นแล้ว");
+      await Promise.allSettled([loadPresets(), loadIdle(), loadSystemOps(false), loadHealth(), refreshModels()]);
+    } catch (e) {
+      toast(`Reset AI ไม่สำเร็จ: ${e.message}`, true);
+      if (msg) msg.textContent = `Reset ไม่สำเร็จ: ${e.message}`;
+      if (e.status === 400) {
+        invalidateResetAi("challenge ใช้ไม่ได้หรือหมดอายุ — กด “เตรียม Reset” ใหม่");
+      } else if (btn) {
+        btn.disabled = false;
+      }
+    } finally {
+      state.resetAi.busy = false;
+    }
+  }
+
+  async function loadDeleteAiPlan() {
+    const btn = $("deleteAiPrepareBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const plan = await api("/api/system/delete-ai/plan");
+      state.deleteAi.plan = plan;
+      const setText = (id, txt, title = "") => {
+        const el = $(id);
+        if (!el) return;
+        el.textContent = txt;
+        if (title !== undefined) el.title = title;
+      };
+      setText("deleteAiRepo", plan.repo_dir || "—");
+      setText("deleteAiState", plan.state_dir || "—");
+      setText("deleteAiScript", plan.script || "—");
+      setText("deleteAiScriptState", plan.script_installed ? "พร้อมใช้ (sudoers)" : "ยังไม่ติดตั้ง — ใช้คำสั่งมือ");
+      fillPlainList($("deleteAiRemoves"), plan.removes, "—");
+      fillPlainList($("deleteAiKeeps"), plan.keeps, "—");
+      const allowed = new Set(Array.isArray(plan.options) ? plan.options : []);
+      document.querySelectorAll("#deleteAiOptions input[data-delete-flag]").forEach((cb) => {
+        const flag = cb.dataset.deleteFlag || "";
+        const okFlag = allowed.has(flag);
+        const wrap = cb.closest("label");
+        if (wrap) wrap.classList.toggle("hidden", !okFlag);
+        cb.disabled = !okFlag;
+        if (!okFlag) cb.checked = false;
+      });
+      setText("deleteAiManualCmd", plan.manual_command || "—");
+      setBadge($("deleteAiBadge"), plan.script_installed ? "พร้อมส่งคำสั่ง" : "ต้องใช้คำสั่งมือ", plan.script_installed ? "down" : "warn");
+      const confirmBtn = $("deleteAiConfirmBtn");
+      if (confirmBtn) confirmBtn.disabled = false;
+      const msg = $("deleteAiMsg");
+      if (msg) {
+        msg.textContent = plan.script_installed
+          ? "ตรวจสอบรายการและตัวเลือก แล้วกด “ลบ AI ออกจากเครื่อง…” (ต้องพิมพ์ DELETE AI)"
+          : "ยังไม่พบ uninstall script/sudoers — ใช้คำสั่งรันด้วยมือด้านบน หรือกดยืนยันเพื่อให้เซิร์ฟเวอร์ตรวจอีกครั้ง";
+      }
+      const raw = $("deleteAiRawJson");
+      if (raw) raw.textContent = JSON.stringify(plan, null, 2);
+    } catch (e) {
+      setBadge($("deleteAiBadge"), "โหลดไม่ได้", "down");
+      const msg = $("deleteAiMsg");
+      if (msg) msg.textContent = `โหลดแผนลบ AI ไม่สำเร็จ: ${e.message}`;
+      const raw = $("deleteAiRawJson");
+      if (raw) raw.textContent = JSON.stringify({ error: e.message }, null, 2);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function confirmDeleteAi() {
+    if (state.deleteAi.busy) return;
+    const plan = state.deleteAi.plan;
+    if (!plan) {
+      toast("กด “โหลดแผน / ตรวจสอบ” ก่อน", true);
+      return;
+    }
+    const flags = [...document.querySelectorAll("#deleteAiOptions input[data-delete-flag]:checked")]
+      .map((el) => el.dataset.deleteFlag)
+      .filter(Boolean);
+    const ok = await uiConfirm({
+      title: "ยืนยันลบ AI ออกจากเครื่อง?",
+      message: "ระบบจะส่งคำสั่งถอนการติดตั้ง llama-swap, dashboard และบริการเสริมตามตัวเลือก ภายใน 1.5 วินาที — การกระทำนี้ย้อนกลับยาก",
+      detail: `ตัวเลือก: ${flags.length ? flags.join(" ") : "(ค่าเริ่มต้น)"}\nจะลบ: ${(plan.removes || []).join(" · ")}\nเก็บไว้: ${(plan.keeps || []).join(" · ")}`,
+      phrase: "DELETE AI",
+      confirmText: "ลบ AI",
+      danger: true,
+    });
+    if (!ok) return;
+    state.deleteAi.busy = true;
+    let scheduled = false;
+    const btn = $("deleteAiConfirmBtn");
+    const msg = $("deleteAiMsg");
+    if (btn) btn.disabled = true;
+    try {
+      if (msg) msg.textContent = "กำลังขอ challenge สำหรับลบ AI…";
+      const chal = await api("/api/system/delete-ai/confirm", { method: "POST", body: "{}" });
+      if (msg) msg.textContent = "กำลังส่งคำสั่งลบ AI…";
+      const res = await api("/api/system/delete-ai", {
+        method: "POST",
+        body: JSON.stringify({
+          challenge: chal.challenge || chal.challenge_token,
+          confirm: true,
+          phrase: "DELETE AI",
+          flags,
+        }),
+      });
+      scheduled = true;
+      setBadge($("deleteAiBadge"), "กำลังลบ", "down");
+      if (msg) {
+        msg.textContent = `ส่งคำสั่งลบ AI แล้ว · เริ่มใน ${Number(res.delay_seconds ?? 1.5).toFixed(1)} วิ · ${res.command || ""}`;
+      }
+      toast("ส่งคำสั่งลบ AI แล้ว — ระบบจะเริ่มในไม่ช้า");
+      const raw = $("deleteAiRawJson");
+      if (raw) raw.textContent = JSON.stringify({ challenge: chal, result: res }, null, 2);
+    } catch (e) {
+      toast(`ลบ AI ไม่สำเร็จ: ${e.message}`, true);
+      const raw = $("deleteAiRawJson");
+      if (raw) raw.textContent = JSON.stringify({ error: e.message, status: e.status, body: e.body || null }, null, 2);
+      if (e.status === 409) {
+        await loadDeleteAiPlan();
+        const msgNow = $("deleteAiMsg");
+        if (msgNow) msgNow.textContent = `ลบ AI ถูกบล็อก: ${e.message} — ใช้คำสั่งรันด้วยมือด้านบน`;
+      } else if (msg) {
+        msg.textContent = `ลบ AI ไม่สำเร็จ: ${e.message}`;
+      }
+    } finally {
+      state.deleteAi.busy = false;
+      if (btn && !scheduled) btn.disabled = false;
+    }
+  }
+
   function bind() {
     applyTheme(currentTheme(), false);
     if (window.LMI18N) window.LMI18N.init();
@@ -6186,6 +7139,13 @@
     });
     $("confirmOk")?.addEventListener("click", () => settleConfirm(true));
     $("confirmCancel")?.addEventListener("click", () => settleConfirm(false));
+    $("confirmPhraseInput")?.addEventListener("input", updateConfirmPhraseState);
+    $("confirmPhraseInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        settleConfirm(true);
+      }
+    });
     $("confirmModal")?.addEventListener("click", (e) => {
       if (e.target === $("confirmModal")) settleConfirm(false);
     });
@@ -6447,10 +7407,46 @@
       }
     });
 
-    $("logRefresh").addEventListener("click", loadLogs);
+    $("logRefresh").addEventListener("click", () => { loadLogs(); loadLogsMeta(); });
     $("logLines").addEventListener("change", loadLogs);
     $("logAuto").addEventListener("change", () => { if ($("logAuto").checked) loadLogs(); });
+    $("logLevel")?.addEventListener("change", loadLogs);
+    $("logPrune")?.addEventListener("click", pruneLogs);
+    let logSearchTimer = null;
+    $("logSearch")?.addEventListener("input", () => {
+      clearTimeout(logSearchTimer);
+      logSearchTimer = setTimeout(loadLogs, 280);
+    });
+    document.querySelectorAll("#logCategories .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.logs.category = b.dataset.logCat || "all";
+        document.querySelectorAll("#logCategories .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        loadLogs();
+      });
+    });
     $("logAbort").addEventListener("click", abortGeneration);
+
+    document.querySelectorAll("#powerPeriods .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.power.period = b.dataset.powerPeriod || "day";
+        document.querySelectorAll("#powerPeriods .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        loadPower();
+      });
+    });
+
+    $("healthRefresh")?.addEventListener("click", loadHealth);
+    $("healthSaveCfg")?.addEventListener("click", saveHealthConfig);
+    $("healthCheckNow")?.addEventListener("click", checkHealthNow);
+    $("healthRestartBtn")?.addEventListener("click", restartHealthService);
+    $("sysOpsRefresh")?.addEventListener("click", () => loadSystemOps(true));
+    $("sysOpsUpdateBtn")?.addEventListener("click", updateSystemFromUi);
+    $("sysOpsRollbackBtn")?.addEventListener("click", rollbackSystemFromUi);
+    $("resetAiPrepareBtn")?.addEventListener("click", prepareResetAi);
+    $("resetAiConfirmBtn")?.addEventListener("click", confirmResetAi);
+    $("deleteAiRefresh")?.addEventListener("click", loadDeleteAiPlan);
+    $("deleteAiPrepareBtn")?.addEventListener("click", loadDeleteAiPlan);
+    $("deleteAiConfirmBtn")?.addEventListener("click", confirmDeleteAi);
+    $("deleteAiCopyCmd")?.addEventListener("click", () => copyText($("deleteAiManualCmd")?.textContent || ""));
 
     $("copyApiBtn").addEventListener("click", () => copyText($("apiBase").textContent));
     for (const id of ["logoutBtn", "topLogoutBtn"]) {
@@ -6528,7 +7524,10 @@
       });
     });
 
-    window.addEventListener("resize", () => { clearTimeout(bind.resizeT); bind.resizeT = setTimeout(redrawSparks, 160); });
+    window.addEventListener("resize", () => {
+      clearTimeout(bind.resizeT);
+      bind.resizeT = setTimeout(() => { redrawSparks(); drawPowerChart(); }, 160);
+    });
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
       closeThemeMenu();
@@ -6538,7 +7537,7 @@
       }
     });
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) { refreshStatus(); redrawSparks(); }
+      if (!document.hidden) { refreshStatus(); redrawSparks(); drawPowerChart(); }
     });
   }
 
@@ -6568,6 +7567,11 @@
       loadAuthInfo(),
       loadSetupStatus(),
       loadInstallStatus(),
+      loadLogsMeta(),
+      loadPower(),
+      loadHealth(),
+      loadSystemOps(false),
+      loadDeleteAiPlan(),
     ]);
     renderLive();
     loadLogs();
@@ -6585,6 +7589,9 @@
     setInterval(() => {
       if (!document.hidden && state.activeTab === "overview") pollLiveFromUsage();
     }, 5000);
+    setInterval(() => {
+      if (!document.hidden && state.activeTab === "overview") loadPower();
+    }, 15000);
     setInterval(() => {
       if (!document.hidden && state.activeTab === "downloads") loadHfJobs();
     }, 2000);
