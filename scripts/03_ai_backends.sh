@@ -2,7 +2,11 @@
 # Stage 03 — AI backends: llama.cpp (CUDA/ROCm/CPU), llama-swap, Open WebUI.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
-require_root
+if is_dry; then
+  info "dry-run: root check skipped (nothing will be changed)"
+else
+  require_root
+fi
 
 GPU_VENDOR="$(state_get GPU_VENDOR "$(detect_gpu_vendor)")"
 MODELS_ROOT="${MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}"
@@ -16,6 +20,14 @@ if ! is_dry && [ ! -d "$MODELS_ROOT" ]; then
   install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 "$MODELS_ROOT"
 fi
 info "models root: $MODELS_ROOT"
+
+# COMPONENTS_ONLY=1 is used by the dashboard's "optional components" installer:
+# it reuses this stage for Open WebUI / ComfyUI / OpenRGB / Ollama without
+# touching llama.cpp or the llama-swap service.
+COMPONENTS_ONLY="${COMPONENTS_ONLY:-0}"
+if [ "$COMPONENTS_ONLY" = "1" ]; then
+  info "components-only mode: skipping llama.cpp / llama-swap bootstrap"
+else
 
 # --- llama.cpp ------------------------------------------------------------
 build_llama_cpp() {
@@ -104,12 +116,48 @@ else
   warn "llama-swap service not installed (missing binary or llama-server runtime)"
 fi
 
+fi  # COMPONENTS_ONLY
+
 # --- optional components ---------------------------------------------------
-# Open WebUI, ComfyUI and OpenRGB are OPTIONAL and OFF by default.
+# Ollama, Open WebUI, ComfyUI and OpenRGB are OPTIONAL and OFF by default.
 # Enable with: --with-openwebui / --with-comfyui / --with-openrgb or env INSTALL_* =1.
+INSTALL_OLLAMA="${INSTALL_OLLAMA:-0}"
 INSTALL_OPENWEBUI="${INSTALL_OPENWEBUI:-0}"
 INSTALL_COMFYUI="${INSTALL_COMFYUI:-0}"
 INSTALL_OPENRGB="${INSTALL_OPENRGB:-0}"
+
+# --- Ollama (optional) ------------------------------------------------------
+section "ollama (optional)"
+if [ "$INSTALL_OLLAMA" != "1" ]; then
+  if have ollama; then
+    ok "ollama already present — kept (optional, skipped)"
+  else
+    info "Ollama skipped (optional) — enable with INSTALL_OLLAMA=1"
+  fi
+else
+  if have ollama; then
+    ok "ollama already installed: $(command -v ollama)"
+  elif is_dry; then
+    info "[dry-run] would install ollama (pacman/AUR) and enable ollama.service"
+  else
+    if pacman -Si ollama >/dev/null 2>&1; then
+      pac_install ollama
+    else
+      aur_install ollama
+    fi
+    have ollama && ok "Ollama installed: $(command -v ollama)" || warn "Ollama still missing after install"
+  fi
+  if have ollama; then
+    if is_dry; then
+      info "[dry-run] would enable ollama.service (start only if inactive)"
+    else
+      run systemctl enable ollama 2>/dev/null || true
+      if ! systemctl is-active --quiet ollama; then
+        run systemctl start ollama || warn "could not start ollama.service"
+      fi
+    fi
+  fi
+fi
 
 # --- Open WebUI (optional) --------------------------------------------------
 section "open webui (optional, docker)"

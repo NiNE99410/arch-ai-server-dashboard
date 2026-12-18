@@ -103,6 +103,11 @@ def env_float(name: str, default: float) -> float:
 
 
 HOME = os.path.expanduser(str(env("DASHBOARD_HOME") or "~"))
+# Repo checkout that holds install.sh / scripts/. The dashboard lives in
+# <repo>/dashboard, so the parent is the installer root unless overridden.
+INSTALL_ROOT = os.path.abspath(
+    str(env("DASHBOARD_INSTALL_DIR", os.path.dirname(DASHBOARD_DIR)))
+)
 LLAMA_SWAP = str(
     env("LLAMA_SWAP_URL", env("LMSTUDIO_URL", "http://127.0.0.1:1234"))
 ).rstrip("/")
@@ -132,6 +137,7 @@ LLAMA_SWAP_FLAGS_LARGE = str(
     )
 )
 OLLAMA = str(env("OLLAMA_URL", "http://127.0.0.1:11434")).rstrip("/")
+OPENWEBUI_URL = str(env("OPENWEBUI_URL", "http://127.0.0.1:3000")).rstrip("/")
 BIND = str(env("DASHBOARD_BIND", "0.0.0.0"))
 PORT = env_int("DASHBOARD_PORT", 3001)
 STATIC = os.path.join(DASHBOARD_DIR, "static")
@@ -148,6 +154,7 @@ COMFY_CHECKPOINTS = str(
 )
 IMAGE_DIR = os.path.join(STATE_DIR, "images")
 OPENRGB = str(env("OPENRGB_BIN", "/usr/bin/openrgb"))
+DOCKER = str(env("DOCKER_BIN", "docker"))
 
 # ---- categorized log store (on disk, size + age rotation) -------------------
 LOG_DIR = str(env("DASHBOARD_LOG_DIR", os.path.join(LLAMA_SWAP_BASE, "logs")))
@@ -224,6 +231,8 @@ _API_LOG_SKIP = {
     "/api/power/summary",
     "/api/power/samples",
     "/api/health/status",
+    "/api/components/status",
+    "/api/components/install/status",
 }
 
 
@@ -4233,19 +4242,434 @@ def comfy_generate(opts):
     return entry
 
 
-def rgb_devices():
+def rgb_devices(timeout: float = 25):
     try:
         p = subprocess.run(
             [OPENRGB, "--list-devices"],
             capture_output=True,
             text=True,
-            timeout=25,
+            timeout=timeout,
             env={**os.environ, "HOME": HOME},
             stdin=subprocess.DEVNULL,
         )
         return [ln.strip() for ln in (p.stdout or "").splitlines() if ln.strip()]
     except Exception as e:
         return [f"error: {e}"]
+
+
+# ---- optional components (Ollama / Open WebUI / ComfyUI / OpenRGB) ---------
+# Single source of truth for "what is actually installed on this box". The UI
+# hides menu entries and cards for components that are not present, and the
+# settings tab can start a whitelisted installer job.
+COMPONENT_IDS = ("ollama", "openwebui", "comfyui", "openrgb")
+COMPONENT_LABELS = {
+    "ollama": "Ollama",
+    "openwebui": "Open WebUI",
+    "comfyui": "ComfyUI",
+    "openrgb": "OpenRGB",
+}
+_COMPONENT_INSTALL_FLAGS = {
+    "ollama": "INSTALL_OLLAMA",
+    "openwebui": "INSTALL_OPENWEBUI",
+    "comfyui": "INSTALL_COMFYUI",
+    "openrgb": "INSTALL_OPENRGB",
+}
+_components_cache = {"ts": 0.0, "data": None}
+_components_lock = threading.Lock()
+_COMPONENTS_CACHE_TTL = 10.0
+
+
+def _cmd_out(args, timeout: float = 4.0, extra_env=None):
+    """Run a short read-only helper command; never raises."""
+    try:
+        p = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, "HOME": HOME, **(extra_env or {})},
+            stdin=subprocess.DEVNULL,
+        )
+        return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
+    except FileNotFoundError:
+        return 127, "not found"
+    except subprocess.TimeoutExpired:
+        return 124, "timeout"
+    except Exception as e:  # pragma: no cover - defensive
+        return 1, str(e)
+
+
+def _component_ollama():
+    binary = shutil.which("ollama") or ""
+    if not binary:
+        for cand in ("/usr/bin/ollama", "/usr/local/bin/ollama"):
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                binary = cand
+                break
+    running = False
+    version = None
+    code, data = http_json("GET", OLLAMA + "/api/version", timeout=2)
+    if code == 200 and isinstance(data, dict):
+        running = True
+        version = data.get("version")
+    if not version and binary:
+        rc, out = _cmd_out([binary, "--version"], timeout=3)
+        if rc == 0 and out:
+            version = out.splitlines()[0][:120]
+    return {
+        "installed": bool(binary) or running,
+        "running": running,
+        "version": version,
+        "path": binary or None,
+    }
+
+
+def _component_openwebui():
+    installed = running = False
+    version = None
+    container = None
+    rc, out = _cmd_out(
+        [DOCKER, "inspect", "-f", "{{.State.Running}}|{{.Config.Image}}", "open-webui"],
+        timeout=4,
+    )
+    if rc == 0 and out:
+        head, _, image = out.partition("|")
+        installed = True
+        running = head.strip() == "true"
+        container = image.strip() or None
+        if container:
+            version = container.rsplit(":", 1)[-1] if ":" in container else container
+    code, _data = http_json("GET", OPENWEBUI_URL + "/health", timeout=2)
+    if code:  # any HTTP answer means the service is up (401/403 included)
+        installed = True
+        running = True
+    return {
+        "installed": installed,
+        "running": running,
+        "version": version,
+        "path": container,
+        "url": OPENWEBUI_URL,
+    }
+
+
+def _comfyui_dir():
+    return str(env("COMFYUI_DIR", os.path.dirname(os.path.dirname(COMFY_CHECKPOINTS))))
+
+
+def _component_comfyui():
+    directory = _comfyui_dir()
+    has_main = os.path.isfile(os.path.join(directory, "main.py"))
+    unit = os.path.join(HOME, ".config", "systemd", "user", "comfyui.service")
+    has_unit = os.path.isfile(unit)
+    _rc, active_out = _cmd_out(
+        ["systemctl", "--user", "is-active", "comfyui.service"], timeout=3
+    )
+    active = active_out.strip() == "active"
+    ready = False
+    version = None
+    code, data = http_json("GET", COMFY + "/system_stats", timeout=2)
+    if code == 200:
+        ready = True
+        system = data.get("system") if isinstance(data, dict) else None
+        if isinstance(system, dict):
+            version = system.get("comfyui_version") or system.get("python_version")
+    return {
+        "installed": bool(has_main or has_unit or active or ready),
+        "running": bool(ready or active),
+        "version": version,
+        "path": directory if has_main else None,
+        "service_active": active,
+        "ready": ready,
+    }
+
+
+def _component_openrgb():
+    binary = ""
+    if os.path.isfile(OPENRGB) and os.access(OPENRGB, os.X_OK):
+        binary = OPENRGB
+    if not binary:
+        binary = shutil.which("openrgb") or ""
+    installed = bool(binary)
+    running = False
+    device_count = 0
+    version = None
+    if installed:
+        devices = [
+            d for d in rgb_devices(timeout=6)
+            if d and not d.strip().lower().startswith("error")
+        ]
+        device_count = len(devices)
+        running = device_count > 0
+        rc, out = _cmd_out([binary, "--version"], timeout=3)
+        if rc == 0 and out:
+            version = out.splitlines()[0][:120]
+    return {
+        "installed": installed,
+        "running": running,
+        "version": version,
+        "path": binary or None,
+        "devices": device_count,
+    }
+
+
+def components_status(refresh: bool = False) -> dict:
+    """Detect installed/running optional components (cached briefly)."""
+    now = time.time()
+    with _components_lock:
+        cached = _components_cache["data"]
+        if (
+            not refresh
+            and cached is not None
+            and now - _components_cache["ts"] < _COMPONENTS_CACHE_TTL
+        ):
+            return cached
+    detectors = {
+        "ollama": _component_ollama,
+        "openwebui": _component_openwebui,
+        "comfyui": _component_comfyui,
+        "openrgb": _component_openrgb,
+    }
+    components = {}
+    for cid in COMPONENT_IDS:
+        try:
+            info = detectors[cid]()
+        except Exception as e:  # pragma: no cover - defensive
+            info = {"installed": False, "running": False, "version": None, "error": str(e)[:200]}
+        info["id"] = cid
+        info["name"] = COMPONENT_LABELS[cid]
+        components[cid] = info
+    data = {"ok": True, "checked_at": now, "components": components}
+    with _components_lock:
+        _components_cache["ts"] = now
+        _components_cache["data"] = data
+    return data
+
+
+# ---- whitelisted component installer jobs (async) --------------------------
+_COMPONENT_JOBS: dict = {}
+_COMPONENT_JOBS_LOCK = threading.Lock()
+_COMPONENT_JOBS_KEEP = 12
+_COMPONENT_JOB_TIMEOUT = max(60, env_int("DASHBOARD_COMPONENT_JOB_TIMEOUT_SEC", 1800))
+
+
+def _install_target_user() -> str:
+    return str(
+        env("DASHBOARD_USER")
+        or os.environ.get("SUDO_USER")
+        or os.environ.get("USER")
+        or "root"
+    )
+
+
+def _component_job_env(component: str, dry_run: bool) -> dict:
+    """Minimal, explicit environment for the installer stage script."""
+    job_env = {
+        "PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
+        "HOME": HOME,
+        "LANG": os.environ.get("LANG") or "C.UTF-8",
+        "NO_COLOR": "1",
+        "INSTALL_DIR": INSTALL_ROOT,
+        "STATE_FILE": os.path.join(INSTALL_ROOT, ".install-state"),
+        "ENV_FILE": ENV_FILE,
+        "DASHBOARD_USER": _install_target_user(),
+        "DRY_RUN": "1" if dry_run else "0",
+        "COMPONENTS_ONLY": "1",
+        "INSTALL_OLLAMA": "0",
+        "INSTALL_OPENWEBUI": "0",
+        "INSTALL_COMFYUI": "0",
+        "INSTALL_OPENRGB": "0",
+    }
+    job_env[_COMPONENT_INSTALL_FLAGS[component]] = "1"
+    for key in ("OPENWEBUI_PORT", "OPENWEBUI_IMAGE", "COMFYUI_DIR"):
+        value = str(env(key) or "").strip()
+        if value:
+            job_env[key] = value
+    return job_env
+
+
+def _append_job_line(job: dict, line: str) -> None:
+    line = ANSI.sub("", str(line)).rstrip("\r\n")
+    if not line:
+        return
+    with _COMPONENT_JOBS_LOCK:
+        job["output"].append(line[:2000])
+        job["lines"] = len(job["output"])
+
+
+def _job_public(job: dict) -> dict:
+    with _COMPONENT_JOBS_LOCK:
+        out = list(job.get("output") or [])
+        started = job.get("started")
+        finished = job.get("finished")
+        return {
+            "id": job["id"],
+            "component": job["component"],
+            "name": COMPONENT_LABELS.get(job["component"], job["component"]),
+            "status": job["status"],
+            "dry_run": job["dry_run"],
+            "exit_code": job.get("exit_code"),
+            "timed_out": bool(job.get("timed_out")),
+            "started": started,
+            "finished": finished,
+            "elapsed": round((finished or time.time()) - started, 1) if started else 0,
+            "lines": len(out),
+            "output": out[-200:],
+        }
+
+
+def _component_job_worker(job: dict, argv: list, child_env: dict) -> None:
+    proc = None
+    stop = threading.Event()
+    try:
+        job["status"] = "running"
+        proc = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+            env=child_env,
+            cwd=INSTALL_ROOT,
+            start_new_session=True,
+        )
+        job["pid"] = proc.pid
+
+        def _watch():
+            if stop.wait(_COMPONENT_JOB_TIMEOUT):
+                return
+            if proc.poll() is None:
+                job["timed_out"] = True
+                _append_job_line(job, f"[timeout] job exceeded {_COMPONENT_JOB_TIMEOUT}s")
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_watch, daemon=True).start()
+        for line in proc.stdout:
+            _append_job_line(job, line)
+        rc = proc.wait()
+        job["exit_code"] = rc
+        job["status"] = "done" if rc == 0 else "error"
+    except Exception as e:
+        job["status"] = "error"
+        job["exit_code"] = None
+        _append_job_line(job, f"[error] {e}")
+    finally:
+        stop.set()
+        job["finished"] = time.time()
+        if job.get("timed_out"):
+            job["status"] = "error"
+        components_status(refresh=True)
+
+
+def component_install_start(component: str, dry_run: bool = False):
+    """Validate + launch an installer job. Returns (http_status, payload)."""
+    if component not in COMPONENT_IDS:
+        return 400, {
+            "ok": False,
+            "error": "component must be one of: " + ", ".join(COMPONENT_IDS),
+            "allowed": list(COMPONENT_IDS),
+        }
+    script = os.path.join(INSTALL_ROOT, "scripts", "03_ai_backends.sh")
+    if not os.path.isfile(script):
+        return 500, {"ok": False, "error": f"ไม่พบสคริปต์ติดตั้ง: {script}"}
+    status = components_status(refresh=True)["components"][component]
+    if status.get("installed") and not dry_run:
+        return 409, {
+            "ok": False,
+            "error": f"{COMPONENT_LABELS[component]} ติดตั้งแล้ว",
+            "component": status,
+        }
+    conflict = None
+    with _COMPONENT_JOBS_LOCK:
+        for existing in _COMPONENT_JOBS.values():
+            if existing["component"] == component and existing["status"] in ("queued", "running"):
+                conflict = existing
+                break
+        if conflict is not None:
+            job = None
+        else:
+            job = {
+                "id": secrets.token_urlsafe(9),
+                "component": component,
+                "status": "queued",
+                "dry_run": bool(dry_run),
+                "started": time.time(),
+                "finished": None,
+                "exit_code": None,
+                "output": deque(maxlen=600),
+                "lines": 0,
+                "timed_out": False,
+            }
+            finished = [
+                j for j in _COMPONENT_JOBS.values()
+                if j["status"] not in ("queued", "running")
+            ]
+            for old in sorted(finished, key=lambda j: j.get("finished") or 0)[
+                : max(0, len(finished) - _COMPONENT_JOBS_KEEP + 1)
+            ]:
+                _COMPONENT_JOBS.pop(old["id"], None)
+            _COMPONENT_JOBS[job["id"]] = job
+    if conflict is not None:
+        return 409, {
+            "ok": False,
+            "error": f"{COMPONENT_LABELS[component]} กำลังติดตั้งอยู่",
+            "job": _job_public(conflict),
+        }
+
+    job_env = _component_job_env(component, dry_run)
+    if dry_run or os.geteuid() == 0:
+        argv = ["bash", script]
+        child_env = job_env
+    else:
+        sudo_rc, _sudo_out = _cmd_out(["sudo", "-n", "true"], timeout=3)
+        if sudo_rc != 0:
+            with _COMPONENT_JOBS_LOCK:
+                _COMPONENT_JOBS.pop(job["id"], None)
+            return 409, {
+                "ok": False,
+                "error": (
+                    "ต้องสิทธิ์ root สำหรับติดตั้งจริง (sudo แบบไม่ถามรหัสผ่านไม่พร้อม) "
+                    "— รัน ./install.sh ด้วยตนเอง หรือใช้โหมด dry-run"
+                ),
+            }
+        argv = ["sudo", "-n", "env"] + [
+            f"{k}={v}" for k, v in job_env.items()
+        ] + ["bash", script]
+        child_env = {
+            "PATH": job_env["PATH"],
+            "HOME": HOME,
+            "LANG": job_env["LANG"],
+        }
+    log_event(
+        "system",
+        f"component install {'dry-run' if dry_run else 'start'}: {component} job={job['id']}",
+    )
+    threading.Thread(
+        target=_component_job_worker, args=(job, argv, child_env), daemon=True
+    ).start()
+    return 202, {"ok": True, "job": _job_public(job)}
+
+
+def component_install_status(job_id: str = ""):
+    """Return one job or the recent job list."""
+    with _COMPONENT_JOBS_LOCK:
+        jobs = list(_COMPONENT_JOBS.values())
+    if job_id:
+        job = next((j for j in jobs if j["id"] == job_id), None)
+        if not job:
+            return 404, {"ok": False, "error": "job not found"}
+        return 200, {"ok": True, "job": _job_public(job)}
+    return 200, {
+        "ok": True,
+        "jobs": sorted(
+            (_job_public(j) for j in jobs),
+            key=lambda j: j.get("started") or 0,
+            reverse=True,
+        ),
+    }
 
 
 def system_settings():
@@ -7771,6 +8195,13 @@ class Handler(BaseHTTPRequestHandler):
             self.serve_image_file(path[len("/api/images/file/"):])
         elif path == "/api/rgb":
             self.send_json(200, {"ok": True, "devices": rgb_devices()})
+        elif path == "/api/components/status":
+            refresh = str(qs.get("refresh", ["0"])[0]).lower() in ("1", "true", "yes", "on")
+            self.send_json(200, components_status(refresh=refresh))
+        elif path == "/api/components/install/status":
+            job_id = str(qs.get("id", [""])[0] or "").strip()
+            code, payload = component_install_status(job_id)
+            self.send_json(code, payload)
         elif path == "/api/config":
             info = llama_swap_info()
             host = self.headers.get("Host") or f"127.0.0.1:{PORT}"
@@ -8156,6 +8587,18 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_comfy_service("restart")
         elif path == "/api/service/restart-openwebui":
             self.handle_service_restart_named("open-webui")
+        elif path == "/api/components/install":
+            component = str(body.get("component") or "").strip().lower()
+            if body.get("confirm") is not True:
+                self.send_json(
+                    400,
+                    {"ok": False, "error": "ต้องยืนยันก่อนติดตั้ง (confirm: true)"},
+                )
+                return
+            code, payload = component_install_start(
+                component, dry_run=body.get("dry_run") is True
+            )
+            self.send_json(code, payload)
         elif path == "/api/system/reboot":
             self.handle_system_reboot(body)
         elif path == "/api/system/shutdown":
