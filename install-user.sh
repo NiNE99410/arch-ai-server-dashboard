@@ -13,13 +13,21 @@ backup_if_real() {
   fi
 }
 
-for u in lmstudio-headless ollama-docker-bridge lmstudio-dashboard comfyui rgb-off; do
+COMBO_UNITS=""
+if [ -f "$HOME/model local ai/ComfyUI/main.py" ] || [ "${INSTALL_COMFYUI:-0}" = "1" ]; then
+  COMBO_UNITS=" comfyui"
+fi
+UNITS="lmstudio-headless ollama-docker-bridge lmstudio-dashboard rgb-off$COMBO_UNITS"
+
+for u in $UNITS; do
   backup_if_real "$UNIT_DIR/$u.service"
   ln -sfn "$DIR/$u.service" "$UNIT_DIR/$u.service"
 done
 
 systemctl --user daemon-reload
-systemctl --user enable --now lmstudio-headless.service ollama-docker-bridge.service lmstudio-dashboard.service comfyui.service rgb-off.service
+ENABLE_UNITS=""
+for u in $UNITS; do ENABLE_UNITS="$ENABLE_UNITS $u.service"; done
+systemctl --user enable --now $ENABLE_UNITS
 
 echo
-systemctl --user --no-pager --full status lmstudio-headless.service ollama-docker-bridge.service lmstudio-dashboard.service comfyui.service rgb-off.service || true
+systemctl --user --no-pager --full status $ENABLE_UNITS || true

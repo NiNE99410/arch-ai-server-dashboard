@@ -104,37 +104,111 @@ else
   warn "llama-swap service not installed (missing binary or llama-server runtime)"
 fi
 
-# --- Open WebUI -----------------------------------------------------------
-section "open webui (docker)"
+# --- optional components ---------------------------------------------------
+# Both Open WebUI and ComfyUI are OPTIONAL and OFF by default.
+# Enable with: --with-openwebui / --with-comfyui or env INSTALL_* =1.
+INSTALL_OPENWEBUI="${INSTALL_OPENWEBUI:-0}"
+INSTALL_COMFYUI="${INSTALL_COMFYUI:-0}"
+
+# --- Open WebUI (optional) --------------------------------------------------
+section "open webui (optional, docker)"
 OPENWEBUI_PORT="${OPENWEBUI_PORT:-3000}"
 OPENWEBUI_IMAGE="${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
-env_ensure JWT_SECRET random "$ENV_FILE"
-JWT_SECRET="$(env_get JWT_SECRET "$ENV_FILE" 2>/dev/null || true)"
-[ -n "$JWT_SECRET" ] || JWT_SECRET="change-me"
-
-if ! have docker; then
-  warn "docker missing — stage 02 must run first"
-elif docker inspect open-webui >/dev/null 2>&1; then
-  ok "open-webui container already exists (restart policy kept)"
-  run docker update --restart unless-stopped open-webui || true
-elif is_dry; then
-  info "[dry-run] would pull $OPENWEBUI_IMAGE and run container on :$OPENWEBUI_PORT"
+if [ "$INSTALL_OPENWEBUI" != "1" ]; then
+  if have docker && docker inspect open-webui >/dev/null 2>&1; then
+    ok "open-webui container already present — kept (optional, skipped)"
+  else
+    info "Open WebUI skipped (optional) — enable with --with-openwebui / INSTALL_OPENWEBUI=1"
+  fi
 else
-  run docker pull "$OPENWEBUI_IMAGE"
-  run docker run -d --name open-webui --restart unless-stopped \
-    -p "$OPENWEBUI_PORT:8080" \
-    --add-host=host.docker.internal:host-gateway \
-    -e OPENAI_API_BASE_URL="http://host.docker.internal:1234/v1" \
-    -e OPENAI_API_KEY="local-llama-swap" \
-    -e ENABLE_OLLAMA_API=false \
-    -e ENABLE_OPENAI_API=true \
-    -e WEBUI_SECRET_KEY="$JWT_SECRET" \
-    -e DEFAULT_LOCALE=th-TH \
-    -e ENABLE_IMAGE_GENERATION=true \
-    -e IMAGE_GENERATION_ENGINE=comfyui \
-    -e COMFYUI_BASE_URL="http://host.docker.internal:8188" \
-    -v open-webui:/app/backend/data \
-    "$OPENWEBUI_IMAGE"
+  env_ensure JWT_SECRET random "$ENV_FILE"
+  JWT_SECRET="$(env_get JWT_SECRET "$ENV_FILE" 2>/dev/null || true)"
+  [ -n "$JWT_SECRET" ] || JWT_SECRET="change-me"
+
+  if ! have docker; then
+    warn "docker missing — stage 02 must run first"
+  elif docker inspect open-webui >/dev/null 2>&1; then
+    ok "open-webui container already exists (restart policy kept)"
+    run docker update --restart unless-stopped open-webui || true
+  elif is_dry; then
+    info "[dry-run] would pull $OPENWEBUI_IMAGE and run container on :$OPENWEBUI_PORT"
+  else
+    run docker pull "$OPENWEBUI_IMAGE"
+    run docker run -d --name open-webui --restart unless-stopped \
+      -p "$OPENWEBUI_PORT:8080" \
+      --add-host=host.docker.internal:host-gateway \
+      -e OPENAI_API_BASE_URL="http://host.docker.internal:1234/v1" \
+      -e OPENAI_API_KEY="local-llama-swap" \
+      -e ENABLE_OLLAMA_API=false \
+      -e ENABLE_OPENAI_API=true \
+      -e WEBUI_SECRET_KEY="$JWT_SECRET" \
+      -e DEFAULT_LOCALE=th-TH \
+      -e ENABLE_IMAGE_GENERATION=true \
+      -e IMAGE_GENERATION_ENGINE=comfyui \
+      -e COMFYUI_BASE_URL="http://host.docker.internal:8188" \
+      -v open-webui:/app/backend/data \
+      "$OPENWEBUI_IMAGE"
+    ok "open-webui container started on :$OPENWEBUI_PORT"
+  fi
+fi
+
+# --- ComfyUI (optional) -----------------------------------------------------
+section "comfyui (optional)"
+if [ "$INSTALL_COMFYUI" != "1" ]; then
+  if [ -f "${COMFYUI_DIR:-$TARGET_HOME/model local ai/ComfyUI}/main.py" ]; then
+    ok "ComfyUI already present — kept (optional, skipped)"
+  else
+    info "ComfyUI skipped (optional) — enable with --with-comfyui / INSTALL_COMFYUI=1"
+  fi
+else
+  COMFYUI_DIR="${COMFYUI_DIR:-$TARGET_HOME/model local ai/ComfyUI}"
+  COMFYUI_PARENT="$(dirname "$COMFYUI_DIR")"
+  UNIT_DIR="$TARGET_HOME/.config/systemd/user"
+  UNIT_FILE="$UNIT_DIR/comfyui.service"
+  if [ -f "$COMFYUI_DIR/main.py" ]; then
+    ok "ComfyUI already present: $COMFYUI_DIR"
+  elif is_dry; then
+    info "[dry-run] would clone ComfyUI into $COMFYUI_DIR, create venv and pip install requirements.txt (+ torch if missing)"
+  else
+    have git || die "git is required to install ComfyUI"
+    install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 "$COMFYUI_PARENT"
+    run runuser -u "$TARGET_USER" -- git clone --depth=1 https://github.com/comfyanonymous/ComfyUI.git "$COMFYUI_DIR"
+    run runuser -u "$TARGET_USER" -- python3 -m venv "$COMFYUI_DIR/venv"
+    run runuser -u "$TARGET_USER" -- env COMFYUI_DIR="$COMFYUI_DIR" bash -lc '
+      cd "$COMFYUI_DIR" &&
+      venv/bin/python -m pip install --upgrade pip wheel setuptools &&
+      venv/bin/pip install -r requirements.txt &&
+      (venv/bin/python -c "import torch" 2>/dev/null || venv/bin/pip install torch torchvision torchaudio)
+    '
+    for sub in checkpoints diffusion_models unet text_encoders clip vae loras; do
+      install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 "$COMFYUI_DIR/models/$sub"
+    done
+    ok "ComfyUI installed: $COMFYUI_DIR"
+  fi
+  if is_dry; then
+    info "[dry-run] would install user unit $UNIT_FILE (not enabled)"
+  else
+    install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 "$UNIT_DIR"
+    cat > "$UNIT_FILE" <<EOF
+[Unit]
+Description=ComfyUI local image generation server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=$COMFYUI_DIR
+ExecStart="$COMFYUI_DIR/venv/bin/python" "$COMFYUI_DIR/main.py" --listen 0.0.0.0 --port 8188 --disable-auto-launch --disable-smart-memory
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
+EOF
+    chown "$TARGET_USER:$TARGET_GROUP" "$UNIT_FILE"
+    chmod 644 "$UNIT_FILE"
+    info "ComfyUI unit staged (not enabled): enable with systemctl --user enable --now comfyui.service"
+  fi
 fi
 
 ok "stage 03 complete"
