@@ -4428,6 +4428,66 @@
     }
   }
 
+  async function exportConfigZip() {
+    const btn = $("configBackupExport");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch("/api/config/backup");
+      if (res.status === 401) { location.replace("/login"); return; }
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try { const j = await res.json(); if (j && j.error) msg = j.error; } catch {}
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const disp = res.headers.get("Content-Disposition") || "";
+      const m = /filename="?([^";]+)"?/i.exec(disp);
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+      const name = m ? m[1] : `local-ai-config-${stamp}.zip`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      setBadge($("configBackupStatus"), "Backup แล้ว", "up");
+      toast("Backup config .zip แล้ว — เก็บไฟล์ไว้ในที่ปลอดภัย");
+    } catch (e) {
+      toast(`Backup config ไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function importConfigZip(file) {
+    if (!file) return;
+    if (!/\.zip$/i.test(file.name || "") && file.type !== "application/zip") {
+      toast("เลือกไฟล์ .zip เท่านั้น", true);
+      return;
+    }
+    if (!confirm("Restore config จากไฟล์ .zip นี้?\n\npresets, per-model configs, idle/benchmarks จะถูกเขียนทับ และชื่อ API key จะถูกคืนให้คีย์เดิมที่ id ตรงกัน (คีย์เดิมยังใช้งานได้)")) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const res = await fetch("/api/config/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/zip" },
+        body: buf,
+      });
+      let body = {};
+      try { body = await res.json(); } catch {}
+      if (res.status === 401) { location.replace("/login"); return; }
+      if (!res.ok || !body.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      const s = body.summary || {};
+      setBadge($("configBackupStatus"), "Restore แล้ว", "up");
+      toast(`Restore config สำเร็จ · presets ${s.presets ?? 0} · keys ${s.api_keys ?? 0} · model configs ${s.model_configs ?? 0}`);
+      await Promise.allSettled([loadPresets(), loadApi(), loadIdle(), loadLmSettings(), loadBenchmarks()]);
+    } catch (e) {
+      toast(`Restore config ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
   async function loadOwImageSettings() {
     try {
       const res = await api("/api/settings/openwebui-images");
@@ -5356,6 +5416,12 @@
       const file = e.target.files && e.target.files[0];
       e.target.value = "";
       await importBackup(file);
+    });
+    $("configBackupExport")?.addEventListener("click", exportConfigZip);
+    $("configBackupImport")?.addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      await importConfigZip(file);
     });
     $("saveOwImages").addEventListener("click", saveOwImageSettings);
     $("syncOwImages").addEventListener("click", async () => { await syncOpenWebUI(); loadOwImageSettings(); loadComfySettings(); });

@@ -235,6 +235,29 @@
     "ไฟล์สำรองมี API key hash อยู่ — เก็บไว้ในเครื่องที่เชื่อถือได้เท่านั้น":
       "The backup contains API key hashes — keep it on a trusted machine only",
     "ไฟล์ Backup ไม่มีรหัสผ่านหรือ session secret อยู่ภายใน": "The backup contains no passwords or session secrets",
+    "Config Backup / Restore (.zip)": "Config Backup / Restore (.zip)",
+    "รวม Presets, ชื่อ API key, per-model configs, idle/benchmarks และ gateway switches เป็นไฟล์ .zip ก้อนเดียว — ไม่มี token หรือ hash ของคีย์อยู่ภายใน":
+      "Bundles Presets, API key names, per-model configs, idle/benchmarks and gateway switches into one .zip — no key tokens or hashes are included",
+    "Restore จะเขียนทับ presets/model settings/benchmarks และคืนชื่อ API key ให้คีย์เดิมที่ id ตรงกัน (คีย์และ token เดิมไม่ถูกเปลี่ยน) — เก็บไฟล์ zip ไว้ในที่ปลอดภัย":
+      "Restore overwrites presets/model settings/benchmarks and restores API key names for existing keys with matching ids (keys and tokens stay unchanged) — keep the zip file safe",
+    "Backup config .zip แล้ว — เก็บไฟล์ไว้ในที่ปลอดภัย": "Config .zip backed up — keep it safe",
+    "Restore config สำเร็จ": "Config restored",
+    "เลือกไฟล์ .zip เท่านั้น": "Pick a .zip file only",
+    "ไฟล์ .zip ไม่ถูกต้อง": "Invalid .zip file",
+    "ไฟล์ backup ใหญ่เกินกำหนด": "Backup file is too large",
+    "ไม่ใช่ไฟล์ Config Backup ของแดชบอร์ดนี้": "This is not a dashboard Config Backup file",
+    "ไม่มีไฟล์ zip": "No zip file provided",
+    "ไม่พบ manifest.json ในไฟล์ backup": "manifest.json not found in backup file",
+    "ไม่รองรับเวอร์ชันไฟล์ backup นี้": "This backup file version is not supported",
+    "ชื่อไฟล์ใน zip ไม่ปลอดภัย": "Unsafe file name inside zip",
+    "path ใน zip ไม่ปลอดภัย": "Unsafe path inside zip",
+    "ไฟล์ใน zip ใหญ่เกินกำหนด": "A file inside the zip is too large",
+    "ข้อมูลใน zip ใหญ่เกินกำหนด": "Zip contents are too large",
+    "ไฟล์ zip มีจำนวนไฟล์มากเกินกำหนด": "Zip contains too many files",
+    "presets.json ไม่ถูกต้อง": "presets.json is invalid",
+    "api-keys.json ไม่ถูกต้อง": "api-keys.json is invalid",
+    "settings.json ไม่ถูกต้อง": "settings.json is invalid",
+    "manifest.json ไม่ถูกต้อง": "manifest.json is invalid",
 
     /* --- settings: images --- */
     "Open WebUI — สร้างรูปภาพ": "Open WebUI — image generation",

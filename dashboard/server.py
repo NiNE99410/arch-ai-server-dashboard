@@ -14,6 +14,7 @@ import fcntl
 import glob
 import hashlib
 import hmac
+import io
 import json
 import os
 import pty
@@ -28,6 +29,7 @@ import subprocess
 import termios
 import threading
 import time
+import zipfile
 from http.cookies import SimpleCookie
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -2372,6 +2374,323 @@ def restore_backup(data: dict):
     if isinstance(bench, list):
         write_json(BENCH_FILE, bench[:200])
         summary["benchmarks"] = len(bench[:200])
+    return summary
+
+
+# --------------------------------------------------------------------------
+# config backup / restore (.zip bundle; never contains key hash/token)
+# --------------------------------------------------------------------------
+CONFIG_BACKUP_MAX_BYTES = max(
+    256 * 1024, env_int("DASHBOARD_CONFIG_BACKUP_MAX_BYTES", 8 * 1024 * 1024)
+)
+CONFIG_ARCHIVE_MAX_ENTRIES = 1000
+CONFIG_ARCHIVE_MAX_FILE_BYTES = 2 * 1024 * 1024
+CONFIG_ARCHIVE_MAX_TOTAL_BYTES = 16 * 1024 * 1024
+CONFIG_BACKUP_MAX_FILES = 500
+CONFIG_RESTORE_MAX_PRESETS = 500
+
+
+def _config_key_meta(k: dict) -> dict:
+    return {
+        "id": k["id"],
+        "name": k["name"],
+        "prefix": k.get("prefix") or "",
+        "scope": k.get("scope") or "chat",
+        "created_at": k.get("created_at"),
+        "last_used": k.get("last_used"),
+        "requests": int(k.get("requests") or 0),
+    }
+
+
+def _safe_zip_member_name(name: str) -> str:
+    raw = str(name or "").replace("\\", "/")
+    if raw.startswith("/") or re.search(r"[\x00-\x1f]", raw):
+        raise ValueError("ชื่อไฟล์ใน zip ไม่ปลอดภัย")
+    parts = [p for p in raw.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        raise ValueError("ชื่อไฟล์ใน zip ไม่ปลอดภัย")
+    return "/".join(parts)
+
+
+def build_config_backup_zip():
+    """Build a single .zip config backup (no secrets/hashes/tokens inside)."""
+    entries = {}
+    presets = load_presets()
+    entries["presets.json"] = json.dumps(
+        {"presets": presets}, ensure_ascii=False, indent=2
+    )
+    key_meta = [_config_key_meta(k) for k in _gateway_state["keys"]]
+    entries["api-keys.json"] = json.dumps(
+        {"keys": key_meta}, ensure_ascii=False, indent=2
+    )
+    settings_payload = {
+        "idle": idle_settings(),
+        "benchmarks": read_json(BENCH_FILE, []) or [],
+        "gateway": {
+            "api_enabled": bool(_gateway_state["api_enabled"]),
+            "require_key": bool(_gateway_state["require_key"]),
+        },
+    }
+    entries["settings.json"] = json.dumps(
+        settings_payload, ensure_ascii=False, indent=2
+    )
+    cfg_count = 0
+    cfg_total = 0
+    try:
+        for root, dirs, names in os.walk(MODEL_CONFIG_DIR, followlinks=False):
+            dirs.sort()
+            names.sort()
+            for fname in names:
+                if not fname.endswith(".json"):
+                    continue
+                if cfg_count >= CONFIG_BACKUP_MAX_FILES:
+                    break
+                full = os.path.join(root, fname)
+                if os.path.islink(full) or not os.path.isfile(full):
+                    continue
+                rel = os.path.relpath(full, MODEL_CONFIG_DIR).replace(os.sep, "/")
+                parts = [p for p in rel.split("/") if p]
+                if not parts or ".." in parts:
+                    continue
+                try:
+                    if os.path.getsize(full) > CONFIG_ARCHIVE_MAX_FILE_BYTES:
+                        continue
+                except OSError:
+                    continue
+                cfg = read_json(full, None)
+                if not isinstance(cfg, dict):
+                    continue
+                text = json.dumps(cfg, ensure_ascii=False, indent=2)
+                size = len(text.encode("utf-8"))
+                if cfg_total + size > CONFIG_ARCHIVE_MAX_TOTAL_BYTES // 2:
+                    continue
+                member = "model-configs/" + "/".join(parts)
+                entries[member] = text
+                cfg_total += size
+                cfg_count += 1
+    except Exception:
+        pass
+    manifest = {
+        "format": "local-ai-config-backup",
+        "version": 1,
+        "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "secrets_included": False,
+        "counts": {
+            "presets": len(presets),
+            "api_keys": len(key_meta),
+            "model_configs": cfg_count,
+        },
+        "files": ["manifest.json"] + sorted(entries),
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        for name in sorted(entries):
+            zf.writestr(name, entries[name])
+    return buf.getvalue(), manifest
+
+
+def restore_config_zip(raw: bytes):
+    """Validate and apply a config backup .zip; key hashes/tokens never change."""
+    if not isinstance(raw, (bytes, bytearray)) or not raw:
+        raise ValueError("ไม่มีไฟล์ zip")
+    if len(raw) > CONFIG_BACKUP_MAX_BYTES:
+        raise ValueError("ไฟล์ backup ใหญ่เกินกำหนด")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw), "r")
+    except zipfile.BadZipFile:
+        raise ValueError("ไฟล์ .zip ไม่ถูกต้อง")
+    except Exception as e:
+        raise ValueError(f"อ่านไฟล์ .zip ไม่ได้: {e}")
+    entries = {}
+    total = 0
+    allowed_names = {
+        "manifest.json",
+        "presets.json",
+        "api-keys.json",
+        "settings.json",
+    }
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > CONFIG_ARCHIVE_MAX_ENTRIES:
+            raise ValueError("ไฟล์ zip มีจำนวนไฟล์มากเกินกำหนด")
+        for info in infos:
+            if info.is_dir():
+                continue
+            rel = _safe_zip_member_name(info.filename)
+            if rel not in allowed_names and not (
+                rel.startswith("model-configs/") and rel.endswith(".json")
+            ):
+                continue
+            if info.file_size > CONFIG_ARCHIVE_MAX_FILE_BYTES:
+                raise ValueError(f"ไฟล์ใน zip ใหญ่เกินกำหนด: {rel}")
+            total += int(info.file_size or 0)
+            if total > CONFIG_ARCHIVE_MAX_TOTAL_BYTES:
+                raise ValueError("ข้อมูลใน zip ใหญ่เกินกำหนด")
+            try:
+                entries[rel] = zf.read(info)
+            except Exception:
+                raise ValueError(f"อ่านไฟล์ใน zip ไม่สำเร็จ: {rel}")
+    manifest_raw = entries.get("manifest.json")
+    if not manifest_raw:
+        raise ValueError("ไม่พบ manifest.json ในไฟล์ backup")
+    try:
+        manifest = json.loads(manifest_raw.decode("utf-8"))
+    except Exception:
+        raise ValueError("manifest.json ไม่ถูกต้อง")
+    if not isinstance(manifest, dict) or manifest.get("format") != "local-ai-config-backup":
+        raise ValueError("ไม่ใช่ไฟล์ Config Backup ของแดชบอร์ดนี้")
+    try:
+        version = int(manifest.get("version") or 0)
+    except Exception:
+        version = 0
+    if version != 1:
+        raise ValueError("ไม่รองรับเวอร์ชันไฟล์ backup นี้")
+
+    # ---- validate everything before applying any changes ----
+    parsed_presets = None
+    if "presets.json" in entries:
+        try:
+            pdata = json.loads(entries["presets.json"].decode("utf-8"))
+        except Exception:
+            raise ValueError("presets.json ไม่ถูกต้อง")
+        plist = pdata.get("presets") if isinstance(pdata, dict) else pdata
+        if not isinstance(plist, list):
+            raise ValueError("presets.json ต้องมีรายการ presets")
+        if len(plist) > CONFIG_RESTORE_MAX_PRESETS:
+            raise ValueError("presets ในไฟล์ backup มากเกินกำหนด")
+        parsed_presets = []
+        used = set()
+        for item in plist:
+            if not isinstance(item, dict):
+                continue
+            p = _clean_preset(item)
+            pid = p.get("id") or ""
+            if not PRESET_ID_RE.match(pid) or pid in used:
+                while True:
+                    pid = "preset_" + secrets.token_hex(4)
+                    if pid not in used:
+                        break
+                p["id"] = pid
+            used.add(pid)
+            parsed_presets.append(p)
+
+    base = os.path.realpath(MODEL_CONFIG_DIR)
+    parsed_configs = []
+    for rel in sorted(entries):
+        if not rel.startswith("model-configs/"):
+            continue
+        sub = rel[len("model-configs/"):]
+        parts = [p for p in sub.split("/") if p]
+        if not parts or ".." in parts or not parts[-1].endswith(".json"):
+            continue
+        try:
+            cfg = json.loads(entries[rel].decode("utf-8"))
+        except Exception:
+            raise ValueError(f"model-config ไม่ถูกต้อง: {rel}")
+        if not isinstance(cfg, dict):
+            raise ValueError(f"model-config ต้องเป็น object: {rel}")
+        dest = os.path.realpath(os.path.join(MODEL_CONFIG_DIR, *parts))
+        if not dest.startswith(base + os.sep):
+            raise ValueError("path ใน zip ไม่ปลอดภัย")
+        parsed_configs.append((dest, cfg))
+
+    parsed_key_names = None
+    if "api-keys.json" in entries:
+        try:
+            kdata = json.loads(entries["api-keys.json"].decode("utf-8"))
+        except Exception:
+            raise ValueError("api-keys.json ไม่ถูกต้อง")
+        klist = kdata.get("keys") if isinstance(kdata, dict) else kdata
+        if not isinstance(klist, list):
+            raise ValueError("api-keys.json ต้องมีรายการ keys")
+        parsed_key_names = {}
+        for item in klist:
+            if not isinstance(item, dict):
+                continue
+            kid = str(item.get("id") or "").strip()[:80]
+            if not kid:
+                continue
+            nm = str(item.get("name") or "").strip()
+            if nm and len(nm) <= 60 and not re.search(r"[\x00-\x1f\x7f]", nm):
+                parsed_key_names[kid] = nm
+
+    parsed_settings = {}
+    if "settings.json" in entries:
+        try:
+            sdata = json.loads(entries["settings.json"].decode("utf-8"))
+        except Exception:
+            raise ValueError("settings.json ไม่ถูกต้อง")
+        if not isinstance(sdata, dict):
+            raise ValueError("settings.json ต้องเป็น object")
+        idle = sdata.get("idle")
+        if isinstance(idle, dict):
+            parsed_settings["idle"] = idle
+        bench = sdata.get("benchmarks")
+        if isinstance(bench, list):
+            parsed_settings["benchmarks"] = bench[:200]
+        gw = sdata.get("gateway")
+        if isinstance(gw, dict):
+            gw_clean = {}
+            if isinstance(gw.get("api_enabled"), bool):
+                gw_clean["api_enabled"] = gw["api_enabled"]
+            if isinstance(gw.get("require_key"), bool):
+                gw_clean["require_key"] = gw["require_key"]
+            if gw_clean:
+                parsed_settings["gateway"] = gw_clean
+
+    # ---- apply validated changes ----
+    summary = {}
+    if parsed_presets is not None:
+        save_presets(parsed_presets)
+        summary["presets"] = len(parsed_presets)
+    if parsed_configs:
+        for dest, cfg in parsed_configs:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            write_json(dest, cfg)
+        summary["model_configs"] = len(parsed_configs)
+        try:
+            summary["resync"] = resync_llama_swap(reason="config-restore")
+        except Exception as e:
+            summary["resync"] = {"ok": False, "error": str(e)}
+    else:
+        summary["model_configs"] = 0
+
+    gateway_changed = False
+    if parsed_key_names is not None:
+        matched = 0
+        skipped = 0
+        with _state_lock:
+            by_id = {k["id"]: k for k in _gateway_state["keys"]}
+            for kid, nm in parsed_key_names.items():
+                k = by_id.get(kid)
+                if k is None:
+                    skipped += 1
+                    continue
+                matched += 1
+                if k.get("name") != nm:
+                    k["name"] = nm
+                    gateway_changed = True
+        summary["api_keys"] = matched
+        summary["api_keys_skipped"] = skipped
+    if "idle" in parsed_settings:
+        idle = parsed_settings["idle"]
+        save_idle_settings(idle.get("enabled"), idle.get("minutes"))
+        summary["idle"] = True
+    if "benchmarks" in parsed_settings:
+        bench = parsed_settings["benchmarks"]
+        write_json(BENCH_FILE, bench)
+        summary["benchmarks"] = len(bench)
+    if "gateway" in parsed_settings:
+        gw = parsed_settings["gateway"]
+        with _state_lock:
+            for key in ("api_enabled", "require_key"):
+                if key in gw:
+                    _gateway_state[key] = gw[key]
+                    gateway_changed = True
+        summary["gateway"] = True
+    if gateway_changed:
+        save_gateway_state()
     return summary
 
 
@@ -5124,6 +5443,20 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def send_bytes(self, code: int, raw: bytes, ctype: str, extra_headers=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        try:
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def send_text(self, code: int, text: str, ctype="text/plain; charset=utf-8"):
         raw = text.encode("utf-8")
         self.send_response(code)
@@ -5773,6 +6106,43 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def handle_config_restore(self):
+        try:
+            total = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            total = 0
+        if total <= 0:
+            self.send_json(411, {"ok": False, "error": "ต้องการ Content-Length"})
+            return
+        if total > CONFIG_BACKUP_MAX_BYTES:
+            self.close_connection = True
+            self.send_json(413, {"ok": False, "error": "ไฟล์ backup ใหญ่เกินกำหนด"})
+            return
+        buf = bytearray()
+        remaining = total
+        while remaining > 0:
+            chunk = self.rfile.read(min(256 * 1024, remaining))
+            if not chunk:
+                break
+            buf.extend(chunk)
+            remaining -= len(chunk)
+        if remaining > 0:
+            self.close_connection = True
+            self.send_json(400, {"ok": False, "error": "อัปโหลดไม่สมบูรณ์"})
+            return
+        try:
+            summary = restore_config_zip(bytes(buf))
+            log_event(
+                "api",
+                "config zip restore applied: "
+                + json.dumps(summary, ensure_ascii=False)[:400],
+            )
+            self.send_json(200, {"ok": True, "summary": summary})
+        except ValueError as e:
+            self.send_json(400, {"ok": False, "error": str(e)})
+        except Exception as e:
+            self.send_json(500, {"ok": False, "error": str(e)})
 
     def handle_input_upload(self, qs):
         try:
@@ -6871,6 +7241,23 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif path == "/api/backup":
             self.send_json(200, collect_backup())
+        elif path == "/api/config/backup":
+            try:
+                raw, _manifest = build_config_backup_zip()
+                fname = (
+                    "local-ai-config-"
+                    + time.strftime("%Y%m%d-%H%M%S", time.localtime())
+                    + ".zip"
+                )
+                self.send_bytes(
+                    200,
+                    raw,
+                    "application/zip",
+                    {"Content-Disposition": f'attachment; filename="{fname}"'},
+                )
+                log_event("api", "config backup zip exported")
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
         elif path == "/api/hf/search":
             q = (qs.get("q", [""])[0] or "").strip()
             try:
@@ -7236,6 +7623,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/images/input":
             self.handle_input_upload(qs)
+            return
+        if path == "/api/config/restore":
+            self.handle_config_restore()
             return
         body = self.read_body()
         if path == "/api/load":

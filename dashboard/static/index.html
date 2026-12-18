@@ -1042,6 +1042,20 @@
 
     <div class="panel">
       <div class="panel-head wrap">
+        <h2>Config Backup / Restore (.zip)</h2>
+        <span id="configBackupStatus" class="badge">…</span>
+      </div>
+      <p class="muted">รวม Presets, ชื่อ API key, per-model configs, idle/benchmarks และ gateway switches เป็นไฟล์ .zip ก้อนเดียว — ไม่มี token หรือ hash ของคีย์อยู่ภายใน</p>
+      <div class="quick">
+        <button id="configBackupExport" class="btn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg> Backup config .zip</button>
+        <label class="btn ghost" for="configBackupImport"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> Restore config .zip</label>
+        <input id="configBackupImport" type="file" accept="application/zip,.zip" class="hidden">
+      </div>
+      <p class="hint">Restore จะเขียนทับ presets/model settings/benchmarks และคืนชื่อ API key ให้คีย์เดิมที่ id ตรงกัน (คีย์และ token เดิมไม่ถูกเปลี่ยน) — เก็บไฟล์ zip ไว้ในที่ปลอดภัย</p>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head wrap">
         <h2>Open WebUI — สร้างรูปภาพ</h2>
         <span id="owImagesStatus" class="badge">…</span>
       </div>
