@@ -3496,7 +3496,84 @@ OWUI_IMAGE_FIELDS = {
 }
 
 
+class OwuiNotRunningError(RuntimeError):
+    """Open WebUI container is missing or stopped (clean, user-facing error)."""
+
+
+def owui_container_state():
+    try:
+        p = subprocess.run(
+            [
+                DOCKER,
+                "inspect",
+                "-f",
+                "{{.State.Status}}|{{.State.Running}}|{{.State.Health.Status}}",
+                "open-webui",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env={**os.environ, "HOME": HOME},
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {"installed": False, "running": False, "status": "unavailable", "health": None}
+    if p.returncode != 0 or not (p.stdout or "").strip():
+        return {"installed": False, "running": False, "status": "not_installed", "health": None}
+    parts = ((p.stdout or "").strip().splitlines()[0]).split("|")
+    status = (parts[0] or "unknown").strip()
+    running = len(parts) > 1 and (parts[1] or "").strip().lower() == "true"
+    health = (parts[2] or "").strip() if len(parts) > 2 else ""
+    if health == "<nil>":
+        health = ""
+    return {
+        "installed": True,
+        "running": running,
+        "status": "running" if running else ("stopped" if status in ("exited", "created", "dead", "paused") else status),
+        "health": health or None,
+        "docker_status": status,
+    }
+
+
+def _owui_stopped_payload(state=None):
+    st = state if isinstance(state, dict) else owui_container_state()
+    installed = bool(st.get("installed"))
+    running = bool(st.get("running"))
+    if installed and running:
+        return None
+    return {
+        "ok": False,
+        "stopped": True,
+        "installed": installed,
+        "running": False,
+        "status": "stopped" if installed else "not_installed",
+        "error": "Open WebUI: stopped" if installed else "Open WebUI: not installed",
+    }
+
+
+def _clean_owui_error(exc):
+    text = str(exc or "")
+    low = text.lower()
+    if isinstance(exc, OwuiNotRunningError) or any(
+        needle in low
+        for needle in (
+            "is not running",
+            "no such container",
+            "cannot connect to the docker daemon",
+            "error response from daemon",
+            "open-webui: stopped",
+            "open-webui: not installed",
+        )
+    ):
+        return "Open WebUI: stopped"
+    return "Open WebUI: request failed"
+
+
 def docker_exec_python(code, args=None, timeout=30):
+    state = owui_container_state()
+    stopped = _owui_stopped_payload(state)
+    if stopped:
+        raise OwuiNotRunningError(stopped["error"])
     cmd = ["docker", "exec", "open-webui", "python", "-c", code]
     if args:
         cmd += [str(a) for a in args]
@@ -3508,7 +3585,11 @@ def docker_exec_python(code, args=None, timeout=30):
         env={**os.environ, "HOME": HOME},
     )
     if p.returncode != 0:
-        raise RuntimeError(((p.stdout or "") + (p.stderr or "")).strip()[-2000:])
+        raw = ((p.stdout or "") + (p.stderr or "")).strip()[-2000:]
+        low = raw.lower()
+        if "is not running" in low or "no such container" in low:
+            raise OwuiNotRunningError("Open WebUI: stopped")
+        raise RuntimeError(_clean_owui_error(raw))
     return (p.stdout or "").strip()
 
 
@@ -7250,6 +7331,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(500, {"ok": False, "error": str(e)})
 
     def handle_sync_openwebui_images(self):
+        stopped = _owui_stopped_payload()
+        if stopped:
+            self.send_json(409, stopped)
+            return
         models = list_image_models()
         if not models:
             self.send_json(400, {"ok": False, "error": "no image models found"})
@@ -7463,7 +7548,10 @@ class Handler(BaseHTTPRequestHandler):
                 env={**os.environ, "HOME": HOME},
             )
             if p.returncode != 0:
-                raise RuntimeError((p.stdout or "") + (p.stderr or ""))
+                raw = (p.stdout or "") + (p.stderr or "")
+                if "is not running" in raw.lower() or "no such container" in raw.lower():
+                    raise OwuiNotRunningError("Open WebUI: stopped")
+                raise RuntimeError(_clean_owui_error(raw))
             subprocess.run(
                 ["docker", "restart", "open-webui"],
                 capture_output=True,
@@ -7482,8 +7570,10 @@ class Handler(BaseHTTPRequestHandler):
                     "note": "Open WebUI restarted to apply image settings",
                 },
             )
+        except OwuiNotRunningError as e:
+            self.send_json(409, {**_owui_stopped_payload(), "error": _clean_owui_error(e)})
         except Exception as e:
-            self.send_json(500, {"ok": False, "error": str(e)})
+            self.send_json(503, {"ok": False, "error": _clean_owui_error(e)})
     def gateway_auth(self, need_scope="chat"):
         if not _gateway_state["api_enabled"]:
             self.send_json(503, {"error": "API gateway is disabled in the dashboard"})
@@ -8251,19 +8341,41 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/service/comfyui/status":
             self.send_json(200, self.comfy_service_status())
         elif path == "/api/settings/openwebui-images":
-            try:
-                values = owui_read_image_settings()
-                self.send_json(
-                    200,
-                    {
-                        "ok": True,
-                        "models": [m["id"] for m in list_image_models()],
-                        "connection_id": "comfyui-local",
-                        "values": values,
-                    },
-                )
-            except Exception as e:
-                self.send_json(500, {"ok": False, "error": str(e)})
+            state = owui_container_state()
+            stopped = _owui_stopped_payload(state)
+            if stopped:
+                self.send_json(200, {**stopped, "values": {}, "models": []})
+            else:
+                try:
+                    values = owui_read_image_settings()
+                    self.send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "installed": True,
+                            "running": True,
+                            "status": "running",
+                            "models": [m["id"] for m in list_image_models()],
+                            "connection_id": "comfyui-local",
+                            "values": values,
+                        },
+                    )
+                except OwuiNotRunningError as e:
+                    self.send_json(200, {**_owui_stopped_payload(), "error": _clean_owui_error(e), "values": {}, "models": []})
+                except Exception as e:
+                    self.send_json(
+                        503,
+                        {
+                            "ok": False,
+                            "stopped": False,
+                            "installed": True,
+                            "running": False,
+                            "status": "unavailable",
+                            "error": _clean_owui_error(e),
+                            "values": {},
+                            "models": [],
+                        },
+                    )
         elif path == "/api/settings/system":
             self.send_json(200, system_settings())
         elif path == "/api/system/update/status":
@@ -8586,7 +8698,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/service/comfyui/restart":
             self.handle_comfy_service("restart")
         elif path == "/api/service/restart-openwebui":
-            self.handle_service_restart_named("open-webui")
+            self.handle_service_restart_named("open-webui", action="restart")
+        elif path == "/api/service/start-openwebui":
+            self.handle_service_restart_named("open-webui", action="start")
         elif path == "/api/components/install":
             component = str(body.get("component") or "").strip().lower()
             if body.get("confirm") is not True:
@@ -9530,45 +9644,86 @@ class Handler(BaseHTTPRequestHandler):
             },
         )
 
-    def handle_service_restart_named(self, name):
+    def handle_service_restart_named(self, name, action="restart"):
         env = {**os.environ, "HOME": HOME}
         try:
             if name == "open-webui":
+                state = owui_container_state()
+                if not state.get("installed"):
+                    self.send_json(
+                        404,
+                        {
+                            "ok": False,
+                            "installed": False,
+                            "running": False,
+                            "status": "not_installed",
+                            "error": "Open WebUI: not installed",
+                        },
+                    )
+                    return
+                act = "start" if action == "start" else "restart"
+                if act == "start" and state.get("running"):
+                    self.send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "action": act,
+                            "installed": True,
+                            "running": True,
+                            "healthy": True,
+                            "already_running": True,
+                            "status": "running",
+                        },
+                    )
+                    return
                 p = subprocess.run(
-                    ["docker", "restart", "open-webui"],
+                    ["docker", act, "open-webui"],
                     capture_output=True,
                     text=True,
                     timeout=120,
                     env=env,
                 )
-                # wait for health
-                healthy = False
-                for _ in range(40):
-                    q = subprocess.run(
-                        [
-                            "docker",
-                            "inspect",
-                            "-f",
-                            "{{.State.Health.Status}}",
-                            "open-webui",
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=15,
-                        env=env,
+                if p.returncode != 0:
+                    self.send_json(
+                        500,
+                        {
+                            "ok": False,
+                            "action": act,
+                            "installed": True,
+                            "running": False,
+                            "healthy": False,
+                            "status": "stopped",
+                            "error": f"Open WebUI: {act} failed",
+                        },
                     )
-                    if (q.stdout or "").strip() == "healthy":
+                    return
+                # wait for container running/healthy
+                healthy = False
+                running = False
+                for _ in range(40):
+                    st = owui_container_state()
+                    running = bool(st.get("running"))
+                    if running and st.get("health") == "healthy":
                         healthy = True
                         break
+                    if running and not st.get("health"):
+                        # Container without a healthcheck: confirm HTTP is up.
+                        code, _data = http_json("GET", OPENWEBUI_URL + "/health", timeout=2)
+                        if code:
+                            healthy = True
+                            break
                     time.sleep(2)
+                ok = bool(running)
                 self.send_json(
-                    200 if p.returncode == 0 else 500,
+                    200 if ok else 500,
                     {
-                        "ok": p.returncode == 0,
+                        "ok": ok,
+                        "action": act,
+                        "installed": True,
+                        "running": running,
                         "healthy": healthy,
-                        "output": ANSI.sub(
-                            "", (p.stdout or "") + (p.stderr or "")
-                        ).strip()[-2000:],
+                        "status": "running" if running else "stopped",
+                        "error": None if ok else "Open WebUI: still stopped",
                     },
                 )
                 return
@@ -9626,6 +9781,10 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def handle_settings_openwebui_images(self, body):
+        stopped = _owui_stopped_payload()
+        if stopped:
+            self.send_json(409, stopped)
+            return
         try:
             models = [m["id"] for m in list_image_models()]
             updates = {}
@@ -9694,8 +9853,16 @@ class Handler(BaseHTTPRequestHandler):
             )
         except ValueError as e:
             self.send_json(400, {"ok": False, "error": str(e)})
+        except OwuiNotRunningError as e:
+            self.send_json(
+                409,
+                {
+                    **_owui_stopped_payload(),
+                    "error": _clean_owui_error(e),
+                },
+            )
         except Exception as e:
-            self.send_json(500, {"ok": False, "error": str(e)})
+            self.send_json(503, {"ok": False, "error": _clean_owui_error(e)})
 
     def handle_chat(self, qs=None):
         body = self.read_body()

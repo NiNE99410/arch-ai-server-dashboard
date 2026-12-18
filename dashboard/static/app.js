@@ -5163,9 +5163,19 @@
     $("imgSync").textContent = "กำลังซิงก์…";
     try {
       const res = await api("/api/images/sync-openwebui", { method: "POST", body: "{}" });
+      if (res && res.stopped) {
+        toast("Open WebUI หยุดอยู่ — กด Start Open WebUI ก่อน", true);
+        loadOwImageSettings();
+        return;
+      }
       toast(`ซิงก์ Open WebUI แล้ว · ${res.models?.length || 0} โมเดล`);
     } catch (e) {
-      toast(`ซิงก์ไม่สำเร็จ: ${e.message}`, true);
+      if (e.body && e.body.stopped) {
+        toast("Open WebUI หยุดอยู่ — กด Start Open WebUI ก่อน", true);
+        loadOwImageSettings();
+      } else {
+        toast(`ซิงก์ไม่สำเร็จ: ${cleanOwuiError(e.message, e.body)}`, true);
+      }
     } finally {
       $("imgSync").disabled = false;
       $("imgSync").textContent = "ซิงก์กับ Open WebUI";
@@ -5699,9 +5709,39 @@
     }
   }
 
+  function cleanOwuiError(msg, body) {
+    if (body && body.stopped) return body.error || "Open WebUI: stopped";
+    const text = String(msg || "");
+    if (/error response from daemon|is not running|no such container|cannot connect to the docker daemon|docker:/i.test(text)) {
+      return "Open WebUI: stopped";
+    }
+    return text || "Open WebUI: unavailable";
+  }
+
+  function setOwuiRunningState(running, installed = true) {
+    const startBtn = $("startOwuiBtn");
+    const restartBtn = $("restartOwuiBtn");
+    const saveBtn = $("saveOwImages");
+    const syncBtn = $("syncOwImages");
+    if (startBtn) startBtn.disabled = !installed || running;
+    if (restartBtn) restartBtn.disabled = !installed;
+    if (saveBtn) saveBtn.disabled = !running;
+    if (syncBtn) syncBtn.disabled = !running;
+  }
+
   async function loadOwImageSettings() {
     try {
       const res = await api("/api/settings/openwebui-images");
+      if (res && (res.stopped || res.ok === false)) {
+        const installed = res.installed !== false;
+        setBadge(
+          $("owImagesStatus"),
+          installed ? "Open WebUI: stopped" : "Open WebUI: not installed",
+          installed ? "warn" : "down",
+        );
+        setOwuiRunningState(false, installed);
+        return;
+      }
       const v = res.values || {};
       $("setOwEnable").checked = !!v.enable;
       $("setOwPromptEnable").checked = !!v.prompt_enable;
@@ -5730,8 +5770,16 @@
         size.value = v.size;
       }
       setBadge($("owImagesStatus"), "โหลดแล้ว", "up");
+      setOwuiRunningState(true, true);
     } catch (e) {
-      setBadge($("owImagesStatus"), `โหลดไม่ได้: ${e.message}`, "down");
+      const clean = cleanOwuiError(e.message, e.body);
+      if (clean === "Open WebUI: stopped" || clean === "Open WebUI: not installed") {
+        const installed = clean !== "Open WebUI: not installed";
+        setBadge($("owImagesStatus"), clean, installed ? "warn" : "down");
+        setOwuiRunningState(false, installed);
+      } else {
+        setBadge($("owImagesStatus"), `โหลดไม่ได้: ${clean}`, "down");
+      }
     }
   }
 
@@ -5750,7 +5798,12 @@
       toast("บันทึกการตั้งค่ารูปภาพ Open WebUI แล้ว");
       loadOwImageSettings();
     } catch (e) {
-      toast(`บันทึกไม่สำเร็จ: ${e.message}`, true);
+      const clean = cleanOwuiError(e.message, e.body);
+      if (e.body && e.body.stopped) {
+        setBadge($("owImagesStatus"), e.body.installed === false ? "Open WebUI: not installed" : "Open WebUI: stopped", e.body.installed === false ? "down" : "warn");
+        setOwuiRunningState(false, e.body.installed !== false);
+      }
+      toast(`บันทึกไม่สำเร็จ: ${clean}`, true);
     }
   }
 
@@ -6081,8 +6134,16 @@
       put("installLlamaBadge", "installLlamaNote", false, "ตรวจไม่ได้", "สถานะ llama-swap อ่านไม่ได้", "warn");
     }
 
-    if (owuiRes.status === "fulfilled" && owuiRes.value && owuiRes.value.ok !== false) {
-      put("installOpenwebuiBadge", "installOpenwebuiNote", true, "ติดตั้งแล้ว", "เชื่อมต่อ Open WebUI ได้ · ซิงก์โมเดลภาพได้");
+    if (owuiRes.status === "fulfilled" && owuiRes.value) {
+      const ow = owuiRes.value;
+      const owInstalled = !!(ow.ok || ow.installed || ow.stopped);
+      if (ow.ok) {
+        put("installOpenwebuiBadge", "installOpenwebuiNote", true, "ติดตั้งแล้ว", "เชื่อมต่อ Open WebUI ได้ · ซิงก์โมเดลภาพได้");
+      } else if (owInstalled) {
+        put("installOpenwebuiBadge", "installOpenwebuiNote", true, "ติดตั้งแล้ว (หยุดอยู่)", "container หยุดอยู่ — กด Start Open WebUI", "warn");
+      } else {
+        put("installOpenwebuiBadge", "installOpenwebuiNote", false, "ไม่ได้ติดตั้ง", "optional — ติดตั้งด้วย --with-openwebui", "warn");
+      }
     } else {
       put("installOpenwebuiBadge", "installOpenwebuiNote", false, "ไม่ได้ติดตั้ง", "optional — ติดตั้งด้วย --with-openwebui", "warn");
     }
@@ -6664,17 +6725,42 @@
     }
   }
 
+  async function openWebuiAction(action) {
+    const verb = action === "start" ? "Start" : "Restart";
+    if (!confirm(`${verb} Open WebUI?`)) return;
+    const path = action === "start" ? "/api/service/start-openwebui" : "/api/service/restart-openwebui";
+    toast(`กำลัง ${verb.toLowerCase()} Open WebUI…`);
+    setOwuiRunningState(false, true);
+    try {
+      const res = await api(path, { method: "POST", body: "{}" });
+      toast(res.ok ? `${verb} Open WebUI แล้ว` : `${verb} Open WebUI ไม่สำเร็จ`, !res.ok);
+      setTimeout(() => {
+        loadOwImageSettings();
+        loadSystemSettings();
+        refreshStatus();
+      }, 3000);
+    } catch (e) {
+      const clean = cleanOwuiError(e.message, e.body);
+      toast(`${verb} Open WebUI ไม่สำเร็จ: ${clean}`, true);
+      loadOwImageSettings();
+    }
+  }
+
   async function restartService(name) {
-    const label = name === "open-webui" ? "Open WebUI" : "ComfyUI";
+    if (name === "open-webui") {
+      await openWebuiAction("restart");
+      return;
+    }
+    const label = "ComfyUI";
     if (!confirm(`Restart ${label}?`)) return;
-    const path = name === "open-webui" ? "/api/service/restart-openwebui" : "/api/service/restart-comfyui";
+    const path = "/api/service/restart-comfyui";
     toast(`กำลัง restart ${label}…`);
     try {
       const res = await api(path, { method: "POST", body: "{}" });
       toast(res.ok ? `Restart ${label} แล้ว` : `Restart ${label} ไม่สำเร็จ`, !res.ok);
       setTimeout(() => {
-        if (name === "open-webui") loadOwImageSettings();
-        else { loadComfySettings(); loadComfyStatus(true); }
+        loadComfySettings();
+        loadComfyStatus(true);
         loadSystemSettings();
         refreshStatus();
       }, 3000);
@@ -7698,6 +7784,7 @@
     $("componentsJobHide")?.addEventListener("click", () => $("componentsJobBox")?.classList.add("hidden"));
     $("saveOwImages").addEventListener("click", saveOwImageSettings);
     $("syncOwImages").addEventListener("click", async () => { await syncOpenWebUI(); loadOwImageSettings(); loadComfySettings(); });
+    $("startOwuiBtn")?.addEventListener("click", () => openWebuiAction("start"));
     $("restartOwuiBtn").addEventListener("click", () => restartService("open-webui"));
     $("comfyRefreshBtn").addEventListener("click", () => { loadComfySettings(); loadImageModels(); loadComfyStatus(true); });
     $("comfyFreeBtn").addEventListener("click", async () => { await freeImageVram(); loadComfySettings(); });
