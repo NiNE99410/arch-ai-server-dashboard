@@ -3693,6 +3693,22 @@ def build_flux3_workflow(opts):
     return wf
 
 
+def loaded_model_ids():
+    """IDs of models currently loaded in llama-swap (for memory swaps)."""
+    try:
+        _code, items, _raw = llama_running(timeout=2)
+    except Exception:
+        return []
+    out = []
+    for r in items if isinstance(items, list) else []:
+        if not isinstance(r, dict):
+            continue
+        mid = str(r.get("model") or r.get("id") or "")
+        if mid and mid not in out:
+            out.append(mid)
+    return out
+
+
 def comfy_generate(opts):
     client_id = secrets.token_hex(16)
     builder = build_flux3_workflow if opts.get("arch") == "flux3" else build_comfy_workflow
@@ -5815,13 +5831,71 @@ class Handler(BaseHTTPRequestHandler):
                 "sampler": sampler,
                 "scheduler": scheduler,
             }
+            # memory guard: check VRAM/RAM before loading the image model
+            # alongside any currently loaded chat model (swap-load or warn).
+            file_sizes = []
+            for kind, name in (
+                ("checkpoint", model),
+                ("unet", unet),
+                ("text_encoder", text_encoder),
+                ("vae", vae),
+                ("lora", lora),
+            ):
+                if not name:
+                    continue
+                try:
+                    file_sizes.append(os.path.getsize(_find_component(kind, name)))
+                except (OSError, ValueError):
+                    pass
+            est = core.image_memory_estimate_bytes(arch, file_sizes, n)
+            try:
+                memory = core.evaluate_image_memory(
+                    needed_bytes=est["peak_bytes"],
+                    gpu_list=gpu_info,
+                    mem=mem_info,
+                    loaded_models=loaded_model_ids(),
+                    auto_unload=bool(body.get("auto_unload")),
+                    unload_fn=unload_all_models,
+                    reread_fn=invalidate_status_cache,
+                )
+            except core.MemoryInsufficient as e:
+                report = e.payload if isinstance(e.payload, dict) else {}
+                can_swap = bool(report.get("can_swap"))
+                log_event(
+                    "model",
+                    f"image generation blocked: {report.get('error') or e}",
+                    "WARNING",
+                )
+                payload = {
+                    "ok": False,
+                    "error": str(report.get("error") or e),
+                    "action": report.get("action") or ("need_swap" if can_swap else "error"),
+                    "can_swap": can_swap,
+                    "needs_confirmation": can_swap,
+                    "estimate": est,
+                    "memory": report,
+                }
+                if can_swap:
+                    payload["hint"] = (
+                        "มีโมเดลแชตโหลดอยู่ — ส่ง auto_unload=true "
+                        "เพื่อสลับโหลด (unload) ก่อนสร้างรูป"
+                    )
+                self.send_json(409 if can_swap else 507, payload)
+                return
             entry = comfy_generate(opts)
+            log_event(
+                "model",
+                f"image generated arch={arch} model={opts.get('model')} "
+                f"{width}x{height} n={n} files={len(entry.get('files') or [])}",
+            )
             self.send_json(
                 200,
                 {
                     "ok": True,
                     **entry,
                     "urls": ["/api/images/file/" + quote(f) for f in entry["files"]],
+                    "estimate": est,
+                    "memory": memory,
                 },
             )
         except (ValueError, RuntimeError, TimeoutError) as e:
@@ -6713,6 +6787,30 @@ class Handler(BaseHTTPRequestHandler):
                 if files:
                     items.append({**entry, "files": files})
             self.send_json(200, {"items": items})
+        elif path == "/api/images/library/stats":
+            self.send_json(
+                200,
+                core.library_stats(read_json(IMAGE_INDEX, []) or [], IMAGE_DIR),
+            )
+        elif path == "/api/images/library":
+            def qint(name, default, lo, hi):
+                try:
+                    v = int(qs.get(name, [str(default)])[0])
+                except Exception:
+                    v = default
+                return max(lo, min(hi, v))
+
+            self.send_json(
+                200,
+                core.library_items(
+                    read_json(IMAGE_INDEX, []) or [],
+                    IMAGE_DIR,
+                    limit=qint("limit", 24, 1, 100),
+                    offset=qint("offset", 0, 0, 1_000_000),
+                    q=(qs.get("q", [""])[0] or "")[:200],
+                    model=(qs.get("model", [""])[0] or "")[:200],
+                ),
+            )
         elif path.startswith("/api/images/file/"):
             self.serve_image_file(path[len("/api/images/file/"):])
         elif path == "/api/rgb":
