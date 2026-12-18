@@ -2276,11 +2276,17 @@
     const backendCaps = res.backend_capabilities || {};
     const backend = res.backend === "strata" || backendCaps.backend === "strata" ? "strata" : "llama-swap";
     const strataPort = res.strata_port ?? backendCaps.strata_port ?? backendCaps.strata_default_port ?? 8080;
+    const strataProfile = res.strata_profile ?? backendCaps.strata_profile ?? "";
     if ($("msBackend")) $("msBackend").value = backend;
     if ($("msStrataPort")) $("msStrataPort").value = strataPort ?? "";
+    if ($("msStrataProfile")) $("msStrataProfile").value = strataProfile ?? "";
     state.msBackend = {
       caps: backendCaps,
-      original: { backend, port: Number(strataPort) || null },
+      original: {
+        backend,
+        port: Number(strataPort) || null,
+        profile: String(strataProfile || "").trim(),
+      },
     };
     updateMsBackendUi();
     const modelKey = $("msModelKey").value;
@@ -2321,6 +2327,12 @@
     updateMsLoadPreview();
   }
 
+  function shellArg(value) {
+    const text = String(value ?? "");
+    if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(text)) return text;
+    return `'${text.replace(/'/g, `'\\''`)}'`;
+  }
+
   function updateMsBackendUi() {
     const sel = $("msBackend");
     if (!sel) return;
@@ -2342,6 +2354,14 @@
     }
     const portField = $("msStrataPortField");
     if (portField) portField.classList.toggle("hidden", backend !== "strata");
+    const profileField = $("msStrataProfileField");
+    if (profileField) profileField.classList.toggle("hidden", backend !== "strata");
+    const profileInput = $("msStrataProfile");
+    const profileRaw = profileInput ? profileInput.value.trim() : "";
+    const origProfile = String(
+      (state.msBackend && state.msBackend.original && state.msBackend.original.profile) || ""
+    );
+    const profileChanged = profileRaw !== origProfile;
     const portInput = $("msStrataPort");
     const portRaw = portInput ? portInput.value.trim() : "";
     const portForPlan = portRaw || String(caps.strata_default_port || caps.strata_port || 8080);
@@ -2350,9 +2370,22 @@
       ? String(caps.strata_url)
       : String(caps.strata_url || "http://127.0.0.1:8080").replace(/:\d+$/, `:${portForPlan}`);
     const plan = caps.strata_plan && typeof caps.strata_plan === "object" ? caps.strata_plan : {};
+    const planProfileOk = plan.profile_ok !== false;
+    const profileError = String(plan.profile_error || caps.strata_profile_error || "");
+    const resolvedProfile = plan.strata_profile_resolved || caps.strata_profile_resolved || "";
+    const resolvedPath = plan.profile_resolved_path || "";
+    const profileKind = plan.profile_kind || "";
     let cmd = caps.strata_command || plan.command || "";
     if (!cmd && Array.isArray(plan.argv)) cmd = plan.argv.join(" ");
-    if (cmd && !running && /^\d+$/.test(portForPlan)) cmd = cmd.replace(/--port\s+\d+/, `--port ${portForPlan}`);
+    if (plan.profile_ok === false) cmd = "";
+    if (profileChanged && backend === "strata") {
+      cmd = profileRaw
+        ? `${shellArg(plan.binary || "strata")} serve --profile ${shellArg(profileRaw)} --port ${portForPlan}`
+        : "";
+    }
+    if (cmd && !running && /^\d+$/.test(portForPlan) && !profileChanged) {
+      cmd = cmd.replace(/--port\s+\d+/, `--port ${portForPlan}`);
+    }
     const hintEl = $("msBackendHint");
     if (hintEl) {
       hintEl.classList.toggle("hidden", !supported);
@@ -2361,9 +2394,13 @@
       } else if (!installed) {
         hintEl.textContent = "ยังไม่ได้ติดตั้ง Strata — ติดตั้งได้จากแผง Components หรือ ./install.sh --with-strata";
       } else if (backend === "strata" && !running) {
-        hintEl.textContent = caps.strata_error
-          ? String(caps.strata_error)
-          : `Strata ยังไม่ทำงานที่ ${baseUrl || "?"} — เริ่มด้วยคำสั่งด้านล่าง (แยกพอร์ตจาก llama-swap)`;
+        if (planProfileOk === false && !profileChanged) {
+          hintEl.textContent = profileError || "ไม่พบ profile ของ Strata สำหรับโมเดลนี้";
+        } else if (caps.strata_error) {
+          hintEl.textContent = String(caps.strata_error);
+        } else {
+          hintEl.textContent = `Strata ยังไม่ทำงานที่ ${baseUrl || "?"} — เริ่มด้วยคำสั่งด้านล่าง (แยกพอร์ตจาก llama-swap)`;
+        }
       } else if (backend === "strata") {
         const meta = [];
         if (caps.strata_external) meta.push("external");
@@ -2374,6 +2411,27 @@
       } else {
         hintEl.textContent = `Strata พร้อมใช้งาน (พอร์ตแยก ${effectivePort}) — เลือก Strata เพื่อใช้ backend นี้`;
       }
+    }
+    const profileHintEl = $("msStrataProfileHint");
+    if (profileHintEl) {
+      let ptext = "";
+      if (backend === "strata" && installed) {
+        if (profileChanged) {
+          ptext = profileRaw
+            ? "Profile ใหม่จะถูกตรวจสอบหลังกดบันทึก"
+            : "เว้นว่างเพื่อค้นหา run config ของ Strata อัตโนมัติหลังกดบันทึก";
+        } else if (planProfileOk === false && profileError) {
+          const searched = Array.isArray(plan.profiles_searched) ? plan.profiles_searched : [];
+          ptext = searched.length ? `ค้นหา run config ใน: ${searched.join(", ")}` : "";
+        } else if (resolvedProfile) {
+          const bits = [];
+          if (resolvedPath) bits.push(resolvedPath);
+          if (profileKind) bits.push(profileKind);
+          ptext = `Profile: ${resolvedProfile}${bits.length ? ` · ${bits.join(" · ")}` : ""}`;
+        }
+      }
+      profileHintEl.textContent = ptext;
+      profileHintEl.classList.toggle("hidden", !ptext);
     }
     const planEl = $("msBackendPlan");
     if (planEl) planEl.textContent = backend === "strata" ? cmd : "";
@@ -2497,6 +2555,10 @@
     const origPort = backendOrig.port == null ? null : Number(backendOrig.port);
     const portChanged = backend === "strata" && strataPort !== null && strataPort !== origPort;
     const backendChanged = backend !== origBackend || portChanged;
+    const profileEl = $("msStrataProfile");
+    const profileRaw = profileEl ? profileEl.value.trim() : "";
+    const origProfile = String(backendOrig.profile || "");
+    const profileChanged = profileRaw !== origProfile;
 
     $("msSave").disabled = true;
     $("msSave").textContent = "กำลังบันทึก…";
@@ -2507,6 +2569,7 @@
         reqBody.backend = backend;
         if (backend === "strata" && strataPort !== null) reqBody.strata_port = strataPort;
       }
+      if (profileChanged) reqBody.strata_profile = profileRaw;
       const res = await api("/api/model-settings", {
         method: "POST",
         body: JSON.stringify(reqBody),
@@ -2520,16 +2583,28 @@
         flags: res.flags || null,
         backend: res.backend || null,
         strata_port: res.strata_port ?? null,
+        strata_profile: res.strata_profile ?? null,
+        strata_profile_resolved: res.strata_profile_resolved ?? null,
+        strata_profile_error: res.strata_profile_error ?? null,
         resync: res.resync || null,
       }, null, 2);
       out.classList.remove("hidden");
       const hasLoadChanges = Object.keys(loadPayload).length > 0;
-      if (hasLoadChanges || backendChanged) await refreshModels();
+      if (hasLoadChanges || backendChanged || profileChanged) await refreshModels();
       if (hasLoadChanges) {
         notifyLoadResync(res, "บันทึกค่าการโหลดโมเดลแล้ว");
+      } else if (profileChanged) {
+        if (res.strata_profile_error) {
+          toast(`บันทึก Strata profile แล้ว แต่ยังใช้ไม่ได้: ${res.strata_profile_error}`, true);
+        } else {
+          toast(`บันทึก Strata profile แล้ว${res.strata_profile_resolved ? ` (${res.strata_profile_resolved})` : ""}`);
+        }
       } else if (backendChanged) {
         if (backend === "strata") {
           toast(`บันทึก backend เป็น Strata (พอร์ต ${res.strata_port || strataPort}) แล้ว — แชทของโมเดลนี้จะส่งไป Strata โดยไม่โหลดผ่าน llama-swap`);
+          if (res.strata_profile_error) {
+            toast(`Strata profile ยังใช้ไม่ได้: ${res.strata_profile_error}`, true);
+          }
         } else {
           toast("บันทึก backend เป็น llama-swap แล้ว — llama-swap โหลดโมเดลนี้ตามปกติ");
         }
@@ -8117,6 +8192,7 @@
     $("msForm").addEventListener("submit", saveModelSettings);
     $("msBackend")?.addEventListener("change", updateMsBackendUi);
     $("msStrataPort")?.addEventListener("input", updateMsBackendUi);
+    $("msStrataProfile")?.addEventListener("input", updateMsBackendUi);
     $("msClose").addEventListener("click", closeModelSettings);
     $("msCancel").addEventListener("click", closeModelSettings);
     $("msReload").addEventListener("click", loadModelSettings);

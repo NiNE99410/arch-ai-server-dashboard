@@ -4059,6 +4059,579 @@ def _url_port(url: str, default: int) -> int:
         return int(default)
 
 
+STRATA_PROFILE_NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
+STRATA_OVERRIDE_KEYS = frozenset(
+    {
+        "host",
+        "port",
+        "parallel",
+        "batch_groups",
+        "max_queue",
+        "queue_timeout",
+        "offline",
+        "batch_telemetry",
+    }
+)
+
+
+def _strata_expand_path(raw) -> str:
+    """Expand ~ against the Dashboard HOME (not the process user's HOME)."""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if s == "~":
+        return os.path.normpath(HOME)
+    if s.startswith("~/") or s.startswith("~\\"):
+        return os.path.normpath(os.path.join(HOME, s[2:]))
+    if os.path.isabs(s):
+        return os.path.normpath(s)
+    return os.path.normpath(os.path.join(HOME, s))
+
+
+def _strata_config_base() -> str:
+    xdg = str(env("XDG_CONFIG_HOME") or "").strip()
+    if xdg:
+        return _strata_expand_path(xdg)
+    return os.path.join(HOME, ".config")
+
+
+def _strata_path_like(ref: str) -> bool:
+    s = str(ref or "").strip()
+    return bool(
+        s
+        and (
+            s.lower().endswith(".json")
+            or s.startswith("/")
+            or s.startswith("~")
+            or "/" in s
+            or "\\" in s
+        )
+    )
+
+
+def _strata_load_json_bounded(path: str):
+    try:
+        with open(path, "rb") as stream:
+            raw = stream.read(1024 * 1024 + 1)
+    except OSError:
+        return None, "unreadable"
+    if len(raw) > 1024 * 1024:
+        return None, "too_large"
+    try:
+        if raw.startswith(b"\xef\xbb\xbf"):
+            raw = raw[3:]
+        return json.loads(raw.decode("utf-8")), None
+    except (UnicodeError, ValueError):
+        return None, "invalid"
+
+
+def _strata_validate_run_config(path: str):
+    if not path or not os.path.exists(path):
+        return None, "missing"
+    if not os.path.isfile(path):
+        return None, "invalid"
+    cfg, err = _strata_load_json_bounded(path)
+    if err or not isinstance(cfg, dict):
+        return None, "invalid"
+    if not isinstance(cfg.get("args"), list) or not all(
+        isinstance(arg, str) for arg in cfg.get("args") or []
+    ):
+        return None, "invalid"
+    for key in ("exe", "tokenizer"):
+        if not isinstance(cfg.get(key), str) or not cfg.get(key):
+            return None, "invalid"
+    return cfg, None
+
+
+def _strata_validate_saved_profile(name: str, path: str):
+    if not os.path.isfile(path):
+        return None, "missing"
+    value, err = _strata_load_json_bounded(path)
+    if err or not isinstance(value, dict):
+        return None, "invalid"
+    allowed = {"schema_version", "id", "source_config", "overrides", "hand_set"}
+    if not {"schema_version", "id", "source_config", "overrides"} <= set(value):
+        return None, "invalid"
+    if set(value) - allowed:
+        return None, "invalid"
+    if type(value.get("schema_version")) is not int or value.get("schema_version") != 1:
+        return None, "invalid"
+    if not isinstance(value.get("id"), str) or value.get("id") != name:
+        return None, "invalid"
+    if not STRATA_PROFILE_NAME_RE.fullmatch(value.get("id") or ""):
+        return None, "invalid"
+    source = value.get("source_config")
+    if not isinstance(source, str) or not os.path.isabs(source):
+        return None, "invalid"
+    overrides = value.get("overrides")
+    if not isinstance(overrides, dict) or (set(overrides) - STRATA_OVERRIDE_KEYS):
+        return None, "invalid"
+    for key, item in overrides.items():
+        if key == "host":
+            if not isinstance(item, str) or not item or any(c.isspace() for c in item):
+                return None, "invalid"
+        elif key == "port":
+            if type(item) is not int or not (0 <= item <= 65535):
+                return None, "invalid"
+        elif key == "parallel":
+            if type(item) is not int or not (1 <= item <= 1024):
+                return None, "invalid"
+        elif key == "max_queue":
+            if type(item) is not int or not (0 <= item <= 4096):
+                return None, "invalid"
+        elif key == "queue_timeout":
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
+                return None, "invalid"
+            fv = float(item)
+            if fv != fv or abs(fv) == float("inf") or not (0.1 <= fv <= 600):
+                return None, "invalid"
+        elif key == "batch_groups":
+            if item != "auto" and (type(item) is not int or not (1 <= item <= 1024)):
+                return None, "invalid"
+        elif key in ("offline", "batch_telemetry"):
+            if type(item) is not bool:
+                return None, "invalid"
+    if "hand_set" in value:
+        marked = value.get("hand_set")
+        if not isinstance(marked, list) or any(
+            not isinstance(k, str) or k not in STRATA_OVERRIDE_KEYS for k in marked
+        ) or len(set(marked)) != len(marked):
+            return None, "invalid"
+    return value, None
+
+
+def _strata_in_trash(path: str) -> bool:
+    parts = [part.lower() for part in str(path or "").replace("\\", "/").split("/") if part]
+    for i, part in enumerate(parts):
+        if part in (".trash", "$recycle.bin", "recycler", "$recycle.bin.old") or part.startswith(".trash-"):
+            return True
+        if part == "trash" and i + 1 < len(parts) and parts[i + 1] in ("files", "info", "expunged"):
+            return True
+    return False
+
+
+def _strata_install_dir_candidates() -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def add(path: str, source: str) -> None:
+        if not path:
+            return
+        norm = os.path.normpath(os.path.abspath(path))
+        key = os.path.normcase(norm)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append((norm, source))
+
+    explicit = str(env("STRATA_INSTALL_DIR") or "").strip()
+    if explicit:
+        add(_strata_expand_path(explicit), "explicit")
+        return out
+    data_root = str(env("STRATA_DATA_DIR") or "").strip()
+    if data_root:
+        add(os.path.join(_strata_expand_path(data_root), "install"), "data")
+    binary = strata_binary()
+    if binary:
+        real = os.path.realpath(binary)
+        root = os.path.dirname(os.path.dirname(real))
+        if root and root != os.path.dirname(root):
+            add(root, "terminal")
+    config_base = _strata_config_base()
+    settings_file = str(env("STRATA_SETTINGS_FILE") or "").strip()
+    settings_path = (
+        _strata_expand_path(settings_file)
+        if settings_file
+        else os.path.join(config_base, "strata", "settings.json")
+    )
+    xdg_data = str(env("XDG_DATA_HOME") or "").strip()
+    data_base = (
+        _strata_expand_path(xdg_data)
+        if xdg_data
+        else os.path.join(HOME, ".local", "share")
+    )
+    components_env = str(env("STRATA_COMPONENTS_DIR") or "").strip()
+    components_dir = (
+        _strata_expand_path(components_env)
+        if components_env
+        else os.path.join(data_base, "strata", "components")
+    )
+    app_settings_path = os.path.join(
+        os.path.dirname(components_dir.rstrip("/\\")), "app-settings.json"
+    )
+
+    def add_remembered(path: str) -> None:
+        data, err = _strata_load_json_bounded(path)
+        if err or not isinstance(data, dict):
+            return
+        installs = data.get("installs")
+        if not isinstance(installs, list):
+            return
+        count = 0
+        for raw in installs:
+            if count >= 20:
+                break
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            folder = _strata_expand_path(raw)
+            if not folder or not os.path.isabs(folder) or _strata_in_trash(folder):
+                continue
+            add(folder, "remembered")
+            count += 1
+
+    add_remembered(settings_path)
+    add(os.path.join(data_base, "strata", "install"), "app")
+    add_remembered(app_settings_path)
+    return out
+
+
+def _strata_profile_dirs() -> list[str]:
+    explicit = str(env("STRATA_PROFILE_DIR") or "").strip()
+    if explicit:
+        return [_strata_expand_path(explicit)]
+    return [os.path.join(_strata_config_base(), "strata", "profiles")]
+
+
+def _strata_norm_key(value) -> str:
+    s = str(value or "").strip().lower().replace("\\", "/")
+    s = s.rsplit("/", 1)[-1]
+    if s.endswith(".json"):
+        s = s[:-5]
+    if s.startswith("strata-"):
+        s = s[len("strata-"):]
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    return s
+
+
+def _strata_candidate_keys(entry: dict) -> set[str]:
+    keys: set[str] = set()
+
+    def add(value) -> None:
+        if isinstance(value, str):
+            key = _strata_norm_key(value)
+            if key:
+                keys.add(key)
+
+    add(entry.get("tag"))
+    add(entry.get("path"))
+    cfg = entry.get("config") if isinstance(entry.get("config"), dict) else {}
+    for field_name in ("model_name", "name", "display_name", "alias", "aliases", "id"):
+        value = cfg.get(field_name)
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, str):
+                    add(item)
+        elif isinstance(value, str):
+            add(value)
+    return keys
+
+
+def _strata_cfg_args_match(cfg: dict | None, reg_m: dict | None) -> bool:
+    if not isinstance(cfg, dict) or not isinstance(reg_m, dict):
+        return False
+    targets = []
+    for key in ("path", "link_path"):
+        value = reg_m.get(key)
+        if isinstance(value, str) and value.strip():
+            targets.append(value.strip())
+    if not targets:
+        return False
+    target_norms: set[str] = set()
+    for target in targets:
+        raw = target if os.path.isabs(target) else os.path.join(HOME, target)
+        target_norms.add(os.path.normcase(os.path.abspath(raw)))
+        try:
+            target_norms.add(os.path.normcase(os.path.realpath(raw)))
+        except OSError:
+            pass
+    args = cfg.get("args")
+    if not isinstance(args, list):
+        return False
+    for arg in args:
+        if not isinstance(arg, str):
+            continue
+        text = arg.strip()
+        if not text or text.startswith("-"):
+            continue
+        if not (
+            os.path.isabs(text)
+            or "/" in text
+            or "\\" in text
+            or text.lower().endswith(".gguf")
+        ):
+            continue
+        raw = text if os.path.isabs(text) else os.path.join(HOME, text)
+        norms = {os.path.normcase(os.path.abspath(raw))}
+        try:
+            norms.add(os.path.normcase(os.path.realpath(raw)))
+        except OSError:
+            pass
+        if norms & target_norms:
+            return True
+    return False
+
+
+def _strata_scan_run_configs(install_dirs: list[tuple[str, str]]) -> list[dict]:
+    entries: list[dict] = []
+    seen_tags: set[str] = set()
+    for directory, source in install_dirs:
+        try:
+            names = sorted(os.listdir(directory))
+        except OSError:
+            continue
+        count = 0
+        for name in names:
+            if not (name.startswith("strata-") and name.endswith(".json")):
+                continue
+            if name.endswith(".shared-settings.json"):
+                continue
+            if len(name) <= len("strata-.json"):
+                continue
+            tag = name[len("strata-"):-len(".json")]
+            if not tag or tag.lower() in seen_tags:
+                continue
+            path = os.path.join(directory, name)
+            if not os.path.isfile(path):
+                continue
+            count += 1
+            if count > 128:
+                break
+            seen_tags.add(tag.lower())
+            cfg, err = _strata_validate_run_config(path)
+            entries.append(
+                {
+                    "tag": tag,
+                    "path": os.path.abspath(path),
+                    "config": cfg,
+                    "valid": cfg is not None,
+                    "source": source,
+                }
+            )
+    return entries
+
+
+def _strata_profile_payload(res: dict) -> dict:
+    return {
+        "profile_ok": bool(res.get("ok")),
+        "profile_error": res.get("error"),
+        "profile_source": res.get("source"),
+        "profile_kind": res.get("kind"),
+        "profile_resolved_path": res.get("path"),
+        "profiles_searched": list(res.get("searched") or []),
+        "strata_profile_resolved": res.get("profile") if res.get("ok") else None,
+        "strata_profile_error": res.get("error"),
+    }
+
+
+def _strata_resolve_profile(
+    model: str, cfg: dict | None = None, reg_m: dict | None = None
+) -> dict:
+    """Resolve a Strata run config / saved profile before touching any process."""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    if reg_m is None:
+        reg_m = registry_model(model) or {}
+    install_dirs = _strata_install_dir_candidates()
+    searched = [path for path, _src in install_dirs]
+    env_ref = str(env("STRATA_PROFILE") or "").strip()
+    cfg_ref = (
+        str(cfg.get("strata_profile")).strip()
+        if isinstance(cfg.get("strata_profile"), str)
+        else ""
+    )
+    requested = env_ref or cfg_ref
+    source = "env" if env_ref else ("model_config" if cfg_ref else "auto")
+    out = {
+        "ok": False,
+        "profile": None,
+        "requested": requested,
+        "kind": None,
+        "source": source,
+        "path": None,
+        "error": None,
+        "searched": searched,
+    }
+
+    def invalid_run_config(path: str) -> dict:
+        out["error"] = (
+            f"run config ของ Strata ไม่ถูกต้อง: {path} — "
+            "ต้องมี exe, tokenizer และ args เป็นรายการข้อความ"
+        )
+        return out
+
+    def missing_run_config_path(path: str, ref: str = "") -> dict:
+        out["error"] = (
+            f"ไม่พบไฟล์ run config ของ Strata: {path} — "
+            "ตรวจสอบ path หรือสร้างด้วย Strata Setup/strata launch"
+        )
+        return out
+
+    def success(profile_value: str, kind: str, path: str, config: dict, profile_path: str | None = None) -> dict:
+        out.update(
+            {
+                "ok": True,
+                "profile": profile_value,
+                "kind": kind,
+                "path": path,
+                "config": config,
+            }
+        )
+        if profile_path:
+            out["profile_file"] = profile_path
+        return out
+
+    if requested:
+        if _strata_path_like(requested):
+            expanded = _strata_expand_path(requested)
+            candidate = expanded
+            was_relative = not (requested.startswith("/") or requested.startswith("~"))
+            if not os.path.isfile(candidate) and was_relative:
+                base = os.path.basename(requested.replace("\\", "/"))
+                if base:
+                    for directory, _src in install_dirs:
+                        alt = os.path.join(directory, base)
+                        if os.path.isfile(alt):
+                            candidate = os.path.abspath(alt)
+                            break
+            if not os.path.exists(candidate):
+                return missing_run_config_path(expanded, requested)
+            if not os.path.isfile(candidate):
+                return invalid_run_config(os.path.abspath(candidate))
+            cfg_data, err = _strata_validate_run_config(candidate)
+            if err or cfg_data is None:
+                return invalid_run_config(os.path.abspath(candidate))
+            return success(os.path.abspath(candidate), "run_config", os.path.abspath(candidate), cfg_data)
+        if STRATA_PROFILE_NAME_RE.fullmatch(requested):
+            for profile_dir in _strata_profile_dirs():
+                profile_path = os.path.join(profile_dir, requested + ".json")
+                if not os.path.isfile(profile_path):
+                    continue
+                pdata, perr = _strata_validate_saved_profile(requested, profile_path)
+                if perr or not isinstance(pdata, dict):
+                    out["error"] = (
+                        f"profile Strata ไม่ถูกต้อง: {requested} — "
+                        "ตรวจสอบ schema_version, id, source_config และ overrides แล้วลองใหม่"
+                    )
+                    return out
+                source_cfg = pdata["source_config"]
+                cfg_data, cerr = _strata_validate_run_config(source_cfg)
+                if cerr or cfg_data is None:
+                    if cerr == "missing" or not os.path.exists(source_cfg):
+                        return missing_run_config_path(source_cfg, requested)
+                    return invalid_run_config(source_cfg)
+                return success(
+                    requested,
+                    "saved_profile",
+                    os.path.abspath(profile_path),
+                    cfg_data,
+                    profile_path=os.path.abspath(profile_path),
+                )
+        entries = _strata_scan_run_configs(install_dirs)
+        req_key = _strata_norm_key(requested)
+        exact: list[dict] = []
+        prefix: list[dict] = []
+        for entry in entries:
+            keys = _strata_candidate_keys(entry)
+            if req_key and req_key in keys:
+                exact.append(entry)
+            elif req_key and len(req_key) >= 8 and any(
+                key.startswith(req_key)
+                or (req_key.startswith(key) and len(key) >= 8)
+                for key in keys
+            ):
+                prefix.append(entry)
+
+        def ambiguous(matches: list[dict]) -> dict:
+            names = ", ".join(sorted(str(e.get("tag") or e.get("path")) for e in matches))
+            out["error"] = (
+                f"พบ run config ของ Strata หลายรายการที่ตรงกับ {requested}: {names} — "
+                "ระบุ strata_profile ให้ชัดเจน"
+            )
+            return out
+
+        def finish_entry(entry: dict) -> dict:
+            if not entry.get("valid") or not isinstance(entry.get("config"), dict):
+                return invalid_run_config(entry.get("path") or requested)
+            return success(entry["path"], "run_config", entry["path"], entry["config"])
+
+        if len(exact) > 1:
+            return ambiguous(exact)
+        if len(exact) == 1:
+            return finish_entry(exact[0])
+        if len(prefix) > 1:
+            return ambiguous(prefix)
+        if len(prefix) == 1:
+            return finish_entry(prefix[0])
+        out["error"] = (
+            f"ไม่พบ profile หรือ run config ของ Strata ชื่อ {requested} — "
+            "ตรวจสอบชื่อหรือระบุ path ของ strata-*.json"
+        )
+        return out
+
+    entries = _strata_scan_run_configs(install_dirs)
+    target_key = _strata_norm_key(model)
+    exact_valid: list[dict] = []
+    exact_invalid: list[dict] = []
+    prefix_valid: list[dict] = []
+    prefix_invalid: list[dict] = []
+    for entry in entries:
+        keys = _strata_candidate_keys(entry)
+        path_match = bool(entry.get("valid") and _strata_cfg_args_match(entry.get("config"), reg_m))
+        matched_exact = bool(target_key and target_key in keys) or path_match
+        matched_prefix = bool(
+            target_key
+            and len(target_key) >= 8
+            and any(
+                key.startswith(target_key)
+                or (target_key.startswith(key) and len(key) >= 8)
+                for key in keys
+            )
+        )
+        if matched_exact:
+            if entry.get("valid"):
+                exact_valid.append(entry)
+            else:
+                exact_invalid.append(entry)
+        elif matched_prefix:
+            if entry.get("valid"):
+                prefix_valid.append(entry)
+            else:
+                prefix_invalid.append(entry)
+
+    def ambiguous(matches: list[dict]) -> dict:
+        names = ", ".join(sorted(str(e.get("tag") or e.get("path")) for e in matches))
+        out["error"] = (
+            f"พบ run config ของ Strata หลายรายการที่ตรงกับ {model}: {names} — "
+            "ระบุ strata_profile ให้ชัดเจน"
+        )
+        return out
+
+    if len(exact_valid) > 1:
+        return ambiguous(exact_valid)
+    if len(exact_valid) == 1:
+        entry = exact_valid[0]
+        return success(entry["path"], "run_config", entry["path"], entry["config"])
+    if exact_invalid:
+        if len(exact_invalid) > 1:
+            return ambiguous(exact_invalid)
+        return invalid_run_config(exact_invalid[0].get("path") or model)
+    if len(prefix_valid) > 1:
+        return ambiguous(prefix_valid)
+    if len(prefix_valid) == 1:
+        entry = prefix_valid[0]
+        return success(entry["path"], "run_config", entry["path"], entry["config"])
+    if prefix_invalid:
+        if len(prefix_invalid) > 1:
+            return ambiguous(prefix_invalid)
+        return invalid_run_config(prefix_invalid[0].get("path") or model)
+    searched_text = ", ".join(searched) if searched else "—"
+    out["error"] = (
+        f"ไม่พบ run config ของ Strata (strata-*.json) สำหรับโมเดล {model} — "
+        f"ค้นหาใน: {searched_text}; เปิด Strata Setup/strata launch เพื่อสร้าง profile "
+        "หรือระบุ strata_profile"
+    )
+    return out
+
+
 def strata_serve_plan(model: str, cfg: dict | None = None) -> dict:
     """Human-readable separate-port launch plan for a Strata model (no load)."""
     if cfg is None:
@@ -4069,24 +4642,28 @@ def strata_serve_plan(model: str, cfg: dict | None = None) -> dict:
         port = STRATA_PORT
     if not (1 <= port <= 65535):
         port = STRATA_PORT
-    profile = str(
-        env("STRATA_PROFILE") or cfg.get("strata_profile") or f"{model}.json"
-    ).strip()
+    resolution = _strata_resolve_profile(model, cfg)
     binary = strata_binary() or "strata"
-    argv = [binary, "serve", "--profile", profile, "--port", str(port)]
+    profile = str(resolution.get("profile") or "") if resolution.get("ok") else str(resolution.get("requested") or "")
+    argv = []
+    command = ""
+    if resolution.get("ok") and profile:
+        argv = [binary, "serve", "--profile", profile, "--port", str(port)]
+        command = " ".join(shlex.quote(a) for a in argv)
     return {
         "backend": "strata",
         "model": model,
         "port": port,
         "url": strata_url_for_port(port),
-        "profile": profile,
+        "profile": profile or None,
         "binary": binary,
         "argv": argv,
-        "command": " ".join(shlex.quote(a) for a in argv),
+        "command": command,
         "note": (
             "Strata ใช้ profile ของตัวเองและรันแยกพอร์ต — "
             "Dashboard ไม่โหลดโมเดลผ่าน llama-swap"
         ),
+        **_strata_profile_payload(resolution),
     }
 
 
@@ -4123,6 +4700,13 @@ def model_backend_info(
         "strata_installed": installed,
         "strata_available": available,
         "strata_default_port": STRATA_PORT,
+        "strata_profile": (
+            str(cfg.get("strata_profile")).strip()
+            if isinstance(cfg.get("strata_profile"), str)
+            else ""
+        ),
+        "strata_profile_resolved": None,
+        "strata_profile_error": None,
     }
     try:
         info.update(
@@ -4147,7 +4731,10 @@ def model_backend_info(
             }
         )
     if include_plan:
-        info["strata_plan"] = strata_serve_plan(model, cfg)
+        plan = strata_serve_plan(model, cfg)
+        info["strata_plan"] = plan
+        info["strata_profile_resolved"] = plan.get("strata_profile_resolved")
+        info["strata_profile_error"] = plan.get("strata_profile_error")
     return info
 
 
@@ -4211,6 +4798,17 @@ def model_backend_route(model: str) -> dict:
             "managed": bool(res.get("managed")),
             "external": bool(res.get("external")),
             "error": res.get("error") or "เริ่ม Strata ไม่สำเร็จ",
+            "profile": res.get("profile") or plan.get("profile"),
+            "profile_ok": res.get("profile_ok", plan.get("profile_ok")),
+            "profile_error": res.get("profile_error", plan.get("profile_error")),
+            "profile_source": res.get("profile_source", plan.get("profile_source")),
+            "profile_kind": res.get("profile_kind", plan.get("profile_kind")),
+            "profile_resolved_path": res.get(
+                "profile_resolved_path", plan.get("profile_resolved_path")
+            ),
+            "profiles_searched": res.get(
+                "profiles_searched", plan.get("profiles_searched") or []
+            ),
             "log_tail": res.get("log_tail")
             or (res.get("runtime") or {}).get("log_tail")
             or [],
@@ -4234,8 +4832,10 @@ def model_backend_route(model: str) -> dict:
     }
 
 
-def update_model_backend_config(model: str, backend=None, strata_port=None) -> str:
-    """Persist per-model backend (llama-swap|strata) + separate Strata port."""
+def update_model_backend_config(
+    model: str, backend=None, strata_port=None, strata_profile=None
+) -> str:
+    """Persist per-model backend (llama-swap|strata) + separate Strata port/profile."""
     existing, cfg_path = read_model_config(model)
     if backend is not None:
         b = str(backend).strip().lower()
@@ -4271,6 +4871,18 @@ def update_model_backend_config(model: str, backend=None, strata_port=None) -> s
                 f"strata_port {p} ต้องแยกจากพอร์ต llama-swap/dashboard — เลือกพอร์ตอื่น (เช่น {STRATA_PORT})"
             )
         existing["strata_port"] = p
+    if strata_profile is not None:
+        if not isinstance(strata_profile, str):
+            raise ValueError("strata_profile ต้องเป็นข้อความ")
+        prof = strata_profile.strip()
+        if len(prof) > 1024:
+            raise ValueError("strata_profile ต้องยาวไม่เกิน 1024 ตัวอักษร")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in prof) or "\n" in prof or "\r" in prof:
+            raise ValueError("strata_profile ต้องไม่มีอักขระควบคุมหรือขึ้นบรรทัดใหม่")
+        if prof:
+            existing["strata_profile"] = prof
+        else:
+            existing.pop("strata_profile", None)
     write_json(cfg_path, existing)
     return cfg_path
 
@@ -5640,8 +6252,10 @@ def strata_start_managed(
     if plan is None:
         plan = strata_serve_plan(model, cfg)
     desired = int(plan.get("port") or STRATA_PORT)
-    profile = str(plan.get("profile") or f"{model}.json")
     started = time.time()
+    profile = ""
+    profile_meta = {}
+    profile_res = {"ok": False, "error": None, "requested": "", "searched": []}
 
     def _fail(status: int, error: str, **extra) -> dict:
         payload = {
@@ -5658,12 +6272,13 @@ def strata_start_managed(
             "configured_port": desired,
             "port": extra.pop("port", None) or desired,
             "url": extra.pop("url", None) or strata_url_for_port(desired),
-            "profile": profile,
+            "profile": profile or None,
             "error": error,
             "note": extra.pop("note", None),
             "elapsed_seconds": round(time.time() - started, 3),
             "runtime": strata_runtime_snapshot(),
         }
+        payload.update(profile_meta)
         payload.update(extra)
         return payload
 
@@ -5717,7 +6332,7 @@ def strata_start_managed(
                     "configured_port": desired,
                     "fallback_port": snap.get("fallback_port"),
                     "url": snap.get("url"),
-                    "profile": snap.get("profile") or profile,
+                    "profile": snap.get("profile") or plan.get("profile") or None,
                     "binary": snap.get("binary") or binary,
                     "command": snap.get("command"),
                     "context_length": snap.get("context_length"),
@@ -5726,6 +6341,31 @@ def strata_start_managed(
                     "elapsed_seconds": round(time.time() - started, 3),
                     "runtime": snap,
                 }
+        profile_res = _strata_resolve_profile(model, cfg)
+        profile = (
+            str(profile_res.get("profile") or "")
+            if profile_res.get("ok")
+            else str(profile_res.get("requested") or "")
+        )
+        profile_meta = _strata_profile_payload(profile_res)
+        desired_url = strata_url_for_port(desired)
+        probe = None
+        if not profile_res.get("ok"):
+            # A healthy external Strata serving this model can be reused even
+            # when no local run config/profile exists; never spawn or stop it.
+            probe = strata_probe(desired_url, timeout=1.2)
+            if not (
+                probe.get("strata")
+                and probe.get("healthy")
+                and _strata_model_match(model, probe.get("data"))
+            ):
+                # Fail fast before stopping an existing managed Strata,
+                # unloading llama-swap, or spawning anything.
+                return _fail(
+                    409,
+                    profile_res.get("error")
+                    or "ไม่พบ profile ของ Strata สำหรับโมเดลนี้",
+                )
         stopped_previous = None
         if snap.get("managed"):
             stopped_previous = strata_stop_managed(reason="switch-model")
@@ -5736,10 +6376,10 @@ def strata_start_managed(
                     or "หยุด Strata เดิมไม่สำเร็จ",
                     stopped_previous=stopped_previous,
                 )
-        # Reuse a healthy external Strata already serving this model on the
-        # configured port (never spawn a duplicate and never stop it).
-        desired_url = strata_url_for_port(desired)
-        probe = strata_probe(desired_url, timeout=1.2)
+        if probe is None:
+            # Reuse a healthy external Strata already serving this model on the
+            # configured port (never spawn a duplicate and never stop it).
+            probe = strata_probe(desired_url, timeout=1.2)
         if (
             probe.get("strata")
             and probe.get("healthy")
@@ -5754,7 +6394,7 @@ def strata_start_managed(
                 rt["external"] = True
                 rt["error"] = None
                 rt["model"] = model
-                rt["profile"] = profile
+                rt["profile"] = profile or None
                 rt["port"] = desired
                 rt["configured_port"] = desired
                 rt["fallback_port"] = None
@@ -5784,7 +6424,7 @@ def strata_start_managed(
                 "configured_port": desired,
                 "fallback_port": None,
                 "url": desired_url,
-                "profile": profile,
+                "profile": profile or None,
                 "binary": binary,
                 "command": None,
                 "context_length": ctx,
@@ -5792,6 +6432,7 @@ def strata_start_managed(
                 "error": None,
                 "elapsed_seconds": round(time.time() - started, 3),
                 "runtime": ext_snap,
+                **profile_meta,
             }
         picked = _strata_pick_port(desired)
         if not picked.get("ok"):
@@ -5816,7 +6457,7 @@ def strata_start_managed(
                     rt["external"] = True
                     rt["error"] = None
                     rt["model"] = model
-                    rt["profile"] = profile
+                    rt["profile"] = profile or None
                     rt["port"] = port
                     rt["configured_port"] = desired
                     rt["fallback_port"] = fallback_port
@@ -5847,7 +6488,7 @@ def strata_start_managed(
                     "configured_port": desired,
                     "fallback_port": fallback_port,
                     "url": url,
-                    "profile": profile,
+                    "profile": profile or None,
                     "binary": binary,
                     "command": None,
                     "context_length": ctx,
@@ -5855,7 +6496,14 @@ def strata_start_managed(
                     "error": None,
                     "elapsed_seconds": round(time.time() - started, 3),
                     "runtime": ext_snap,
+                    **profile_meta,
                 }
+        if not profile_res.get("ok") or not profile:
+            return _fail(
+                409,
+                profile_res.get("error")
+                or "ไม่พบ profile ของ Strata สำหรับโมเดลนี้",
+            )
         unload_res = (
             _strata_unload_llama_swap()
             if unload_llama
@@ -5873,7 +6521,7 @@ def strata_start_managed(
                 rt["state"] = "error"
                 rt["error"] = err
                 rt["model"] = model
-                rt["profile"] = profile
+                rt["profile"] = profile or None
                 rt["port"] = port
                 rt["configured_port"] = desired
                 rt["fallback_port"] = fallback_port
@@ -5926,7 +6574,7 @@ def strata_start_managed(
                 rt["state"] = "error"
                 rt["error"] = err
                 rt["model"] = model
-                rt["profile"] = profile
+                rt["profile"] = profile or None
                 rt["port"] = port
                 rt["configured_port"] = desired
                 rt["fallback_port"] = fallback_port
@@ -5959,7 +6607,7 @@ def strata_start_managed(
             rt["fallback_port"] = fallback_port
             rt["url"] = url
             rt["model"] = model
-            rt["profile"] = profile
+            rt["profile"] = profile or None
             rt["binary"] = binary
             rt["argv"] = argv
             rt["command"] = command
@@ -10472,6 +11120,9 @@ class Handler(BaseHTTPRequestHandler):
                         ),
                         "backend": backend_info["backend"],
                         "strata_port": backend_info["strata_port"],
+                        "strata_profile": backend_info.get("strata_profile") or "",
+                        "strata_profile_resolved": backend_info.get("strata_profile_resolved"),
+                        "strata_profile_error": backend_info.get("strata_profile_error"),
                         "backend_capabilities": backend_info,
                     },
                 )
@@ -11182,6 +11833,17 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 if route.get("log_tail"):
                     err_obj["log_tail"] = route.get("log_tail")
+                for key in (
+                    "profile",
+                    "profile_ok",
+                    "profile_error",
+                    "profile_source",
+                    "profile_kind",
+                    "profile_resolved_path",
+                    "profiles_searched",
+                ):
+                    if key in route:
+                        err_obj[key] = route.get(key)
                 self.send_json(
                     int(route.get("status") or 503),
                     err_obj,
@@ -11266,7 +11928,13 @@ class Handler(BaseHTTPRequestHandler):
             load = body.get("load")
             backend = body.get("backend")
             strata_port = body.get("strata_port")
-            has_backend = backend is not None or strata_port is not None
+            has_profile = "strata_profile" in body
+            strata_profile = body.get("strata_profile") if has_profile else None
+            if has_profile and strata_profile is None:
+                strata_profile = ""
+            has_backend = (
+                backend is not None or strata_port is not None or has_profile
+            )
             if body.get("reset_operation") is True:
                 cfg0, cfg_path0 = read_model_config(model)
                 cfg0["operation"] = {"fields": []}
@@ -11281,7 +11949,9 @@ class Handler(BaseHTTPRequestHandler):
                 and load is None
                 and not has_backend
             ):
-                raise ValueError("operation, load, backend or strata_port is required")
+                raise ValueError(
+                    "operation, load, backend, strata_port or strata_profile is required"
+                )
             if operation is not None:
                 write_model_operation_config(model, operation)
             resync_result = None
@@ -11296,7 +11966,10 @@ class Handler(BaseHTTPRequestHandler):
                 # Backend selection is stored per model and never resyncs/restarts
                 # llama-swap; Strata runs separately on its own --port.
                 update_model_backend_config(
-                    model, backend=backend, strata_port=strata_port
+                    model,
+                    backend=backend,
+                    strata_port=strata_port,
+                    strata_profile=strata_profile if has_profile else None,
                 )
             cfg, cfg_path = read_model_config(model)
             stored_load = _fields_to_dict(cfg.get("load"))
@@ -11326,6 +11999,9 @@ class Handler(BaseHTTPRequestHandler):
                 ),
                 "backend": backend_info["backend"],
                 "strata_port": backend_info["strata_port"],
+                "strata_profile": backend_info.get("strata_profile") or "",
+                "strata_profile_resolved": backend_info.get("strata_profile_resolved"),
+                "strata_profile_error": backend_info.get("strata_profile_error"),
                 "backend_capabilities": backend_info,
             }
             if resync_result is not None:
@@ -11417,8 +12093,18 @@ class Handler(BaseHTTPRequestHandler):
                         "configured_port": res.get("configured_port") or plan["port"],
                         "fallback_port": res.get("fallback_port"),
                         "url": res.get("url") or plan["url"],
-                        "profile": res.get("profile") or plan["profile"],
-                        "command": res.get("command") or plan["command"],
+                        "profile": res.get("profile") or plan.get("profile"),
+                        "profile_ok": res.get("profile_ok", plan.get("profile_ok")),
+                        "profile_error": res.get("profile_error", plan.get("profile_error")),
+                        "profile_source": res.get("profile_source", plan.get("profile_source")),
+                        "profile_kind": res.get("profile_kind", plan.get("profile_kind")),
+                        "profile_resolved_path": res.get(
+                            "profile_resolved_path", plan.get("profile_resolved_path")
+                        ),
+                        "profiles_searched": res.get(
+                            "profiles_searched", plan.get("profiles_searched") or []
+                        ),
+                        "command": res.get("command") or plan.get("command"),
                         "note": res.get("note"),
                         "error": err,
                         "elapsed_seconds": elapsed,
@@ -11457,8 +12143,24 @@ class Handler(BaseHTTPRequestHandler):
                     "configured_port": res.get("configured_port") or plan["port"],
                     "fallback_port": res.get("fallback_port"),
                     "url": res.get("url") or plan["url"],
-                    "profile": res.get("profile") or plan["profile"],
-                    "command": res.get("command") or plan["command"],
+                    "profile": res.get("profile") or plan.get("profile"),
+                    "profile_ok": res.get("profile_ok", plan.get("profile_ok")),
+                    "profile_error": res.get(
+                        "profile_error", plan.get("profile_error")
+                    ),
+                    "profile_source": res.get(
+                        "profile_source", plan.get("profile_source")
+                    ),
+                    "profile_kind": res.get(
+                        "profile_kind", plan.get("profile_kind")
+                    ),
+                    "profile_resolved_path": res.get(
+                        "profile_resolved_path", plan.get("profile_resolved_path")
+                    ),
+                    "profiles_searched": res.get(
+                        "profiles_searched", plan.get("profiles_searched") or []
+                    ),
+                    "command": res.get("command") or plan.get("command"),
                     "context_length": res.get("context_length"),
                     "note": res.get("note"),
                     "elapsed_seconds": elapsed,
@@ -12510,6 +13212,17 @@ class Handler(BaseHTTPRequestHandler):
             }
             if route.get("log_tail"):
                 err_obj["log_tail"] = route.get("log_tail")
+            for key in (
+                "profile",
+                "profile_ok",
+                "profile_error",
+                "profile_source",
+                "profile_kind",
+                "profile_resolved_path",
+                "profiles_searched",
+            ):
+                if key in route:
+                    err_obj[key] = route.get(key)
             self.send_json(
                 int(route.get("status") or 503),
                 err_obj,

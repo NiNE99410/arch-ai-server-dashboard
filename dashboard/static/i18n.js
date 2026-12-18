@@ -368,6 +368,21 @@
     "Strata port ต้องเป็นจำนวนเต็ม 1–65535": "Strata port must be an integer from 1 to 65535",
     "Strata port ต้องอยู่ระหว่าง 1–65535": "Strata port must be between 1 and 65535",
     "ระบุ Strata port (1–65535)": "Enter a Strata port (1–65535)",
+    "Strata profile (ไม่บังคับ)": "Strata profile (optional)",
+    "ชื่อ saved profile หรือ path ของ strata-*.json":
+      "Saved profile name or path to strata-*.json",
+    "ไม่พบ profile ของ Strata สำหรับโมเดลนี้":
+      "No Strata profile found for this model",
+    "Profile ใหม่จะถูกตรวจสอบหลังกดบันทึก":
+      "The new profile will be validated after saving",
+    "เว้นว่างเพื่อค้นหา run config ของ Strata อัตโนมัติหลังกดบันทึก":
+      "Leave blank to auto-discover the Strata run config after saving",
+    "บันทึก Strata profile แล้ว": "Saved Strata profile",
+    "strata_profile ต้องเป็นข้อความ": "strata_profile must be a string",
+    "strata_profile ต้องยาวไม่เกิน 1024 ตัวอักษร":
+      "strata_profile must be at most 1024 characters",
+    "strata_profile ต้องไม่มีอักขระควบคุมหรือขึ้นบรรทัดใหม่":
+      "strata_profile must not contain control characters or newlines",
     "บันทึก backend เป็น llama-swap แล้ว — llama-swap โหลดโมเดลนี้ตามปกติ":
       "Backend saved as llama-swap — llama-swap loads this model as usual",
     "การโหลดโมเดล (llama-server / llama-swap)": "Model loading (llama-server / llama-swap)",
@@ -1029,6 +1044,28 @@
      Each entry: [RegExp, replacement function].
      ---------------------------------------------------------------------- */
   var RULES = [
+    /* --- Strata profile resolution / run config errors --- */
+    [/^ค้นหา run config ใน: (.+)$/,
+      function (m) { return "Run config search folders: " + trPart(m[1]); }],
+    [/^บันทึก Strata profile แล้ว แต่ยังใช้ไม่ได้: (.+)$/,
+      function (m) { return "Saved Strata profile, but it is not usable yet: " + trPart(m[1]); }],
+    [/^บันทึก Strata profile แล้ว(.*)$/,
+      function (m) { return "Saved Strata profile" + trPart(m[1]); }],
+    [/^Strata profile ยังใช้ไม่ได้: (.+)$/,
+      function (m) { return "Strata profile is not usable yet: " + trPart(m[1]); }],
+    [/^run config ของ Strata ไม่ถูกต้อง: (.+?) — ต้องมี exe, tokenizer และ args เป็นรายการข้อความ$/,
+      function (m) { return "Invalid Strata run config: " + trPart(m[1]) + " — it must define exe, tokenizer and args as a list of strings"; }],
+    [/^ไม่พบไฟล์ run config ของ Strata: (.+?) — ตรวจสอบ path หรือสร้างด้วย Strata Setup\/strata launch$/,
+      function (m) { return "Strata run config file not found: " + trPart(m[1]) + " — check the path or create it with Strata Setup/strata launch"; }],
+    [/^profile Strata ไม่ถูกต้อง: (.+?) — ตรวจสอบ schema_version, id, source_config และ overrides แล้วลองใหม่$/,
+      function (m) { return "Invalid Strata profile: " + trPart(m[1]) + " — check schema_version, id, source_config and overrides, then try again"; }],
+    [/^พบ run config ของ Strata หลายรายการที่ตรงกับ (.+?): (.+) — ระบุ strata_profile ให้ชัดเจน$/,
+      function (m) { return "Multiple Strata run configs match " + trPart(m[1]) + ": " + trPart(m[2]) + " — specify strata_profile explicitly"; }],
+    [/^ไม่พบ profile หรือ run config ของ Strata ชื่อ (.+?) — ตรวจสอบชื่อหรือระบุ path ของ strata-\*\.json$/,
+      function (m) { return "Strata profile or run config not found: " + trPart(m[1]) + " — check the name or specify the path to strata-*.json"; }],
+    [/^ไม่พบ run config ของ Strata \(strata-\*\.json\) สำหรับโมเดล (.+?) — ค้นหาใน: (.+?); เปิด Strata Setup\/strata launch เพื่อสร้าง profile หรือระบุ strata_profile$/,
+      function (m) { return "No Strata run config (strata-*.json) found for model " + trPart(m[1]) + " — searched: " + trPart(m[2]) + "; open Strata Setup/strata launch to create a profile or specify strata_profile"; }],
+
     /* --- Part 6: Dashboard-managed Strata runtime --- */
     [/^กำลังเริ่ม Strata สำหรับ (.+?) — หยุดโมเดลใน llama-swap ก่อนแล้วเริ่มเซิร์ฟเวอร์แยกพอร์ต$/,
       function (m) { return "Starting Strata for " + m[1] + " — unloading llama-swap first, then starting on a separate port"; }],
