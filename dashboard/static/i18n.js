@@ -553,6 +553,11 @@
     "ไม่มี secret ค้างอยู่ — เริ่มตั้งค่าใหม่": "No pending secret — start the setup again",
     "ไม่ได้อยู่ในขั้นตอนตั้งค่า 2FA": "Not in the 2FA setup flow",
     "ยังไม่มีผล benchmark": "No benchmark results yet",
+    "ยังไม่มีผล benchmark — กด Run Benchmark ที่หน้าแชท": "No benchmark results yet — press Run Benchmark on the chat page",
+    "ยังไม่มี UNET / Text Encoder / VAE / LoRA — อัปโหลดไฟล์หรือดาวน์โหลดด้วย URL ได้เลย": "No UNET / Text Encoder / VAE / LoRA yet — upload files or download via URL",
+    "เคลียร์แล้ว": "Cleared",
+    "ตรวจอุปกรณ์ RGB": "Check RGB devices",
+    "บันทึกค่าโหลดแล้ว": "Load settings saved",
     "Chat ทั่วไป": "General chat",
     "รูปต้นฉบับที่จะแก้ไข": "Source image to edit",
     "ไปข้อความล่าสุด": "Jump to latest message",
@@ -786,7 +791,212 @@
     "ลบ AI": "Delete AI",
     "ส่งคำสั่งลบ AI แล้ว — ระบบจะเริ่มในไม่ช้า": "Delete AI command sent — it will start shortly",
     "กด “โหลดแผน / ตรวจสอบ” ก่อน": "Press “Load plan / inspect” first",
-    "โหลดข้อมูล log ไม่สำเร็จ": "Cannot load log metadata"
+    "โหลดข้อมูล log ไม่สำเร็จ": "Cannot load log metadata",
+    "กราฟการใช้ไฟรวม / GPU / CPU": "Total power chart / GPU / CPU",
+    "ซ่อนปุ่ม/link และการ์ดตั้งค่า Open WebUI": "Hide Open WebUI buttons/links and the settings card",
+    "สลับโมเดล": "Switch model",
+    "ค่าที่รองรับ:": "Supported flags:",
+    "และ": "and",
+    "เพื่อปิด": "to disable",
+    "พื้นที่ดิสก์รวมและขนาดข้อมูลแต่ละส่วน — ปุ่มเคลียร์จะลบเฉพาะแคช Python (": "Total disk space and per-area sizes — the clear button removes only Python cache (",
+    "), ไฟล์": "), files",
+    "ที่ค้างเกินกำหนด และไฟล์": "past retention and files",
+    "เก่าใน state เท่านั้น (ไม่แตะโมเดล รูปภาพ presets หรือ API keys)": "stale in state only (models, images, presets and API keys are untouched)",
+    "· พร้อมใช้งาน": "· ready",
+    "Ollama ทำงานผ่าน socat bridge — ถ้าไม่ใช้สามารถข้ามได้": "Ollama runs through a socat bridge — you can skip it if you don't use Ollama",
+    "โมเดลที่โหลดอยู่จะถูก unload และคืน VRAM ให้ระบบ": "Loaded models will be unloaded and VRAM returned to the system",
+    "กำลัง unload โมเดลทั้งหมด…": "Unloading all models…",
+    "· ตั้งค่าเอง": "· custom",
+    "Extra flags ต้องไม่เกิน 2,000 ตัวอักษร และห้ามมีอักขระควบคุม": "Extra flags must be at most 2,000 characters and contain no control characters",
+    "Context (ใช้ / สูงสุด)": "Context (used / max)",
+    "สถานะค่าโหลด": "Load status",
+    "ตั้งค่าเองบางค่า (override)": "Partially customized (override)",
+    "ค่าเริ่มต้นของระบบ": "System defaults",
+    "· บันทึกค่าโหลดใหม่แล้ว": "· new load settings saved",
+    "คัดลอกโค้ดแล้ว": "Code copied",
+    "(รูปภาพถูกตัดออกจากประวัติเพื่อประหยัดพื้นที่)": "(image omitted from history to save space)",
+    "อ่านไฟล์ไม่สำเร็จ": "Cannot read file",
+    "คัดลอกข้อความแล้ว": "Message copied",
+    "หยุดคำตอบแล้ว — กด New chat อีกครั้งเพื่อเริ่มแชทใหม่": "Response stopped — press New chat again to start a new chat",
+    "กำลังคิด…": "Thinking…",
+    "เลือกโมเดลก่อน": "Select a model first",
+    "อธิบายรูปที่แนบให้หน่อย": "Describe the attached image",
+    "สรุปเนื้อหาไฟล์แนบให้หน่อย": "Summarize the attached file",
+    "ไม่มีข้อความผู้ใช้ให้ส่ง": "No user message to send",
+    "หยุด generation แล้ว": "Generation stopped",
+    "ยังไม่มี request": "No request yet",
+    "⏳ กำลัง benchmark…": "⏳ Running benchmark…",
+    "คัดลอกแล้ว": "Copied",
+    "คัดลอกไม่สำเร็จ — เลือกข้อความแล้วกด Ctrl+C": "Copy failed — select the text and press Ctrl+C",
+    "หมุนคีย์": "Rotate key",
+    "คีย์เดิมเก็บแบบ hash เท่านั้น — สร้างคีย์ใหม่แทน": "The old key is stored only as a hash — create a new key instead",
+    "ออกจากระบบบนอุปกรณ์นี้?": "Sign out on this device?",
+    "ทุก API / key": "All APIs / keys",
+    "key ที่เลือก": "selected key",
+    "ยังไม่มีข้อมูลในช่วงนี้": "No data for this period yet",
+    "ยังไม่มีคีย์ — สร้างด้านบนได้เลย": "No keys yet — create one above",
+    "ค้นหาโมเดลภาพจาก Hugging Face": "Search Hugging Face for image models",
+    "กรองเฉพาะไฟล์ .safetensors ระดับบนสุด • ดาวน์โหลดลง ComfyUI/models/checkpoints • SDXL fp16 ~7 GB": "Top-level .safetensors files only • downloads to ComfyUI/models/checkpoints • SDXL fp16 ~7 GB",
+    "ค้นหา เช่น sdxl, pony, illustrious, juggernaut…": "Search, e.g. sdxl, pony, illustrious, juggernaut…",
+    "ไฟล์โมเดลภาพ": "Image model files",
+    "เลือก repo เพื่อดูไฟล์ .safetensors ที่ใช้ได้": "Pick a repo to see usable .safetensors files",
+    "พิมพ์คำค้นก่อน": "Enter a search term first",
+    "กำลังค้นหา…": "Searching…",
+    "ไม่พบโมเดล GGUF ที่ตรงกับคำค้น": "No GGUF models match the search",
+    "ดูไฟล์ .gguf": "View .gguf files",
+    "กำลังโหลดรายการไฟล์…": "Loading file list…",
+    "โหลดรายการไฟล์ไม่สำเร็จ": "Cannot load file list",
+    "ไม่พบไฟล์ .gguf ใน repo นี้": "No .gguf files found in this repo",
+    "split (หลายไฟล์)": "split (multiple files)",
+    "★ แนะนำ (SDXL fp16)": "★ Recommended (SDXL fp16)",
+    "★ Q4_K_M แนะนำ": "★ Q4_K_M recommended",
+    "เทียบกับการ์ด RTX 3060 12 GB": "Compared with an RTX 3060 12 GB card",
+    "split — ไม่รองรับ": "split — unsupported",
+    "วาง URL ก่อน": "Paste a URL first",
+    "URL ไม่มีชื่อไฟล์ — เลือกไฟล์จากรายการใน repo นั้น": "The URL has no file name — pick a file from that repo's list",
+    "ไม่มีชื่อไฟล์ใน URL — เลือกไฟล์ .gguf จากรายการ": "No file name in the URL — pick a .gguf file from the list",
+    "รอคิว": "Queued",
+    "กำลังดาวน์โหลด": "Downloading",
+    "หยุดชั่วคราว": "Paused",
+    "ล้มเหลว": "Failed",
+    "ทำต่อ": "Resume",
+    "ลองใหม่": "Retry",
+    "หยุดดาวน์โหลดแล้ว — กดทำต่อเพื่อ resume": "Download paused — press Resume to continue",
+    "ยังไม่มีโมเดลภาพ — กด “ดาวน์โหลดโมเดลภาพ” เพื่อเพิ่ม": "No image models yet — press “Download image model” to add one",
+    "เลือก repo โมเดลภาพด้านล่าง แล้วกดดาวน์โหลด — ไฟล์จะลง ComfyUI ทันที": "Pick an image model repo below and press Download — files go to ComfyUI right away",
+    "— ยังไม่มีโมเดลภาพ —": "— no image models yet —",
+    "เลือกไฟล์ก่อน": "Choose a file first",
+    "อัปโหลดไม่สำเร็จ — การเชื่อมต่อขัดข้อง": "Upload failed — the connection was interrupted",
+    "อัปโหลดไม่สำเร็จ": "Upload failed",
+    "อัปโหลดไม่สำเร็จ — เครือข่ายขัดข้อง": "Upload failed — network error",
+    "รออัปโหลดรูปต้นฉบับให้เสร็จก่อน แล้วค่อยกดสร้างรูป": "Wait for the source image upload to finish before generating",
+    "ใส่ prompt ก่อน": "Enter a prompt first",
+    "กำลังสร้าง…": "Generating…",
+    "ComfyUI: กำลังสร้างรูป…": "ComfyUI: generating image…",
+    "· แก้จากรูปต้นฉบับ": "· edited from source image",
+    "ส่งคำสั่งหยุดไปที่ ComfyUI แล้ว": "Stop command sent to ComfyUI",
+    "กำลังซิงก์…": "Syncing…",
+    "Open WebUI หยุดอยู่ — กด Start Open WebUI ก่อน": "Open WebUI is stopped — press Start Open WebUI first",
+    "ยังไม่มีข้อมูล power สำหรับช่วงนี้": "No power data for this period yet",
+    "· ไม่มีข้อมูล": "· no data",
+    "กำลังสแกน GGUF และอัปเดต config/registry ของ llama-swap…": "Scanning GGUF files and updating the llama-swap config/registry…",
+    "ปิด auto-unload แล้ว": "Auto-unload disabled",
+    "Export แล้ว": "Exported",
+    "Export backup แล้ว — เก็บไฟล์ไว้ในที่ปลอดภัย": "Backup exported — keep the file somewhere safe",
+    "Import backup นี้? ค่า presets / API keys / model settings ที่มีอยู่จะถูกเขียนทับ": "Import this backup? Existing presets / API keys / model settings will be overwritten",
+    "Import แล้ว": "Imported",
+    "Backup แล้ว": "Backed up",
+    "Restore config จากไฟล์ .zip นี้? presets, per-model configs, idle/benchmarks จะถูกเขียนทับ และชื่อ API key จะถูกคืนให้คีย์เดิมที่ id ตรงกัน (คีย์เดิมยังใช้งานได้)": "Restore config from this .zip file?\n\npresets, per-model configs and idle/benchmarks will be overwritten, and API key names will be restored for existing keys with matching ids (existing keys keep working)",
+    "Restore แล้ว": "Restored",
+    "บันทึกการตั้งค่ารูปภาพ Open WebUI แล้ว": "Open WebUI image settings saved",
+    "ไม่พบโมเดลภาพ": "No image models found",
+    "ยังไม่ได้ติดตั้ง Ollama หรือ ComfyUI": "Ollama or ComfyUI is not installed",
+    "ไม่มี service": "No service",
+    "ตรวจสอบสถานะไม่ได้": "Cannot check status",
+    "container หยุดอยู่ — กด Start Open WebUI": "Container is stopped — press Start Open WebUI",
+    "ยังไม่ตั้งปิดตอนบูต": "Boot-off not configured",
+    "เชื่อมต่อแล้ว — พิมพ์คำสั่งได้เลย (Ctrl+C หยุดโปรเซส, exit ออกจากเชลล์)": "Connected — type a command (Ctrl+C stops the process, exit leaves the shell)",
+    "โหลดตัวแสดง Terminal ไม่สำเร็จ — ตรวจว่าไฟล์ /static/vendor/xterm.min.js โหลดได้": "Cannot load the Terminal UI — check that /static/vendor/xterm.min.js is reachable",
+    "เปิด Terminal ได้สูงสุด 3 tab พร้อมกัน": "Up to 3 Terminal tabs can be open at once",
+    "การเชื่อมต่อปิดลง — กดเชื่อมต่อเพื่อเปิดเชลล์ใหม่": "Connection closed — press Connect to open a new shell",
+    "เชื่อมต่อ WebSocket ไม่สำเร็จ": "WebSocket connection failed",
+    "ตัดการเชื่อมต่อแล้ว — กดเชื่อมต่อเพื่อเปิดเชลล์ใหม่": "Disconnected — press Connect to open a new shell",
+    "ไม่มี tab ที่เปิดอยู่ — กด “＋ Tab ใหม่” เพื่อเปิดเชลล์": "No open tabs — press “+ New tab” to open a shell",
+    "2FA: เปิดอยู่": "2FA: enabled",
+    "เปิดอยู่ — ตอนเข้าสู่ระบบต้องกรอกรหัสจากแอป Authenticator (หรือรหัสกู้คืน) เพิ่มจากรหัสผ่าน": "Enabled — signing in requires a code from your authenticator app (or a recovery code) in addition to the password",
+    "โหลดสถานะไม่สำเร็จ": "Cannot load status",
+    "กรอกให้ครบทั้ง 3 ช่อง": "Fill in all 3 fields",
+    "รหัสใหม่กับยืนยันไม่ตรงกัน": "New password and confirmation do not match",
+    "เปลี่ยนรหัสเรียบร้อย — เซสชันอื่นถูกยกเลิกหมดแล้ว เครื่องนี้ยังเข้าใช้งานต่อได้ด้วยเซสชันใหม่": "Password changed — all other sessions were revoked; this machine continues with a fresh session",
+    "เปลี่ยนรหัสผ่านเรียบร้อย": "Password changed",
+    "กรอกรหัสผ่านปัจจุบันก่อน": "Enter the current password first",
+    "เพิ่ม secret ในแอป Authenticator แล้วกรอกรหัส 6 หลักจากแอปที่ช่องด้านล่าง": "Add the secret to your authenticator app, then enter the 6-digit code below",
+    "กรอกรหัส 6 หลักจากแอปก่อน": "Enter the 6-digit code from the app first",
+    "เปิด 2FA เรียบร้อย — ครั้งต่อไปตอนเข้าสู่ระบบต้องใช้รหัสจากแอปด้วย เก็บรหัสกู้คืนไว้ก่อนออกจากหน้านี้": "2FA enabled — future sign-ins will also require an app code. Save the recovery codes before leaving this page",
+    "เปิด 2FA เรียบร้อย": "2FA enabled",
+    "กรอกรหัสผ่านและรหัส 2FA/กู้คืนก่อนปิด": "Enter your password and 2FA/recovery code before disabling",
+    "ปิด 2FA? การเข้าสู่ระบบครั้งต่อไปจะใช้แค่รหัสผ่าน": "Disable 2FA? Future sign-ins will use only the password",
+    "ปิด 2FA แล้ว": "2FA disabled",
+    "โมเดลที่โหลดอยู่จะถูก unload และ VRAM ถูกคืน — คำขอถัดไปจะโหลดโมเดลใหม่": "Loaded models will be unloaded and VRAM freed — the next request loads the model again",
+    "กำลัง restart llama-swap…": "Restarting llama-swap…",
+    "llama-swap และโมเดลที่โหลดอยู่จะถูก restart — คำขอที่กำลังทำงานอาจถูกตัด": "llama-swap and loaded models will restart — in-flight requests may be cut off",
+    "ไม่สามารถอ่านสถานะ repo ได้": "Cannot read repo status",
+    "รอการตรวจสอบสถานะเสร็จก่อน": "Wait for the status check to finish",
+    "ระบบจะ git fetch แล้ว merge --ff-only เข้า branch ปัจจุบัน พร้อมสร้าง backup tag และ snapshot ก่อนอัปเดต": "The system will git fetch, merge --ff-only into the current branch, and create a backup tag and snapshot before updating",
+    "ไม่ restart": "Do not restart",
+    "· restart llama-swap แล้ว": "· llama-swap restarted",
+    "backup ล่าสุด": "latest backup",
+    "(backup ล่าสุดจากประวัติ)": "(latest backup from history)",
+    "ล้าง presets / idle / benchmarks / per-model overrides กลับค่าเริ่มต้น แล้ว resync และ restart llama-swap": "Reset presets / idle / benchmarks / per-model overrides to defaults, then resync and restart llama-swap",
+    "ข้าม": "Skipped",
+    "Reset AI เป็นค่าเริ่มต้นแล้ว": "AI settings reset to defaults",
+    "ระบบจะส่งคำสั่งถอนการติดตั้ง llama-swap, dashboard และบริการเสริมตามตัวเลือก ภายใน 1.5 วินาที — การกระทำนี้ย้อนกลับยาก": "An uninstall command for llama-swap, the dashboard and selected optional services will be sent within 1.5 seconds — this is hard to undo",
+    "(ค่าเริ่มต้น)": "(default)",
+    "ภาษา: ไทย": "Language: Thai",
+    "ล้าง usage ทั้งหมด?": "Clear all usage?",
+    "ล้าง usage แล้ว": "Usage cleared",
+    "คัดลอกรหัสกู้คืนแล้ว": "Recovery codes copied",
+    "คัดลอกไม่สำเร็จ — เลือกข้อความแล้วกด Ctrl+C / ค้างเพื่อคัดลอก": "Copy failed — select the text and press Ctrl+C / long-press to copy",
+    "ไม่สามารถกู้คืนได้": "This cannot be undone",
+    "โมเดลภาพ": "Image model",
+    "รอคำตอบเสร็จก่อนสลับแชท": "Wait for the response to finish before switching chats",
+    "รอคำตอบเสร็จก่อนลบแชท": "Wait for the response to finish before deleting the chat",
+    "รอคำตอบเสร็จก่อนล้างประวัติ": "Wait for the response to finish before clearing history",
+    "รอคำตอบเสร็จก่อนแก้ข้อความ": "Wait for the response to finish before editing the message",
+    "รอคำตอบเสร็จก่อนสร้างใหม่": "Wait for the response to finish before regenerating",
+    "ต้องยืนยัน (confirm: true)": "confirmation required (confirm: true)",
+    "ต้องขอ challenge token ก่อน (confirm endpoint)": "request a challenge token first (confirm endpoint)",
+    "challenge ไม่ถูกต้องหรือหมดอายุ — ขอ challenge ใหม่": "Invalid or expired challenge — request a new one",
+    "challenge หมดอายุ — ขอ challenge ใหม่": "Challenge expired — request a new one",
+    "รหัสผ่านใหม่ต้องยาวอย่างน้อย 8 ตัวอักษร": "New password must be at least 8 characters",
+    "รหัสใหม่ต้องไม่ซ้ำกับรหัสเดิม": "New password must differ from the current one",
+    "ไม่พบโมเดลใน registry (ตรวจสอบชื่อหรือสแกน/resync)": "Model not found in the registry (check the name or run scan/resync)",
+    "ค่าประมาณเกิน VRAM การ์ด — อาจต้องลด context หรือใช้ RAM ช่วย": "The estimate exceeds the card's VRAM — reduce context or enable RAM offload",
+    "โมเดลนี้กำลังโหลดอยู่ — กด Unload ก่อนลบ": "This model is loaded — press Unload before deleting",
+    "ไม่พบโมเดลนี้ใน registry ของ llama-swap": "This model is not in the llama-swap registry",
+    "โมเดลนี้เป็น symlink ไปยัง Ollama blob (/var/lib/ollama) — ไม่ลบอัตโนมัติเพื่อความปลอดภัย": "This model is a symlink to an Ollama blob (/var/lib/ollama) — not deleted automatically for safety",
+    "โมเดลนี้เป็น symlink — ระบบลบอัตโนมัติเฉพาะไฟล์ GGUF ปกติ (ไม่ลบ symlink หรือไฟล์เป้าหมาย)": "This model is a symlink — automatic deletion only applies to regular GGUF files (not symlinks or targets)",
+    "ไม่พบไฟล์โมเดลบนดิสก์": "Model file not found on disk",
+    "พาธเป็นโฟลเดอร์ — ไม่ลบโฟลเดอร์แบบ recursive": "The path is a directory — recursive folder deletion is not allowed",
+    "ไฟล์โมเดลไม่ใช่ .gguf — ยกเลิก": "The model file is not a .gguf — cancelled",
+    "พาธโมเดลอยู่นอกโฟลเดอร์โมเดลที่อนุญาต": "Model path is outside the allowed model folders",
+    "presets.json ต้องมีรายการ presets": "presets.json must contain a presets list",
+    "presets ในไฟล์ backup มากเกินกำหนด": "Too many presets in the backup file",
+    "api-keys.json ต้องมีรายการ keys": "api-keys.json must contain a keys list",
+    "settings.json ต้องเป็น object": "settings.json must be an object",
+    "พอดี VRAM": "fits in VRAM",
+    "ใช้ RAM ช่วย": "uses RAM offload",
+    "ใหญ่เกิน 12GB": "larger than 12 GB",
+    "repo ต้องอยู่ในรูป user/name": "repo must be in user/name form",
+    "ไม่พบงานดาวน์โหลด": "Download job not found",
+    "ไฟล์แบบแบ่งส่วน (sharded) ยังไม่รองรับ — เลือกไฟล์เดียว": "Sharded files are not supported yet — pick a single file",
+    "ต้องเป็นไฟล์ .gguf และ path ปลอดภัย": "Must be a .gguf file with a safe path",
+    "ไฟล์แบบแบ่งส่วน (split GGUF) ยังไม่รองรับ — เลือกไฟล์เดียว": "Split GGUF files are not supported yet — pick a single file",
+    "URL ต้องขึ้นต้น http:// หรือ https://": "URL must start with http:// or https://",
+    "URL ต้องชี้ไปที่ไฟล์โดยตรง (ลงท้ายด้วยชื่อไฟล์)": "URL must point directly to a file (ending with a file name)",
+    "flash_attention ต้องเป็น on / off / auto": "flash_attention must be on / off / auto",
+    "extra_flags ยาวเกินไปหรือมีอักขระควบคุม": "extra_flags is too long or contains control characters",
+    "Strata ใช้ profile ของตัวเองและรันแยกพอร์ต — Dashboard ไม่โหลดโมเดลผ่าน llama-swap": "Strata uses its own profile and runs on a separate port — the Dashboard does not load models via llama-swap",
+    "ยังไม่ได้ติดตั้ง Strata — ติดตั้งในแผง Components หรือรัน ./install.sh --with-strata": "Strata is not installed — install it from the Components panel or run ./install.sh --with-strata",
+    "backend ต้องเป็น llama-swap หรือ strata": "backend must be llama-swap or strata",
+    "ชื่อไฟล์ไม่ถูกต้อง": "Invalid file name",
+    "ไม่พบไฟล์นี้": "File not found",
+    "ComfyUI กำลังสร้างรูปอยู่ — รอให้เสร็จก่อนลบ": "ComfyUI is generating an image — wait for it to finish before deleting",
+    "ไม่พบรูปนี้ในแกลเลอรี": "Image not found in the gallery",
+    "ต้องสิทธิ์ root สำหรับติดตั้งจริง — กรุณากรอกรหัส sudo หรือใช้โหมด dry-run": "Root privileges are required for a real install — enter the sudo password or use dry-run mode",
+    "เปิด Terminal ได้สูงสุด 3 เซสชันพร้อมกัน": "Up to 3 Terminal sessions can be open at once",
+    "ไม่สามารถรีสตาร์ต llama-swap ได้ — รัน sudo bash ~/local-ai-headless/install-llama-swap-root.sh เพื่อติดตั้ง system service + sudoers": "Cannot restart llama-swap — run sudo bash ~/local-ai-headless/install-llama-swap-root.sh to install the system service + sudoers",
+    "เก็บ QR/secret นี้ให้ดี ระบบจะไม่แสดงซ้ำ": "Keep this QR/secret safe — it will not be shown again",
+    "ไม่พบรูปต้นฉบับที่อัปโหลด — แนบรูปใหม่อีกครั้ง": "Uploaded source image not found — attach the image again",
+    "มีโมเดลแชตโหลดอยู่ — ส่ง auto_unload=true เพื่อสลับโหลด (unload) ก่อนสร้างรูป": "A chat model is loaded — send auto_unload=true to unload it before generating images",
+    "ต้องยืนยันก่อนติดตั้ง (confirm: true)": "Confirmation required before installing (confirm: true)",
+    "ต้องยืนยันก่อนอัปเดต (confirm: true)": "Confirmation required before updating (confirm: true)",
+    "โมเดลนี้ใช้ Strata backend — ไม่แตะ llama-swap; หยุด Strata ผ่าน CLI ของ Strata (strata runtime stop)": "This model uses the Strata backend — llama-swap is untouched; stop Strata via its CLI (strata runtime stop)",
+    "ต้องยืนยันการอัปเดตด้วย confirm: true และพิมพ์ UPDATE": "Confirm the update with confirm: true and type UPDATE",
+    "ต้องยืนยันการ rollback ด้วย confirm: true และพิมพ์ ROLLBACK": "Confirm the rollback with confirm: true and type ROLLBACK",
+    "ยังไม่มีสิทธิ์สั่งรีบูตแบบไม่ต้องรหัสผ่าน — รัน sudo bash ~/local-ai-headless/install-llama-swap-root.sh เพื่อติดตั้ง /etc/sudoers.d/local-ai-headless (อนุญาตเฉพาะ /usr/bin/systemctl reboot, restart llama-swap.service, llama-swap-sync)": "No passwordless reboot permission yet — run sudo bash ~/local-ai-headless/install-llama-swap-root.sh to install /etc/sudoers.d/local-ai-headless (allows only /usr/bin/systemctl reboot, restart llama-swap.service, llama-swap-sync)",
+    "ยังไม่มีสิทธิ์สั่งปิดเครื่องแบบไม่ต้องรหัสผ่าน — รัน installer (stage 05) หรือเพิ่ม /usr/bin/systemctl poweroff ใน /etc/sudoers.d/local-ai-headless": "No passwordless power-off permission yet — run the installer (stage 05) or add /usr/bin/systemctl poweroff to /etc/sudoers.d/local-ai-headless",
+    "size ต้องอยู่ในรูปแบบ 1024x1024": "size must look like 1024x1024",
   };
 
   /* ------------------------------------------------------------------------
@@ -794,6 +1004,336 @@
      Each entry: [RegExp, replacement function].
      ---------------------------------------------------------------------- */
   var RULES = [
+    /* --- action verbs / component jobs (before generic rules) --- */
+    [/^กำลัง (Start|Stop|Restart) ComfyUI…$/, function (m) {
+      var v = m[1];
+      return (v === "Start" ? "Starting" : v === "Stop" ? "Stopping" : "Restarting") + " ComfyUI…";
+    }],
+    [/^ComfyUI (Start|Stop|Restart) สำเร็จ(.*)$/, function (m) {
+      var v = m[1];
+      var past = v === "Start" ? "started" : v === "Stop" ? "stopped" : "restarted";
+      return "ComfyUI " + past + trPart(m[2]);
+    }],
+    [/^ComfyUI (Start|Stop|Restart) ไม่สำเร็จ: (.*)$/, function (m) {
+      return "ComfyUI " + m[1].toLowerCase() + " failed: " + trPart(m[2]);
+    }],
+    [/^ComfyUI (Start|Stop|Restart) ไม่สำเร็จ$/, function (m) {
+      return "ComfyUI " + m[1].toLowerCase() + " failed";
+    }],
+    [/^อัปเดต (.+?) เสร็จ( \(dry-run\))?$/,
+      function (m) { return trPart(m[1]) + " updated" + (m[2] || ""); }],
+    [/^อัปเดต (.+?) ไม่สำเร็จ: (.*)$/,
+      function (m) { return trPart(m[1]) + " update failed: " + trPart(m[2]); }],
+    [/^อัปเดต (.+?) ไม่สำเร็จ$/,
+      function (m) { return trPart(m[1]) + " update failed"; }],
+    [/^ติดตั้ง (.+?) เสร็จ( \(dry-run\))?$/,
+      function (m) { return trPart(m[1]) + " installed" + (m[2] || ""); }],
+    [/^ติดตั้ง (.+?) ไม่สำเร็จ: (.*)$/,
+      function (m) { return trPart(m[1]) + " install failed: " + trPart(m[2]); }],
+    [/^ติดตั้ง (.+?) ไม่สำเร็จ$/,
+      function (m) { return trPart(m[1]) + " install failed"; }],
+    [/^Unload ไม่สำเร็จ: (.*)$/, function (m) { return "Unload failed: " + trPart(m[1]); }],
+    [/^Unload all ไม่สำเร็จ: (.*)$/, function (m) { return "Unload all failed: " + trPart(m[1]); }],
+    [/^Abort ไม่สำเร็จ: (.*)$/, function (m) { return "Abort failed: " + trPart(m[1]); }],
+    [/^โหลด presets ไม่ได้: (.*)$/, function (m) { return "Cannot load presets:" + " " + trPart(m[1]); }],
+    [/^โหลด preset ไม่สำเร็จ: (.*)$/, function (m) { return "Load preset failed:" + " " + trPart(m[1]); }],
+    [/^บันทึก preset ไม่สำเร็จ: (.*)$/, function (m) { return "Save preset failed:" + " " + trPart(m[1]); }],
+    [/^ลบ preset ไม่สำเร็จ: (.*)$/, function (m) { return "Delete preset failed:" + " " + trPart(m[1]); }],
+    [/^Export presets ไม่สำเร็จ: (.*)$/, function (m) { return "Export presets failed:" + " " + trPart(m[1]); }],
+    [/^ไฟล์ preset JSON ไม่ถูกต้อง: (.*)$/, function (m) { return "Invalid preset JSON file:" + " " + trPart(m[1]); }],
+    [/^Import presets ไม่สำเร็จ: (.*)$/, function (m) { return "Import presets failed:" + " " + trPart(m[1]); }],
+    [/^ลบโมเดลไม่สำเร็จ: (.*)$/, function (m) { return "Delete model failed:" + " " + trPart(m[1]); }],
+    [/^โหลดค่าตั้งค่าโมเดลไม่สำเร็จ: (.*)$/, function (m) { return "Cannot load model settings:" + " " + trPart(m[1]); }],
+    [/^Operation JSON ไม่ถูกต้อง: (.*)$/, function (m) { return "Invalid Operation JSON:" + " " + trPart(m[1]); }],
+    [/^Prompt template JSON ไม่ถูกต้อง: (.*)$/, function (m) { return "Invalid prompt template JSON:" + " " + trPart(m[1]); }],
+    [/^บันทึกไม่สำเร็จ: (.*)$/, function (m) { return "Save failed:" + " " + trPart(m[1]); }],
+    [/^คืนค่าโหลดไม่สำเร็จ: (.*)$/, function (m) { return "Reset load defaults failed:" + " " + trPart(m[1]); }],
+    [/^ล้างไม่สำเร็จ: (.*)$/, function (m) { return "Clear failed:" + " " + trPart(m[1]); }],
+    [/^โหลดผล benchmark ไม่ได้: (.*)$/, function (m) { return "Cannot load benchmark results:" + " " + trPart(m[1]); }],
+    [/^Benchmark ไม่สำเร็จ: (.*)$/, function (m) { return "Benchmark failed:" + " " + trPart(m[1]); }],
+    [/^เปลี่ยนชื่อคีย์ไม่สำเร็จ: (.*)$/, function (m) { return "Rename key failed:" + " " + trPart(m[1]); }],
+    [/^หมุนคีย์ไม่สำเร็จ: (.*)$/, function (m) { return "Rotate key failed:" + " " + trPart(m[1]); }],
+    [/^โหลดข้อมูลความปลอดภัยไม่สำเร็จ: (.*)$/, function (m) { return "Cannot load security info:" + " " + trPart(m[1]); }],
+    [/^ค้นหาไม่สำเร็จ: (.*)$/, function (m) { return "Search failed:" + " " + trPart(m[1]); }],
+    [/^ดาวน์โหลดไม่สำเร็จ: (.*)$/, function (m) { return "Download failed:" + " " + trPart(m[1]); }],
+    [/^ทำต่อไม่สำเร็จ: (.*)$/, function (m) { return "Resume failed:" + " " + trPart(m[1]); }],
+    [/^หยุดไม่สำเร็จ: (.*)$/, function (m) { return "Stop failed:" + " " + trPart(m[1]); }],
+    [/^ลบโมเดลภาพไม่สำเร็จ: (.*)$/, function (m) { return "Delete image model failed:" + " " + trPart(m[1]); }],
+    [/^ลบไฟล์ไม่สำเร็จ: (.*)$/, function (m) { return "Delete file failed:" + " " + trPart(m[1]); }],
+    [/^อัปโหลดไม่สำเร็จ: (.*)$/, function (m) { return "Upload failed:" + " " + trPart(m[1]); }],
+    [/^แนบรูปไม่สำเร็จ: (.*)$/, function (m) { return "Attach image failed:" + " " + trPart(m[1]); }],
+    [/^สร้างรูปไม่สำเร็จ: (.*)$/, function (m) { return "Image generation failed:" + " " + trPart(m[1]); }],
+    [/^โหลดรูปไม่สำเร็จ: (.*)$/, function (m) { return "Cannot load images:" + " " + trPart(m[1]); }],
+    [/^คืน VRAM ไม่สำเร็จ: (.*)$/, function (m) { return "Free VRAM failed:" + " " + trPart(m[1]); }],
+    [/^ซิงก์ไม่สำเร็จ: (.*)$/, function (m) { return "Sync failed:" + " " + trPart(m[1]); }],
+    [/^Export ไม่สำเร็จ: (.*)$/, function (m) { return "Export failed:" + " " + trPart(m[1]); }],
+    [/^ไฟล์ JSON ไม่ถูกต้อง: (.*)$/, function (m) { return "Invalid JSON file:" + " " + trPart(m[1]); }],
+    [/^Import ไม่สำเร็จ: (.*)$/, function (m) { return "Import failed:" + " " + trPart(m[1]); }],
+    [/^Backup config ไม่สำเร็จ: (.*)$/, function (m) { return "Config backup failed:" + " " + trPart(m[1]); }],
+    [/^Restore config ไม่สำเร็จ: (.*)$/, function (m) { return "Config restore failed:" + " " + trPart(m[1]); }],
+    [/^เปิด Terminal ไม่สำเร็จ: (.*)$/, function (m) { return "Cannot open Terminal:" + " " + trPart(m[1]); }],
+    [/^โหลดสถานะ Health ไม่สำเร็จ: (.*)$/, function (m) { return "Cannot load Health status:" + " " + trPart(m[1]); }],
+    [/^ตรวจสถานะ repo ไม่สำเร็จ: (.*)$/, function (m) { return "Cannot check repo status:" + " " + trPart(m[1]); }],
+    [/^Reset AI ไม่สำเร็จ: (.*)$/, function (m) { return "Reset AI failed:" + " " + trPart(m[1]); }],
+    [/^รีบูตไม่สำเร็จ: (.*)$/, function (m) { return "Reboot failed:" + " " + trPart(m[1]); }],
+    [/^ปิดเครื่องไม่สำเร็จ: (.*)$/, function (m) { return "Power off failed:" + " " + trPart(m[1]); }],
+    [/^เคลียร์แคชไม่สำเร็จ: (.*)$/, function (m) { return "Clear cache failed:" + " " + trPart(m[1]); }],
+    [/^โหลดไม่ได้: (.*)$/, function (m) { return "Cannot load:" + " " + trPart(m[1]); }],
+    [/^ตรวจ RGB ไม่สำเร็จ: (.*)$/, function (m) { return "RGB check failed:" + " " + trPart(m[1]); }],
+    [/^สั่งไฟ RGB ไม่สำเร็จ: (.*)$/, function (m) { return "RGB command failed:" + " " + trPart(m[1]); }],
+    [/^โหลดสถิติคลังรูปไม่สำเร็จ: (.*)$/, function (m) { return "Cannot load library stats:" + " " + trPart(m[1]); }],
+    [/^โหลดคลังรูปไม่สำเร็จ: (.*)$/, function (m) { return "Cannot load image library:" + " " + trPart(m[1]); }],
+    [/^โหลดคลังรูปเพิ่มไม่สำเร็จ: (.*)$/, function (m) { return "Cannot load more images:" + " " + trPart(m[1]); }],
+    [/^ลบรูปไม่สำเร็จ: (.*)$/, function (m) { return "Delete image failed:" + " " + trPart(m[1]); }],
+    [/^RAM\/VRAM ไม่พอ: (.*)$/, function (m) { return "Not enough RAM/VRAM:" + " " + trPart(m[1]); }],
+    [/^ไม่สำเร็จ: (.*)$/, function (m) { return "Failed:" + " " + trPart(m[1]); }],
+    [/^โหลดข้อมูล log ไม่สำเร็จ: (.*)$/, function (m) { return "Cannot load log metadata:" + " " + trPart(m[1]); }],
+    [/^Prune log ไม่สำเร็จ: (.*)$/, function (m) { return "Prune log failed:" + " " + trPart(m[1]); }],
+    [/^โหลดข้อมูลการใช้ไฟไม่สำเร็จ: (.*)$/, function (m) { return "Cannot load power usage:" + " " + trPart(m[1]); }],
+    [/^เริ่มติดตั้งไม่สำเร็จ: (.*)$/, function (m) { return "Cannot start install:" + " " + trPart(m[1]); }],
+    [/^เช็คอัปเดตไม่สำเร็จ: (.*)$/, function (m) { return "Update check failed:" + " " + trPart(m[1]); }],
+    [/^เริ่มอัปเดตไม่สำเร็จ: (.*)$/, function (m) { return "Cannot start update:" + " " + trPart(m[1]); }],
+    [/^Restart ไม่สำเร็จ: (.*)$/, function (m) { return "Restart failed:" + " " + trPart(m[1]); }],
+    [/^Restart llama-swap ไม่สำเร็จ: (.*)$/, function (m) { return "llama-swap restart failed:" + " " + trPart(m[1]); }],
+    [/^บันทึกการตั้งค่าไม่สำเร็จ: (.*)$/, function (m) { return "Cannot save settings:" + " " + trPart(m[1]); }],
+    [/^git fetch ไม่สำเร็จ: (.*)$/, function (m) { return "git fetch failed:" + " " + trPart(m[1]); }],
+    [/^อัปเดตไม่สำเร็จ: (.*)$/, function (m) { return "Update failed:" + " " + trPart(m[1]); }],
+    [/^Rollback ไม่สำเร็จ: (.*)$/, function (m) { return "Rollback failed:" + " " + trPart(m[1]); }],
+    [/^เตรียม Reset ไม่สำเร็จ: (.*)$/, function (m) { return "Prepare reset failed:" + " " + trPart(m[1]); }],
+    [/^Reset ไม่สำเร็จ: (.*)$/, function (m) { return "Reset failed:" + " " + trPart(m[1]); }],
+    [/^โหลดแผนลบ AI ไม่สำเร็จ: (.*)$/, function (m) { return "Cannot load Delete AI plan:" + " " + trPart(m[1]); }],
+    [/^ลบ AI ไม่สำเร็จ: (.*)$/, function (m) { return "Delete AI failed:" + " " + trPart(m[1]); }],
+    [/^ข้อผิดพลาดล่าสุด: (.*)$/, function (m) { return "Last error:" + " " + trPart(m[1]); }],
+    [/^ตรวจสถานะไม่สำเร็จ: (.*)$/, function (m) { return "Health check failed:" + " " + trPart(m[1]); }],
+    [/^อ่านไฟล์ \.zip ไม่ได้: (.*)$/, function (m) { return "Cannot read .zip file:" + " " + trPart(m[1]); }],
+    [/^ไฟล์ใน zip ใหญ่เกินกำหนด: (.*)$/, function (m) { return "A file inside the zip is too large:" + " " + trPart(m[1]); }],
+    [/^อ่านไฟล์ใน zip ไม่สำเร็จ: (.*)$/, function (m) { return "Cannot read a file in the zip:" + " " + trPart(m[1]); }],
+    [/^model-config ไม่ถูกต้อง: (.*)$/, function (m) { return "Invalid model-config:" + " " + trPart(m[1]); }],
+    [/^model-config ต้องเป็น object: (.*)$/, function (m) { return "model-config must be an object:" + " " + trPart(m[1]); }],
+    [/^ไม่รองรับค่าตั้งค่า load: (.*)$/, function (m) { return "Unsupported load setting:" + " " + trPart(m[1]); }],
+    [/^ไม่พบสคริปต์ติดตั้ง: (.*)$/, function (m) { return "Install script not found:" + " " + trPart(m[1]); }],
+    [/^ไม่รู้จักตัวเลือก: (.*)$/, function (m) { return "Unknown option:" + " " + trPart(m[1]); }],
+    [/^ลบโมเดล “(.+?)” ออกจากดิสก์ถาวร\?(.*)$/, function (m) {
+      var tail = (m[2] || "").trim();
+      var parts = [];
+      if (tail) {
+        var marker = "ไม่สามารถกู้คืนได้";
+        if (tail.slice(-marker.length) === marker) {
+          var rest = tail.slice(0, -marker.length).trim();
+          if (rest) parts.push(trPart(rest));
+          parts.push("This cannot be undone");
+        } else {
+          parts.push(trPart(tail));
+        }
+      }
+      return "Permanently delete model “" + m[1] + "” from disk?" + (parts.length ? "\n\n" + parts.join("\n\n") : "");
+    }],
+    [/^พิมพ์ (.+?) \(ตัวพิมพ์ใหญ่ทั้งหมด\) เพื่อยืนยัน$/, function (m) { return "Type " + m[1] + " (all caps) to confirm"; }],
+    [/^ComfyUI (.+?) สำเร็จ(.*)$/, function (m) { return "ComfyUI " + m[1] + " succeeded" + trPart(m[2]); }],
+    [/^ComfyUI (.+?) ไม่สำเร็จ: (.*)$/, function (m) { return "ComfyUI " + m[1] + " failed: " + trPart(m[2]); }],
+    [/^ComfyUI (.+?) ไม่สำเร็จ$/, function (m) { return "ComfyUI " + m[1] + " failed"; }],
+    [/^พร้อมใช้งาน • llama-swap (.*?) • โหลดอยู่ (\d+) โมเดล • มี ([\d,]+) โมเดลใน registry$/,
+      function (m) { return "Ready • llama-swap " + m[1] + " • " + m[2] + " loaded • " + m[3] + " models in the registry"; }],
+    [/^Loaded (.+?)( in [\d.]+ s)? · บันทึกค่าโหลดใหม่แล้ว$/,
+      function (m) { return "Loaded " + m[1] + (m[2] || "") + " · new load settings saved"; }],
+    [/^โหลด (.+?) แล้ว(.*)$/, function (m) { return "Loaded " + m[1] + m[2]; }],
+    [/^Export (.+?) presets แล้ว$/, function (m) { return "Exported " + m[1] + " presets"; }],
+    [/^Import (\d+) presets\? ระบบจะเพิ่มเป็นรายการใหม่ ไม่ทับ preset เดิม$/,
+      function (m) { return "Import " + m[1] + " presets?\n\nThey are added as new entries and existing presets are not overwritten"; }],
+    [/^Import (\d+) presets แล้ว(.*)$/, function (m) { return "Imported " + m[1] + " presets" + trPart(m[2]); }],
+    [/^· ข้าม (.+)$/, function (m) { return "· skipped " + m[1]; }],
+    [/^· ช่วง (.+?) นาที$/, function (m) { return "· window " + m[1] + " min"; }],
+    [/^· มีไฟล์แก้ค้าง (.+?) ไฟล์$/, function (m) { return "· dirty files: " + m[1]; }],
+    [/^· restart llama-swap แล้ว$/, function () { return "· llama-swap restarted"; }],
+    [/^(.+?) แต่ resync llama-swap ไม่สำเร็จ: (.*)$/,
+      function (m) { return trPart(m[1]) + " but the llama-swap resync failed: " + trPart(m[2]); }],
+    [/^(.+?) — resync config llama-swap แล้ว · ใช้ค่าใหม่เมื่อโหลดครั้งถัดไป \(ถ้าโหลดอยู่ให้ Unload แล้ว Load ใหม่\)$/,
+      function (m) { return trPart(m[1]) + " — llama-swap config resynced · new values apply on the next load (if loaded, Unload then Load again)"; }],
+    [/^(.+?) — กลับเป็นค่าเริ่มต้นและ resync config llama-swap แล้ว$/,
+      function (m) { return trPart(m[1]) + " — restored to defaults and the llama-swap config was resynced"; }],
+    [/^Strata · แยกพอร์ต (.+?) · (.+)$/,
+      function (m) { return "Strata · separate port " + m[1] + " · " + trPart(m[2]); }],
+    [/^(\d+) ข้อความ(.*)$/, function (m) { return m[1] + " messages" + trPart(m[2]); }],
+    [/^\[ไฟล์แนบ: (.+?)\] ``` (.*?) ```$/,
+      function (m) { return "[Attachment: " + m[1] + "]\n```\n" + m[2] + "\n```"; }],
+    [/^MoE CPU offload(?: \((.+?)\)|([^:\s].*?))?: ~(.+?)% routed experts อยู่บน RAM$/,
+      function (m) {
+        var why = m[1] || m[2];
+        return "MoE CPU offload" + (why ? " (" + trPart(why) + ")" : "") + ": ~" + m[3] + "% routed experts in system RAM";
+      }],
+    [/^เริ่ม benchmark (.+?) — อาจใช้เวลาหลายนาที$/, function (m) { return "Starting benchmark " + m[1] + " — this may take several minutes"; }],
+    [/^สร้างคีย์ “(.+?)” แล้ว$/, function (m) { return "Key “" + m[1] + "” created"; }],
+    [/^ชื่อใหม่สำหรับคีย์ “(.+?)”$/, function (m) { return "New name for key “" + m[1] + "”"; }],
+    [/^เปลี่ยนชื่อคีย์เป็น “(.+?)” แล้ว$/, function (m) { return "Key renamed to “" + m[1] + "”"; }],
+    [/^ลบคีย์ “(.+?)” \?$/, function (m) { return "Delete key “" + m[1] + "”?"; }],
+    [/^ลบคีย์ “(.+?)” แล้ว$/, function (m) { return "Key “" + m[1] + "” deleted"; }],
+    [/^หมุนคีย์ “(.+?)” \? คีย์เดิมจะใช้ไม่ได้ทันที และระบบจะแสดงคีย์ใหม่ให้คัดลอก$/,
+      function (m) { return "Rotate key “" + m[1] + "”?\n\nThe old key stops working immediately and a new key will be shown to copy"; }],
+    [/^หมุนคีย์ “(.+?)” แล้ว — คัดลอกคีย์ใหม่ก่อนปิด$/,
+      function (m) { return "Key “" + m[1] + "” rotated — copy the new key before closing"; }],
+    [/^remember\s*:\s*(.+?) วัน$/, function (m) { return "remember    : " + m[1] + " days"; }],
+    [/^fallback\s*:\s*(.+?) ชั่วโมง \(ไม่เลือกจำ\)$/, function (m) { return "fallback    : " + m[1] + " hours (remember unchecked)"; }],
+    [/^กำลังแสดงเฉพาะ “(.+?)” — ตาราง By API \/ key ยังแสดงทุกคีย์เพื่อเปรียบเทียบ$/,
+      function (m) { return "Showing only “" + m[1] + "” — the By API / key table still lists every key for comparison"; }],
+    [/^เฉพาะ (.+)$/, function (m) { return m[1] === "key ที่เลือก" ? "selected key" : "only " + m[1]; }],
+    [/^กรองเฉพาะ (.+?) แล้ว$/, function (m) { return "Filtered to " + m[1]; }],
+    [/^กำลังค้นหา “(.+?)” บน Hugging Face…$/, function (m) { return "Searching “" + m[1] + "” on Hugging Face…"; }],
+    [/^(.+?) ไฟล์ \.safetensors \(ใช้ได้กับ ComfyUI\) · เทียบ VRAM (.+?) GB$/,
+      function (m) { return m[1] + " .safetensors files (works with ComfyUI) · VRAM reference " + m[2] + " GB"; }],
+    [/^(.+?) ไฟล์ \.gguf · เทียบ VRAM (.+?) GB$/,
+      function (m) { return m[1] + " .gguf files · VRAM reference " + m[2] + " GB"; }],
+    [/^เริ่มดาวน์โหลด (.+?) → (.+)$/, function (m) { return "Starting download " + m[1] + " → " + m[2]; }],
+    [/^โหมด (.+?) ต้องการไฟล์ (.+?) — สลับโหมดหรือแก้ URL$/,
+      function (m) { return "Mode " + trPart(m[1]) + " requires " + m[2] + " files — switch mode or fix the URL"; }],
+    [/^(.+?) · พร้อมใช้กับ CheckpointLoaderSimple$/,
+      function (m) { return m[1] + " · ready for CheckpointLoaderSimple"; }],
+    [/^ลบโมเดลภาพ “(.+?)” ออกจากดิสก์ถาวร\? ไม่สามารถกู้คืนได้$/,
+      function (m) { return "Permanently delete image model “" + m[1] + "” from disk?\n\nThis cannot be undone"; }],
+    [/^ลบไฟล์ (.+?) “(.+?)” ออกจากดิสก์ถาวร\? ไม่สามารถกู้คืนได้$/,
+      function (m) { return "Permanently delete " + trPart(m[1]) + " file “" + m[2] + "” from disk?\n\nThis cannot be undone"; }],
+    [/^กำลังอัปโหลด (.+?) \((.+?)\)…$/, function (m) { return "Uploading " + m[1] + " (" + m[2] + ")…"; }],
+    [/^กำลังอัปโหลด (.+?)…$/, function (m) { return "Uploading " + m[1] + "…"; }],
+    [/^เสร็จ: (.+?) พร้อมใช้ทันที$/, function (m) { return "Done: " + m[1] + " ready to use immediately"; }],
+    [/^อัปโหลด (.+?) แล้ว — พร้อมใช้เลย ไม่ต้องรีสตาร์ท$/,
+      function (m) { return m[1] + " uploaded — ready to use, no restart needed"; }],
+    [/^อัปโหลดไม่สำเร็จ \(HTTP (.+?)\)$/, function (m) { return "Upload failed (HTTP " + m[1] + ")"; }],
+    [/^แนบรูปแล้ว: (.+?) — ใส่ prompt แล้วกดสร้างรูปได้เลย$/,
+      function (m) { return "Image attached: " + m[1] + " — enter a prompt and generate"; }],
+    [/^สร้างรูปเสร็จ (.+?) รูป$/, function (m) { return "Generated " + m[1] + " image(s)"; }],
+    [/^คืน VRAM แล้ว · ใช้ (.+?) MiB$/, function (m) { return "VRAM freed · using " + m[1] + " MiB"; }],
+    [/^ซิงก์ Open WebUI แล้ว · (.+?) โมเดล$/, function (m) { return "Synced Open WebUI · " + m[1] + " model(s)"; }],
+    [/^(\S+) บรรทัด · หมวด (.*)$/, function (m) {
+      var cat = m[2], level = "", q = "";
+      var qm = cat.match(/ · ค้นหา “(.*)”$/);
+      if (qm) { q = qm[1]; cat = cat.slice(0, qm.index); }
+      var lm = cat.match(/ · ระดับ (.*)$/);
+      if (lm) { level = lm[1]; cat = cat.slice(0, lm.index); }
+      var catOut = cat === "ทั้งหมด" ? "all" : trPart(cat);
+      return m[1] + " lines · category " + catOut +
+        (level ? " · level " + trPart(level) : "") +
+        (q ? " · search “" + q + "”" : "");
+    }],
+    [/^(.+?) · อัปเดต (.+?) · ตัวอย่างทุก (.+?) วิ · เก็บย้อนหลัง (.+?) วัน(.*)$/, function (m) {
+      return trPart(m[1]) + " · updated " + m[2] + " · samples every " + m[3] + "s · retention " + m[4] + " days" + trPart(m[5]);
+    }],
+    [/^Resync สำเร็จ \((.+?)\)$/, function (m) { return "Resync succeeded (" + m[1] + ")"; }],
+    [/^Resync ไม่สำเร็จ: (.*)$/, function (m) { return "Resync failed: " + trPart(m[1]); }],
+    [/^เปิด · (.+?) นาที$/, function (m) { return "On · " + m[1] + " minutes"; }],
+    [/^เปิด auto-unload หลัง idle (.+?) นาที$/, function (m) { return "Auto-unload enabled after " + m[1] + " idle minutes"; }],
+    [/^Import สำเร็จ · presets (.+?) · keys (.+?) · model configs (.+)$/,
+      function (m) { return "Import succeeded · presets " + m[1] + " · keys " + m[2] + " · model configs " + m[3]; }],
+    [/^Restore config สำเร็จ · presets (.+?) · keys (.+?) · model configs (.+)$/,
+      function (m) { return "Config restore succeeded · presets " + m[1] + " · keys " + m[2] + " · model configs " + m[3]; }],
+    [/^(\S+) (.+?) เสร็จ(.*)$/, function (m) { return trPart(m[1]) + " " + m[2] + " completed" + m[3]; }],
+    [/^llama-swap(?: (.+?))? · (.+?) โมเดล$/,
+      function (m) { return "llama-swap" + (m[1] ? " " + m[1] : "") + " · " + m[2] + " models"; }],
+    [/^(.+) · เชื่อมต่ออยู่$/, function (m) { return m[1] + " · connected"; }],
+    [/^(.+) · ไม่ได้เชื่อมต่อ$/, function (m) { return m[1] + " · disconnected"; }],
+    [/^([\d.,]+ (?:B|KB|MB|GB|TB)) · ([\d,]+) ไฟล์$/, function (m) { return m[1] + " · " + m[2] + " files"; }],
+    [/^แคช __pycache__ (.+?) โฟลเดอร์ · stale \.part (.+?) ไฟล์ · state \.tmp (.+?) ไฟล์ · เกณฑ์ \.part ค้าง (.+?) นาที · กำลังดาวน์โหลด (.+)$/,
+      function (m) { return "Cache __pycache__ " + m[1] + " folders · stale .part " + m[2] + " files · state .tmp " + m[3] + " files · stale .part threshold " + m[4] + " min · downloading " + m[5]; }],
+    [/^เคลียร์แคช\/ไฟล์ชั่วคราว\? จะลบ (.+?) ไฟล์ \(~(.+?)\) — เฉพาะ __pycache__, \.part ที่ค้าง และ \.tmp เก่า \(ไม่แตะโมเดล\/รูปภาพ\/state\)$/,
+      function (m) { return "Clear cache/temp files?\n\nWill delete " + m[1] + " files (~" + m[2] + ") — only __pycache__, stale .part and old .tmp (models/images/state are untouched)"; }],
+    [/^เคลียร์แคชแล้ว · ลบ (.+?) ไฟล์ · คืน (.+)$/,
+      function (m) { return "Cache cleared · removed " + m[1] + " files · freed " + m[2]; }],
+    [/^Restart llama-swap แล้ว(.*)$/, function (m) { return "llama-swap restarted" + m[1]; }],
+    [/^กำลัง (\S+) Open WebUI…$/, function (m) {
+      var v = m[1].toLowerCase();
+      return (v === "start" ? "Starting" : v === "restart" ? "Restarting" : trPart(m[1])) + " Open WebUI…";
+    }],
+    [/^(.+) Open WebUI แล้ว$/, function (m) {
+      var v = m[1];
+      return (v === "Start" ? "Started" : v === "Restart" ? "Restarted" : trPart(v)) + " Open WebUI";
+    }],
+    [/^(.+) Open WebUI ไม่สำเร็จ: (.*)$/, function (m) {
+      var v = m[1];
+      var en = /^(start|stop|restart)$/i.test(v) ? v.toLowerCase() : trPart(v).toLowerCase();
+      return "Open WebUI " + en + " failed: " + trPart(m[2]);
+    }],
+    [/^(.+) Open WebUI ไม่สำเร็จ$/, function (m) {
+      var v = m[1];
+      var en = /^(start|stop|restart)$/i.test(v) ? v.toLowerCase() : trPart(v).toLowerCase();
+      return "Open WebUI " + en + " failed";
+    }],
+    [/^กำลัง restart (.+?)…$/, function (m) { return "Restarting " + m[1] + "…"; }],
+    [/^Restart (.+?) แล้ว$/, function (m) { return m[1] + " restarted"; }],
+    [/^Restart (.+?) ไม่สำเร็จ: (.*)$/, function (m) { return "Restart " + m[1] + " failed: " + trPart(m[2]); }],
+    [/^Restart (.+?) ไม่สำเร็จ$/, function (m) { return "Restart " + m[1] + " failed"; }],
+    [/^(\S+) (.+?) ไม่สำเร็จ$/, function (m) { return trPart(m[1]) + " " + m[2] + " failed"; }],
+    [/^อุปกรณ์ RGB #(.+)$/, function (m) { return "RGB device #" + m[1]; }],
+    [/^ตรวจแล้ว: ผิดปกติ(.*)$/, function (m) {
+      var s = m[1] || "";
+      if (!s) return "Checked: unhealthy";
+      if (s.indexOf(" — ") === 0) return "Checked: unhealthy — " + trPart(s.slice(3));
+      return "Checked: unhealthy " + trPart(s);
+    }],
+    [/^มี commit ใหม่ที่ upstream (\S+) รายการ(.*)$/,
+      function (m) { return "New commits at upstream: " + m[1] + trPart(m[2]); }],
+    [/^นำหน้า upstream (\S+) รายการ(.*)$/,
+      function (m) { return "Ahead of upstream by " + m[1] + " commit(s)" + trPart(m[2]); }],
+    [/^ต้องมี repo สะอาดและ upstream เป็น fast-forward หลังอัปเดต: (.+)$/,
+      function (m) { return "The repo must be clean and upstream fast-forwardable\nAfter update: " + trPart(m[1]); }],
+    [/^อัปเดตแล้ว (\S+) → (\S+)(.*)$/,
+      function (m) { return "Updated " + m[1] + " → " + m[2] + trPart(m[3]); }],
+    [/^จะ git reset --hard ไปยัง (.+?) — ระบบจะสร้าง safety backup tag ก่อนย้อนกลับ$/,
+      function (m) { return "Will git reset --hard to " + trPart(m[1]) + " — a safety backup tag will be created first"; }],
+    [/^เป้าหมาย: (.+?) คืน state snapshot: (.+?) หลัง rollback: (.+)$/,
+      function (m) { return "Target: " + trPart(m[1]) + "\nRestore state snapshot: " + trPart(m[2]) + "\nAfter rollback: " + trPart(m[3]); }],
+    [/^Rollback แล้ว (\S+) → (\S+) \(([^)]+)\)(.*)$/,
+      function (m) { return "Rolled back " + m[1] + " → " + m[2] + " (" + m[3] + ")" + trPart(m[4]); }],
+    [/^จะล้าง: (.+?) สำรองก่อนล้าง: (.+)$/,
+      function (m) { return "Will reset:\n" + m[1] + "\n\nBackup before reset: " + trPart(m[2]); }],
+    [/^ตัวเลือก: (.+?) จะลบ: (.+?) เก็บไว้: (.+)$/,
+      function (m) { return "Options: " + trPart(m[1]) + "\nWill remove: " + m[2] + "\nKept: " + m[3]; }],
+    [/^ลบ AI ถูกบล็อก: (.+?) — ใช้คำสั่งรันด้วยมือด้านบน$/,
+      function (m) { return "Delete AI blocked: " + trPart(m[1]) + " — use the manual command above"; }],
+    [/^ส่งคำสั่งลบ AI แล้ว · เริ่มใน (.+?) วิ · (.*)$/,
+      function (m) { return "Delete AI command sent · starts in " + m[1] + "s · " + trPart(m[2]); }],
+    [/^Cannot load logs: (.*)$/, function (m) { return "Cannot load logs: " + trPart(m[1]); }],
+    [/^อ่านไฟล์ (.+?) ไม่สำเร็จ: (.*)$/, function (m) { return "Cannot read file " + m[1] + ": " + trPart(m[2]); }],
+    [/^อ่านรูป (.+?) ไม่สำเร็จ: (.*)$/, function (m) { return "Cannot read image " + m[1] + ": " + trPart(m[2]); }],
+
+    /* --- server.py dynamic messages --- */
+    [/^ตัวช่วยระบบ llama-swap-sync\/scan ยังเป็นเวอร์ชันเก่าที่ยังไม่รองรับ per-model load overrides — กรุณารัน: sudo bash (.+)$/,
+      function (m) { return "The system llama-swap-sync/scan helper is too old to support per-model load overrides — please run: sudo bash " + m[1]; }],
+    [/^import ได้ไม่เกิน (.+?) presets ต่อครั้ง$/, function (m) { return "You can import at most " + m[1] + " presets at a time"; }],
+    [/^มี presets เกินกำหนด \((.+?)\)$/, function (m) { return "Too many presets (limit " + m[1] + ")"; }],
+    [/^MoE CPU offload: ย้าย routed experts ~(.+?)% ไป System RAM · เหลือ attention\/shared\/embeddings \+ KV cache บน VRAM$/,
+      function (m) { return "MoE CPU offload: moves ~" + m[1] + "% of routed experts to System RAM · attention/shared/embeddings + KV cache stay on VRAM"; }],
+    [/^GPU layers (.+?)\/(.+?) — ส่วนที่เหลือคำนวณไว้ใน System RAM$/,
+      function (m) { return "GPU layers " + m[1] + "/" + m[2] + " — the rest is calculated in System RAM"; }],
+    [/^Strata ไม่รองรับสถาปัตยกรรมของโมเดลนี้ \((.*?)\) — รองรับเฉพาะ (.*)$/,
+      function (m) { return "Strata does not support this model architecture (" + m[1] + ") — supported: " + m[2]; }],
+    [/^Strata backend ไม่ได้ทำงานที่ (.+?) — เริ่มแยกพอร์ตด้วย: (.+)$/,
+      function (m) { return "Strata backend is not running at " + m[1] + " — start it on a separate port with: " + m[2]; }],
+    [/^strata_port (.+?) ต้องแยกจากพอร์ต llama-swap\/dashboard — เลือกพอร์ตอื่น \(เช่น (.+?)\)$/,
+      function (m) { return "strata_port " + m[1] + " must be separate from the llama-swap/dashboard ports — choose another port (e.g. " + m[2] + ")"; }],
+    [/^พอดี VRAM \(ว่าง (.+?) GB\)$/, function (m) { return "fits in VRAM (free " + m[1] + " GB)"; }],
+    [/^ใช้ RAM ช่วย \(VRAM ว่าง (.+?)\/(.+?) GB\)$/, function (m) { return "uses RAM offload (VRAM free " + m[1] + "/" + m[2] + " GB)"; }],
+    [/^ใหญ่เกิน (.+?) GB$/, function (m) { return "larger than " + m[1] + " GB"; }],
+    [/^ไฟล์ต้องลงท้ายด้วย (.+?) สำหรับชนิด (.+)$/, function (m) { return "File must end with " + m[1] + " for type " + m[2]; }],
+    [/^ไฟล์ต้องลงท้ายด้วย (.+)$/, function (m) { return "File must end with " + m[1]; }],
+    [/^(.+?) ต้องเป็น true\/false$/, function (m) { return m[1] + " must be true/false"; }],
+    [/^(.+?) กำลัง(.+?)อยู่$/, function (m) {
+      var v = m[2];
+      return trPart(m[1]) + " is " + (v === "อัปเดต" ? "updating" : v === "ติดตั้ง" ? "installing" : "processing");
+    }],
+    [/^(?![\d\/]+$)(.+?) ติดตั้งแล้ว$/, function (m) { return trPart(m[1]) + " is already installed"; }],
+    [/^(.+?) ยังไม่ได้ติดตั้ง$/, function (m) { return trPart(m[1]) + " is not installed"; }],
+    [/^ลองผิดหลายครั้งเกินไป — รออีก (\S+) วินาที$/, function (m) { return "Too many attempts — retry in " + m[1] + "s"; }],
+    [/^รหัส 2FA ผิดหลายครั้ง — รออีก (\S+) วินาที$/, function (m) { return "Too many wrong 2FA codes — retry in " + m[1] + "s"; }],
+    [/^ไม่พบไฟล์ (\S+): (.*)$/, function (m) { return "File " + m[1] + " not found: " + m[2]; }],
+    [/^ยังไม่มีไฟล์ (.+?) — ดาวน์โหลดหรืออัปโหลดไปที่ (.+)$/,
+      function (m) { return "No " + m[1] + " files yet — download or upload to " + m[2]; }],
+    [/^ยังไม่มีโมเดลภาพ — ดาวน์โหลด checkpoint ไปที่ (.+)$/,
+      function (m) { return "No image models yet — download a checkpoint to " + m[1]; }],
+    [/^ไม่พบโมเดลภาพ: (.*)$/, function (m) { return "Image model not found: " + m[1]; }],
+    [/^ไม่พบ LoRA: (.*)$/, function (m) { return "LoRA not found: " + m[1]; }],
+    [/^โมเดลนี้ตั้งค่า backend เป็น Strata — ไม่โหลดผ่าน llama-swap; เริ่ม Strata แยกพอร์ตด้วย: (.+)$/,
+      function (m) { return "This model is configured to use the Strata backend — it is not loaded via llama-swap; start Strata on a separate port with: " + m[1]; }],
+    [/^ComfyUI (\S+) ไม่สำเร็จหรือยังไม่พร้อม \(ready=(.+?), active=(.+?)\)$/,
+      function (m) { return "ComfyUI " + m[1] + " failed or is not ready (ready=" + m[2] + ", active=" + m[3] + ")"; }],
+
     [/^ผู้ใช้ (.+?) พร้อมใช้งาน$/, function (m) { return "User " + m[1] + " is ready"; }],
     [/^ตรวจไม่พบ llama-swap ที่ (.+)$/, function (m) { return "llama-swap not responding at " + m[1]; }],
     [/^(\d+) อุปกรณ์ · การ์ด RGB แสดงอยู่$/, function (m) { return m[1] + " device(s) · RGB card visible"; }],
@@ -896,6 +1436,8 @@
 
     /* --- logs 2.0 / power --- */
     [/^พิมพ์ (.+) เพื่อยืนยัน$/, function (m) { return "Type " + m[1] + " to confirm"; }],
+    [/^· ระดับ (.+)$/, function (m) { return "· level " + trPart(m[1]); }],
+    [/^· ค้นหา “(.+?)”$/, function (m) { return "· search “" + m[1] + "”"; }],
     [/^([\d,]+) บรรทัด · หมวด (.+?)(?: · ระดับ (.+?))?(?: · ค้นหา “(.+)”)?$/,
       function (m) { return m[1] + " lines · category " + m[2] + (m[3] ? " · level " + m[3] : "") + (m[4] ? " · search “" + m[4] + "”" : ""); }],
     [/^(\d+) หมวด · (.+) · เก็บย้อนหลัง (.+?) วัน · สูงสุด (.+?) \/ ไฟล์ · (.+?) backups$/,
@@ -963,6 +1505,7 @@
 
     /* --- system update / rollback --- */
     [/^สกปรก · ([\d,]+) ไฟล์$/, function (m) { return "Dirty · " + m[1] + " file(s)"; }],
+    [/^(.+?) · (.+?) ไฟล์$/, function (m) { return trPart(m[1]) + " · " + trPart(m[2]) + " files"; }],
     [/^โค้ดล่าสุดแล้ว และ repo สะอาด$/, function () { return "Code is up to date and the repo is clean"; }],
     [/^โค้ดล่าสุดแล้ว · มีไฟล์แก้ค้าง ([\d,]+) ไฟล์ — ต้อง commit\/stash ก่อนอัปเดต$/,
       function (m) { return "Code is up to date · " + m[1] + " dirty file(s) — commit/stash before updating"; }],
@@ -1021,6 +1564,19 @@
 
     missing.add(key);
     return null;
+  }
+
+  function trPart(s) {
+    var raw = String(s == null ? "" : s);
+    if (!THAI.test(raw)) return raw;
+    var lead = raw.match(/^\s*/)[0];
+    var tail = raw.match(/\s*$/)[0];
+    var out = lookup(raw.trim());
+    return out != null ? lead + out + tail : raw;
+  }
+
+  function trSuffix(s) {
+    return trPart(s);
   }
 
   function withSpacing(original, translated) {
@@ -1189,6 +1745,29 @@
     }
     applyAll();
     startObserver();
+  }
+
+  var _nativeConfirm = (typeof window !== "undefined" && typeof window.confirm === "function")
+    ? window.confirm.bind(window) : null;
+  var _nativePrompt = (typeof window !== "undefined" && typeof window.prompt === "function")
+    ? window.prompt.bind(window) : null;
+  if (_nativeConfirm) {
+    window.confirm = function (msg) {
+      if (lang === "en") {
+        var out = lookup(String(msg == null ? "" : msg));
+        if (out != null) msg = out;
+      }
+      return _nativeConfirm(msg);
+    };
+  }
+  if (_nativePrompt) {
+    window.prompt = function (msg, def) {
+      if (lang === "en") {
+        var out = lookup(String(msg == null ? "" : msg));
+        if (out != null) msg = out;
+      }
+      return arguments.length > 1 ? _nativePrompt(msg, def) : _nativePrompt(msg);
+    };
   }
 
   window.LMI18N = {

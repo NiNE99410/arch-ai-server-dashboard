@@ -233,8 +233,8 @@
       </div>
     </div>
     <div class="setup-lang" role="group" aria-label="Language">
-      <button type="button" data-lang="th" class="on">ไทย</button>
-      <button type="button" data-lang="en">EN</button>
+      <button type="button" data-lang="th" class="on" data-i18n="langTh">ไทย</button>
+      <button type="button" data-lang="en" data-i18n="langEn">EN</button>
     </div>
   </div>
 
@@ -367,6 +367,7 @@
   "use strict";
   var I18N = {
     th: {
+      langTh: "ไทย", langEn: "EN",
       brandSub: "ตั้งค่าครั้งแรก", title: "ตั้งค่าครั้งแรก",
       sub: "ยินดีต้อนรับ — ตั้งค่าบัญชีแอดมิน เปิด 2FA และตรวจสอบระบบให้พร้อมใช้งานในไม่กี่ขั้นตอน",
       welcomePoint1Title: "บัญชีแอดมิน",
@@ -396,7 +397,7 @@
       copy: "คัดลอก", copied: "คัดลอกแล้ว", download: "ดาวน์โหลด .txt",
       goDashboard: "เข้าใช้งาน Dashboard",
       foot: "บัญชีและ 2FA เก็บใน state/admin.json (0600) — ไม่อยู่ใน git",
-      loading: "กำลังตรวจสอบ…", summaryError: "ตรวจสอบระบบไม่สำเร็จ: ",
+      loading: "กำลังตรวจสอบ…", summaryError: "ตรวจสอบระบบไม่สำเร็จ: ", summaryBadgeError: "ผิดพลาด",
       llamaOnline: "พร้อมใช้งาน", llamaOffline: "ไม่ตอบสนอง",
       llamaVersion: "เวอร์ชัน {v} · {n} โมเดล", llamaNoVersion: "ไม่พบการตอบสนองที่ {url}",
       strataRunning: "ทำงานอยู่", strataStopped: "ติดตั้งแล้ว", strataMissing: "ยังไม่ได้ติดตั้ง",
@@ -407,9 +408,27 @@
       errPasswordLen: "รหัสผ่านต้องยาวอย่างน้อย 10 ตัวอักษร",
       errPasswordMatch: "รหัสผ่านทั้งสองช่องไม่ตรงกัน",
       errCode: "กรอกรหัส 6 หลักจากแอป",
-      errGeneric: "ดำเนินการไม่สำเร็จ"
+      errGeneric: "ดำเนินการไม่สำเร็จ",
+      errUser: "ชื่อผู้ใช้ต้องเป็น a-z, 0-9, _ . @ - ยาว 2-48 ตัว",
+      errPasswordTooLong: "รหัสผ่านยาวเกินไป",
+      errPasswordMismatch: "รหัสผ่านกับรหัสยืนยันไม่ตรงกัน",
+      errAccountExists: "บัญชีแอดมินถูกสร้างแล้ว",
+      errNotIn2fa: "ไม่ได้อยู่ในขั้นตอนตั้งค่า 2FA",
+      errBadPassword: "รหัสผ่านไม่ถูกต้อง",
+      errRate: "ลองผิดหลายครั้งเกินไป — รออีก {s} วินาที",
+      errTotpRate: "รหัส 2FA ผิดหลายครั้ง — รออีก {s} วินาที",
+      errBadTotpRetry: "รหัส 2FA ไม่ถูกต้อง — ลองใหม่",
+      errBadTotp: "รหัส 2FA ไม่ถูกต้อง",
+      errNoSecret: "ไม่มี secret ค้างอยู่ — เริ่มตั้งค่าใหม่",
+      errStepClosed: "ขั้นตอนนี้ปิดแล้ว",
+      errRequire2fa: "ระบบบังคับเปิด 2FA (SETUP_REQUIRE_2FA=true) — ตั้งค่าไม่ครบไม่ได้",
+      errFirstRun: "ต้องตั้งค่าครั้งแรกก่อน",
+      errNewPasswordLen: "รหัสผ่านใหม่ต้องยาวอย่างน้อย 8 ตัวอักษร",
+      errSamePassword: "รหัสใหม่ต้องไม่ซ้ำกับรหัสเดิม",
+      errLoginRequired: "ต้องเข้าสู่ระบบก่อน"
     },
     en: {
+      langTh: "TH", langEn: "EN",
       brandSub: "First-run setup", title: "First-run setup",
       sub: "Welcome — create the admin account, enable 2FA and check your system in a few quick steps.",
       welcomePoint1Title: "Admin account",
@@ -418,7 +437,7 @@
       welcomePoint2Body: "Scan the QR with an authenticator app and save your recovery codes.",
       welcomePoint3Title: "System summary",
       welcomePoint3Body: "Confirm llama-swap, Strata and GPU status before opening the Dashboard.",
-      welcomeLangHint: "Choose ไทย or English with the buttons above — you can switch language at any time.",
+      welcomeLangHint: "Choose Thai or English with the buttons above — you can switch language at any time.",
       welcomeCta: "Get started",
       stepWelcome: "Welcome", step1: "Account", step2: "2FA", step3: "Summary", step4: "Done",
       accountTitle: "Create admin account",
@@ -439,7 +458,7 @@
       copy: "Copy", copied: "Copied", download: "Download .txt",
       goDashboard: "Open Dashboard",
       foot: "Account and 2FA live in state/admin.json (0600) — never in git.",
-      loading: "Checking…", summaryError: "System check failed: ",
+      loading: "Checking…", summaryError: "System check failed: ", summaryBadgeError: "Error",
       llamaOnline: "Online", llamaOffline: "Offline",
       llamaVersion: "Version {v} · {n} models", llamaNoVersion: "No response at {url}",
       strataRunning: "Running", strataStopped: "Installed", strataMissing: "Not installed",
@@ -450,7 +469,24 @@
       errPasswordLen: "Password must be at least 10 characters.",
       errPasswordMatch: "Passwords do not match.",
       errCode: "Enter the 6-digit code.",
-      errGeneric: "Request failed."
+      errGeneric: "Request failed.",
+      errUser: "Username must use a-z, 0-9, _ . @ - and be 2-48 characters.",
+      errPasswordTooLong: "Password is too long.",
+      errPasswordMismatch: "Password and confirmation do not match.",
+      errAccountExists: "The admin account has already been created.",
+      errNotIn2fa: "Not in the 2FA setup flow.",
+      errBadPassword: "Incorrect password.",
+      errRate: "Too many attempts — retry in {s}s.",
+      errTotpRate: "Too many wrong 2FA codes — retry in {s}s.",
+      errBadTotpRetry: "Invalid 2FA code — try again.",
+      errBadTotp: "Invalid 2FA code.",
+      errNoSecret: "No pending secret — start the setup again.",
+      errStepClosed: "This step is closed.",
+      errRequire2fa: "2FA is enforced (SETUP_REQUIRE_2FA=true) — setup cannot be skipped.",
+      errFirstRun: "First-run setup is required.",
+      errNewPasswordLen: "New password must be at least 8 characters.",
+      errSamePassword: "New password must differ from the current one.",
+      errLoginRequired: "Please sign in first."
     }
   };
   function initialLang() {
@@ -471,6 +507,36 @@
       });
     }
     return text;
+  }
+
+  function localizeServerError(msg) {
+    var raw = String(msg == null ? "" : msg).trim();
+    if (!raw) return tr("errGeneric");
+    if (lang !== "en") return raw;
+    if (!/[\u0E00-\u0E7F]/.test(raw)) return raw;
+    var m = raw.match(/^ลองผิดหลายครั้งเกินไป — รออีก (.+) วินาที$/);
+    if (m) return tr("errRate", { s: m[1] });
+    m = raw.match(/^รหัส 2FA ผิดหลายครั้ง — รออีก (.+) วินาที$/);
+    if (m) return tr("errTotpRate", { s: m[1] });
+    var fixed = {
+      "ชื่อผู้ใช้ต้องเป็น a-z, 0-9, _ . @ - ยาว 2-48 ตัว": "errUser",
+      "รหัสผ่านต้องยาวอย่างน้อย 10 ตัวอักษร": "errPasswordLen",
+      "รหัสผ่านยาวเกินไป": "errPasswordTooLong",
+      "รหัสผ่านกับรหัสยืนยันไม่ตรงกัน": "errPasswordMismatch",
+      "บัญชีแอดมินถูกสร้างแล้ว": "errAccountExists",
+      "ไม่ได้อยู่ในขั้นตอนตั้งค่า 2FA": "errNotIn2fa",
+      "รหัสผ่านไม่ถูกต้อง": "errBadPassword",
+      "รหัส 2FA ไม่ถูกต้อง — ลองใหม่": "errBadTotpRetry",
+      "รหัส 2FA ไม่ถูกต้อง": "errBadTotp",
+      "ไม่มี secret ค้างอยู่ — เริ่มตั้งค่าใหม่": "errNoSecret",
+      "ขั้นตอนนี้ปิดแล้ว": "errStepClosed",
+      "ระบบบังคับเปิด 2FA (SETUP_REQUIRE_2FA=true) — ตั้งค่าไม่ครบไม่ได้": "errRequire2fa",
+      "ต้องตั้งค่าครั้งแรกก่อน": "errFirstRun",
+      "รหัสผ่านใหม่ต้องยาวอย่างน้อย 8 ตัวอักษร": "errNewPasswordLen",
+      "รหัสใหม่ต้องไม่ซ้ำกับรหัสเดิม": "errSamePassword",
+      "ต้องเข้าสู่ระบบก่อน": "errLoginRequired"
+    };
+    return fixed[raw] ? tr(fixed[raw]) : tr("errGeneric");
   }
 
   function setText(id, text) {
@@ -584,9 +650,9 @@
   function renderSummary() {
     if (!$("paneDone") || $("paneDone").classList.contains("hidden")) return;
     if (state.summaryError) {
-      setBadge("summaryLlamaBadge", lang === "en" ? "Error" : "ผิดพลาด", "down");
-      setBadge("summaryStrataBadge", lang === "en" ? "Error" : "ผิดพลาด", "down");
-      setBadge("summaryGpuBadge", lang === "en" ? "Error" : "ผิดพลาด", "down");
+      setBadge("summaryLlamaBadge", tr("summaryBadgeError"), "down");
+      setBadge("summaryStrataBadge", tr("summaryBadgeError"), "down");
+      setBadge("summaryGpuBadge", tr("summaryBadgeError"), "down");
       setText("summaryLlamaText", tr("summaryError") + state.summaryError);
       setText("summaryStrataText", tr("summaryError") + state.summaryError);
       setText("summaryGpuText", tr("summaryError") + state.summaryError);
@@ -651,7 +717,7 @@
         });
       })
       .then(function (data) { state.summary = data; renderSummary(); })
-      .catch(function (e) { state.summaryError = (e && e.message) || String(e); renderSummary(); });
+      .catch(function (e) { state.summaryError = localizeServerError((e && e.message) || String(e)); renderSummary(); });
   }
 
   function showDone(codes, meta) {
@@ -723,7 +789,7 @@
       if (r.data.step === "done") showDone([], { totp_skipped: true });
       else showTotp(r.data);
     } catch (e) {
-      err("accountError", e.message || String(e));
+      err("accountError", localizeServerError((e && e.message) || String(e)));
     } finally {
       btn.disabled = false;
     }
@@ -739,7 +805,7 @@
       if (!r.ok || !r.data.ok) throw new Error(r.data.error || tr("errGeneric"));
       showTotp(r.data);
     } catch (e) {
-      err("resumeError", e.message || String(e));
+      err("resumeError", localizeServerError((e && e.message) || String(e)));
     } finally {
       btn.disabled = false;
     }
@@ -760,7 +826,7 @@
       if (!r.ok || !r.data.ok) throw new Error(r.data.error || tr("errGeneric"));
       showDone(r.data.recovery_codes || [], { totp_enabled: true });
     } catch (e) {
-      err("totpError", e.message || String(e));
+      err("totpError", localizeServerError((e && e.message) || String(e)));
       $("setupCode").select();
     } finally {
       btn.disabled = false;
@@ -776,7 +842,7 @@
       if (!r.ok || !r.data.ok) throw new Error(r.data.error || tr("errGeneric"));
       showDone([], { totp_skipped: true });
     } catch (e) {
-      err("totpError", e.message || String(e));
+      err("totpError", localizeServerError((e && e.message) || String(e)));
     } finally {
       btn.disabled = false;
     }

@@ -15,8 +15,11 @@
         }
         if (t !== "classic") t = "minimal";
         document.documentElement.setAttribute("data-theme", t);
+        var lang = localStorage.getItem("lmstudio.lang") === "en" ? "en" : "th";
+        document.documentElement.setAttribute("lang", lang);
       } catch (e) {
         document.documentElement.setAttribute("data-theme", "minimal");
+        document.documentElement.setAttribute("lang", "th");
       }
     })();
   </script>
@@ -30,7 +33,7 @@
 <body class="login-body">
 <main class="login-wrap">
   <section class="login-card panel" aria-labelledby="loginTitle">
-    <button id="loginLang" class="btn ghost small icon-btn login-lang" type="button" title="Language / ภาษา" aria-label="Language"><span id="loginLangLabel" class="mono" style="font-size:11px;letter-spacing:.06em">TH</span></button>
+    <button id="loginLang" class="btn ghost small icon-btn login-lang" type="button" title="Language" aria-label="Language"><span id="loginLangLabel" class="mono" style="font-size:11px;letter-spacing:.06em">TH</span></button>
     <div class="login-logo" aria-hidden="true">LM</div>
     <h1 id="loginTitle">LM Studio <em>Dashboard</em></h1>
     <p class="login-sub" data-i18n="login.sub">ใส่รหัสผ่านแอดมินเพื่อเข้าใช้งาน</p>
@@ -90,6 +93,8 @@
   "use strict";
   const I18N = {
     th: {
+      "doc.title": "เข้าสู่ระบบ · LM Studio Dashboard",
+      "langBtn": "เปลี่ยนภาษา",
       "login.sub": "ใส่รหัสผ่านแอดมินเพื่อเข้าใช้งาน",
       "login.password": "รหัสผ่าน",
       "login.totp": "รหัส 2FA จากแอป Authenticator (หรือรหัสกู้คืน)",
@@ -105,8 +110,15 @@
       "err.badPw": "รหัสผ่านไม่ถูกต้อง",
       "err.net": "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — ตรวจสอบ Wi-Fi / Tailscale",
       "err.totpNeeded": "รหัสผ่านถูกต้อง — กรอกรหัส 2FA เพื่อยืนยันตัวตน",
+      "err.noAccount": "ยังไม่มีบัญชีแอดมิน — ต้องตั้งค่าครั้งแรกก่อน",
+      "err.totpRate": "รหัส 2FA ผิดหลายครั้ง — รออีก {s} วินาที",
+      "err.badTotp": "รหัส 2FA ไม่ถูกต้อง",
+      "err.badTotpRetry": "รหัส 2FA ไม่ถูกต้อง — ลองใหม่",
+      "err.firstRun": "ต้องตั้งค่าครั้งแรกก่อน",
     },
     en: {
+      "doc.title": "Sign in · LM Studio Dashboard",
+      "langBtn": "Language",
       "login.sub": "Enter the admin password to continue",
       "login.password": "Password",
       "login.totp": "2FA code from your authenticator (or a recovery code)",
@@ -122,10 +134,41 @@
       "err.badPw": "Wrong password",
       "err.net": "Cannot reach the server — check Wi-Fi / Tailscale",
       "err.totpNeeded": "Password accepted — enter your 2FA code",
+      "err.noAccount": "No admin account yet — first-run setup is required",
+      "err.totpRate": "Too many wrong 2FA codes — retry in {s}s",
+      "err.badTotp": "Invalid 2FA code",
+      "err.badTotpRetry": "Invalid 2FA code — try again",
+      "err.firstRun": "First-run setup is required",
     },
   };
   function lang() { return document.documentElement.getAttribute("lang") === "en" ? "en" : "th"; }
-  function t(key) { return ((I18N[lang()] || I18N.th)[key] || key); }
+  function t(key, vars) {
+    let text = ((I18N[lang()] || I18N.th)[key] || key);
+    if (vars) {
+      Object.keys(vars).forEach((k) => {
+        text = text.replace(new RegExp("\\{" + k + "\\}", "g"), String(vars[k] == null ? "" : vars[k]));
+      });
+    }
+    return text;
+  }
+  function localizeServerError(msg) {
+    const raw = String(msg == null ? "" : msg).trim();
+    if (!raw) return t("err.default");
+    if (lang() !== "en") return raw;
+    if (!/[\u0E00-\u0E7F]/.test(raw)) return raw;
+    let m = raw.match(/^ลองผิดหลายครั้งเกินไป — รออีก (.+) วินาที$/);
+    if (m) return t("err.rate", { s: m[1] });
+    m = raw.match(/^รหัส 2FA ผิดหลายครั้ง — รออีก (.+) วินาที$/);
+    if (m) return t("err.totpRate", { s: m[1] });
+    const fixed = {
+      "ยังไม่มีบัญชีแอดมิน — ต้องตั้งค่าครั้งแรกก่อน": "err.noAccount",
+      "ต้องตั้งค่าครั้งแรกก่อน": "err.firstRun",
+      "รหัสผ่านไม่ถูกต้อง": "err.badPw",
+      "รหัส 2FA ไม่ถูกต้อง": "err.badTotp",
+      "รหัส 2FA ไม่ถูกต้อง — ลองใหม่": "err.badTotpRetry",
+    };
+    return fixed[raw] ? t(fixed[raw]) : t("err.default");
+  }
   function applyLang(l) {
     const code = l === "en" ? "en" : "th";
     document.documentElement.setAttribute("lang", code);
@@ -140,6 +183,12 @@
     if (sub) sub.textContent = dict["login.sub"];
     const label = document.getElementById("loginLangLabel");
     if (label) label.textContent = code.toUpperCase();
+    const langBtn = document.getElementById("loginLang");
+    if (langBtn) {
+      langBtn.title = t("langBtn");
+      langBtn.setAttribute("aria-label", t("langBtn"));
+    }
+    document.title = t("doc.title");
     try { localStorage.setItem("lmstudio.lang", code); } catch {}
     applyRememberDays();
     const submitBtn = document.getElementById("loginSubmit");
@@ -170,7 +219,7 @@
   }
 
   function showError(msg) {
-    errorBox.textContent = String(msg || t("err.default"));
+    errorBox.textContent = localizeServerError(msg || t("err.default"));
     errorBox.classList.remove("hidden");
   }
   function clearError() {
