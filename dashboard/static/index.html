@@ -384,7 +384,6 @@
           <pre id="chatRequestPreview" class="logbox small mono">—</pre>
           <button id="chatCopyCurl" class="btn ghost small" type="button">Copy cURL</button>
         </details>
-        <p class="hint">ทุก request ถูกบันทึกใน API &amp; Usage • ปุ่ม Stop / Abort ตัด generation ได้ทันที</p>
       </aside>
 
       <div class="chat-main">
@@ -435,7 +434,6 @@
             <div id="chatEmpty" class="chat-empty">
               <span class="chat-avatar assistant lg" aria-hidden="true">AI</span>
               <h2 class="chat-empty-title">วันนี้อยากให้ช่วยอะไรดี?</h2>
-              <p class="chat-empty-sub">เลือกโมเดลที่ sidebar แล้วเริ่มพิมพ์ — หรือลองตัวอย่างด้านล่าง</p>
               <div class="suggest-grid">
                 <button class="suggest" type="button" data-prompt="ช่วยอธิบายความแตกต่างระหว่าง Quantization Q4_K_M กับ Q8_0 แบบเข้าใจง่าย">
                   <b>อธิบายเรื่องโมเดล</b><small>Quantization ต่างกันอย่างไร</small>
@@ -468,7 +466,6 @@
                 <span class="send-label">ส่ง</span><span class="send-arrow" aria-hidden="true">↑</span>
               </button>
             </div>
-            <p class="composer-note">ทุก request ถูกบันทึกใน API &amp; Usage · ปุ่ม Stop / Abort ตัด generation ได้ทันที</p>
           </div>
         </div>
 
@@ -477,7 +474,6 @@
             <h2>Benchmark <span id="benchCount" class="muted mono"></span></h2>
             <button id="benchRefresh" class="btn ghost small" type="button">Refresh</button>
           </div>
-          <p class="hint">เปรียบเทียบ TTFT / tok/s / Peak VRAM ของแต่ละโมเดล ด้วย prompt มาตรฐาน</p>
           <div class="table-wrap">
             <table class="table compact">
               <thead>
@@ -1398,7 +1394,7 @@
 
     <div class="panel" id="owuiPanel">
       <div class="panel-head wrap">
-        <h2>Open WebUI — สร้างรูปภาพ</h2>
+        <h2 title="มีผลกับหน้าแชท Open WebUI. ถ้าเพิ่ม/ลบโมเดลภาพ ให้กดซิงก์โมเดลภาพ">Open WebUI — สร้างรูปภาพ</h2>
         <span id="owImagesStatus" class="badge">…</span>
       </div>
       <div class="settings-grid">
@@ -1435,7 +1431,6 @@
             <button id="startOwuiBtn" class="btn ghost" type="button">Start Open WebUI</button>
             <button id="restartOwuiBtn" class="btn ghost" type="button">Restart Open WebUI</button>
           </div>
-          <p class="hint">มีผลกับหน้าแชท Open WebUI. ถ้าเพิ่ม/ลบโมเดลภาพ ให้กดซิงก์โมเดลภาพ</p>
         </div>
         <div id="comfyStatusBlock">
           <h3>สถานะ ComfyUI</h3>
@@ -1457,10 +1452,9 @@
 
     <div class="panel" id="rgbPanel">
       <div class="panel-head wrap">
-        <h2>ไฟ RGB (RAM / เคส)</h2>
+        <h2 title="ควบคุมผ่าน OpenRGB — ตรวจพบ Corsair Vengeance RGB (RAM). ไฟเคสที่ต่อกับ header เมนบอร์ดอาจต้องตั้งใน BIOS">ไฟ RGB (RAM / เคส)</h2>
         <span id="rgbBootStatus" class="badge">…</span>
       </div>
-      <p class="muted">ควบคุมผ่าน OpenRGB — ตรวจพบ Corsair Vengeance RGB (RAM). ไฟเคสที่ต่อกับ header เมนบอร์ดอาจต้องตั้งใน BIOS</p>
       <div class="quick">
         <button id="rgbOffBtn" class="btn ghost" type="button">ปิดไฟ RGB</button>
         <button id="rgbOnBtn" class="btn ghost" type="button">เปิดไฟ RGB</button>

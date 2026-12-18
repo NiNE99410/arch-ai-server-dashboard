@@ -60,15 +60,9 @@
     "ตั้งค่าโมเดลนี้": "Configure this model",
     "auto (ตามโมเดล)": "auto (per model)",
     "Sampling ละเอียด": "Detailed sampling",
-    "ทุก request ถูกบันทึกใน API & Usage · ปุ่ม Stop / Abort ตัด generation ได้ทันที":
-      "Every request is recorded in API & Usage · Stop / Abort cuts the generation immediately",
-    "ทุก request ถูกบันทึกใน API & Usage • ปุ่ม Stop / Abort ตัด generation ได้ทันที":
-      "Every request is recorded in API & Usage • Stop / Abort cuts the generation immediately",
     "llama-swap · โหลดทีละโมเดลและคืน VRAM อัตโนมัติ":
       "llama-swap · loads one model at a time and frees VRAM automatically",
     "วันนี้อยากให้ช่วยอะไรดี?": "What can I help you with today?",
-    "เลือกโมเดลที่ sidebar แล้วเริ่มพิมพ์ — หรือลองตัวอย่างด้านล่าง":
-      "Pick a model in the sidebar and start typing — or try an example below",
     "อธิบายเรื่องโมเดล": "Explain a model",
     "Quantization ต่างกันอย่างไร": "How do quantizations differ",
     "เขียนโค้ด": "Write code",
@@ -80,8 +74,6 @@
     "ส่ง": "Send",
     "ส่งข้อความ (Enter)": "Send message (Enter)",
     "1 ผล": "1 result",
-    "เปรียบเทียบ TTFT / tok/s / Peak VRAM ของแต่ละโมเดล ด้วย prompt มาตรฐาน":
-      "Compare TTFT / tok/s / peak VRAM across models with a standard prompt",
 
     /* --- images --- */
     "ซิงก์กับ Open WebUI": "Sync with Open WebUI",
