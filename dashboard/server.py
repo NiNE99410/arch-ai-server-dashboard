@@ -1629,6 +1629,79 @@ def save_presets(presets):
     write_json(PRESETS_FILE, [_clean_preset(p) for p in presets])
 
 
+PRESET_IMPORT_MAX = 200
+PRESET_TOTAL_MAX = 500
+PRESET_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
+
+
+def export_presets(preset_id: str | None = None):
+    """Return a shareable JSON payload of presets (never contains secrets)."""
+    presets = load_presets()
+    pid = str(preset_id or "").strip()
+    if pid:
+        presets = [p for p in presets if p.get("id") == pid]
+        if not presets:
+            raise LookupError("ไม่พบ preset นี้")
+    return {
+        "ok": True,
+        "format": "local-ai-presets",
+        "version": 1,
+        "name": "Local AI Dashboard Quick Presets",
+        "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "count": len(presets),
+        "secrets_included": False,
+        "presets": presets,
+    }
+
+
+def import_presets(data):
+    """Merge presets from a shared JSON file; existing ids are never overwritten."""
+    if isinstance(data, list):
+        items = data
+    elif isinstance(data, dict):
+        if isinstance(data.get("presets"), list):
+            items = data["presets"]
+        elif isinstance(data.get("preset"), dict):
+            items = [data["preset"]]
+        else:
+            raise ValueError("ไม่พบรายการ presets ในข้อมูลที่ import")
+    else:
+        raise ValueError("ข้อมูล import ต้องเป็น JSON object/array")
+    if len(items) > PRESET_IMPORT_MAX:
+        raise ValueError(f"import ได้ไม่เกิน {PRESET_IMPORT_MAX} presets ต่อครั้ง")
+    existing = load_presets()
+    used = {str(p.get("id")) for p in existing}
+    imported = []
+    skipped = 0
+    for item in items:
+        if not isinstance(item, dict):
+            skipped += 1
+            continue
+        p = _clean_preset(item)
+        pid = p.get("id") or ""
+        if not PRESET_ID_RE.match(pid) or pid in used:
+            while True:
+                pid = "preset_" + secrets.token_hex(4)
+                if pid not in used:
+                    break
+            p["id"] = pid
+        used.add(pid)
+        imported.append(p)
+    if not imported:
+        raise ValueError("ไม่พบ preset ที่ถูกต้องในไฟล์")
+    if len(existing) + len(imported) > PRESET_TOTAL_MAX:
+        raise ValueError(f"มี presets เกินกำหนด ({PRESET_TOTAL_MAX})")
+    all_presets = existing + imported
+    save_presets(all_presets)
+    return {
+        "ok": True,
+        "imported": len(imported),
+        "skipped": skipped,
+        "presets": all_presets,
+        "imported_ids": [p["id"] for p in imported],
+    }
+
+
 # --------------------------------------------------------------------------
 # VRAM estimate (registry heuristic; no external CLI required)
 # --------------------------------------------------------------------------
@@ -6737,6 +6810,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, list_llama_models())
         elif path == "/api/presets":
             self.send_json(200, {"ok": True, "presets": load_presets()})
+        elif path == "/api/presets/export":
+            try:
+                pid = (qs.get("id", [""])[0] or "").strip()
+                self.send_json(200, export_presets(pid or None))
+            except LookupError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
         elif path == "/api/settings/idle":
             self.send_json(200, {"ok": True, **idle_settings()})
         elif path == "/api/benchmark":
@@ -7198,6 +7279,15 @@ class Handler(BaseHTTPRequestHandler):
             presets = [p for p in load_presets() if p["id"] != pid]
             save_presets(presets)
             self.send_json(200, {"ok": True, "presets": presets})
+        elif path == "/api/presets/import":
+            try:
+                res = import_presets(body)
+                log_event("api", f"imported {res['imported']} presets")
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
         elif path == "/api/presets/reset":
             save_presets([_clean_preset(p) for p in DEFAULT_PRESETS])
             self.send_json(200, {"ok": True, "presets": load_presets()})

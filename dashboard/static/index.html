@@ -1650,6 +1650,12 @@
       </div>
       <button id="presetClose" class="btn ghost small icon-btn" type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
+    <div class="quick">
+      <button id="presetExportBtn" class="btn ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg> Export presets .json</button>
+      <label class="btn ghost small" for="presetImportInput"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> Import presets .json</label>
+      <input id="presetImportInput" type="file" accept="application/json,.json" class="hidden">
+    </div>
+    <p class="hint">Export ไว้แชร์ preset ให้เครื่องอื่น หรือ Import ไฟล์จากคนอื่น — ระบบจะเพิ่มเป็นรายการใหม่และไม่ทับ id เดิม</p>
     <h3>รายการที่มีอยู่</h3>
     <div id="presetListEditor" class="preset-editor-list"></div>
     <form id="presetForm">

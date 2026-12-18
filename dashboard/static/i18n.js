@@ -419,6 +419,13 @@
 
     /* --- misc dialogs --- */
     "ยังไม่มี preset — กด “จัดการ presets” เพื่อสร้าง": "No presets yet — press “Manage presets” to create one",
+    "Export ไว้แชร์ preset ให้เครื่องอื่น หรือ Import ไฟล์จากคนอื่น — ระบบจะเพิ่มเป็นรายการใหม่และไม่ทับ id เดิม":
+      "Export to share presets with another machine or Import someone else's file — entries are added as new items and existing ids are never overwritten",
+    "ไม่พบรายการ presets ในข้อมูลที่ import": "No presets found in the import data",
+    "ไม่พบ preset ที่ถูกต้องในไฟล์": "No valid presets found in this file",
+    "ไม่พบ presets ในไฟล์ JSON นี้": "No presets found in this JSON file",
+    "ไม่พบ preset นี้": "Preset not found",
+    "ข้อมูล import ต้องเป็น JSON object/array": "Import data must be a JSON object/array",
     "Preset นี้ยังไม่ได้เลือกโมเดล": "This preset has no model selected",
     "ใส่ชื่อ preset ก่อน": "Enter a preset name first",
     "ต้องเป็น JSON object": "Must be a JSON object",

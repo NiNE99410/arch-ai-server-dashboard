@@ -916,6 +916,52 @@
     }
   }
 
+  async function exportPresets() {
+    try {
+      const data = await api("/api/presets/export");
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+      a.href = url;
+      a.download = `local-ai-presets-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      toast(`Export ${data.count ?? (data.presets || []).length} presets แล้ว`);
+    } catch (e) {
+      toast(`Export presets ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function importPresets(file) {
+    if (!file) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch (e) {
+      toast(`ไฟล์ preset JSON ไม่ถูกต้อง: ${e.message}`, true);
+      return;
+    }
+    const count = Array.isArray(parsed)
+      ? parsed.length
+      : Array.isArray(parsed && parsed.presets)
+        ? parsed.presets.length
+        : parsed && parsed.preset ? 1 : 0;
+    if (!count) { toast("ไม่พบ presets ในไฟล์ JSON นี้", true); return; }
+    if (!confirm(`Import ${count} presets?\n\nระบบจะเพิ่มเป็นรายการใหม่ ไม่ทับ preset เดิม`)) return;
+    try {
+      const res = await api("/api/presets/import", { method: "POST", body: JSON.stringify(parsed) });
+      state.presets = res.presets || state.presets;
+      renderPresets();
+      renderPresetEditor();
+      toast(`Import ${res.imported} presets แล้ว${res.skipped ? ` · ข้าม ${res.skipped}` : ""}`);
+    } catch (e) {
+      toast(`Import presets ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
   // ------------------------------------------------------------------ models
   async function refreshModels() {
     if (state.modelsBusy) return;
@@ -5154,6 +5200,12 @@
     });
     $("presetForm").addEventListener("submit", savePreset);
     $("presetReset").addEventListener("click", resetPresets);
+    $("presetExportBtn")?.addEventListener("click", exportPresets);
+    $("presetImportInput")?.addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      await importPresets(file);
+    });
 
     $("imgRefresh").addEventListener("click", () => { loadImageModels(); loadImages(); });
     if ($("imgArch")) $("imgArch").addEventListener("change", () => applyArch($("imgArch").value));
