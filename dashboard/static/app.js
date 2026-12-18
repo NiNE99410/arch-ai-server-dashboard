@@ -213,6 +213,30 @@
     return new Promise((resolve) => { confirmResolver = resolve; });
   }
 
+  // ---------------------------------------------------------- sudo password modal
+  let sudoPwResolver = null;
+
+  function settleSudoPrompt(submitted) {
+    const resolve = sudoPwResolver;
+    if (!resolve) return;
+    sudoPwResolver = null;
+    const input = $("sudoPwInput");
+    const value = submitted ? String((input && input.value) || "") : null;
+    if (input) input.value = "";
+    $("sudoPwModal")?.classList.add("hidden");
+    resolve(value);
+  }
+
+  function uiSudoPassword() {
+    const modal = $("sudoPwModal");
+    if (!modal) return Promise.resolve(null);
+    const input = $("sudoPwInput");
+    if (input) input.value = "";
+    modal.classList.remove("hidden");
+    setTimeout(() => input?.focus(), 20);
+    return new Promise((resolve) => { sudoPwResolver = resolve; });
+  }
+
   // ------------------------------------------------------------------ theme
   const THEME_LABELS = { minimal: "Minimal", classic: "Classic" };
   const THEME_COLORS = { minimal: "#08080a", classic: "#09090b" };
@@ -6186,6 +6210,29 @@
     tick();
   }
 
+  async function componentApiWithSudo(path, payload) {
+    try {
+      return await api(path, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    } catch (e) {
+      if (!e || e.status !== 403 || !e.body || !e.body.needs_sudo_password) throw e;
+      const pw = await uiSudoPassword();
+      if (pw == null) return null;
+      const input = $("sudoPwInput");
+      if (input) input.value = "";
+      if (!pw) {
+        toast("กรุณากรอกรหัส sudo", true);
+        return null;
+      }
+      return await api(path, {
+        method: "POST",
+        body: JSON.stringify({ ...payload, sudo_password: pw }),
+      });
+    }
+  }
+
   async function startComponentInstall(cid) {
     const info = componentInfo(cid) || {};
     const isStrata = cid === "strata";
@@ -6200,16 +6247,18 @@
             : "ติดตั้งเฉพาะคอมโพเนนต์ที่เลือกบนเครื่องนี้"),
       detail: dry || isStrata
         ? undefined
-        : "ต้องมีสิทธิ์ root (sudo แบบไม่ถามรหัสผ่าน) — ถ้าไม่มีให้เปิด dry-run เพื่อตรวจก่อน",
+        : "ต้องมีสิทธิ์ root — ระบบจะขอรหัส sudo ครั้งเดียวหากไม่ได้ตั้ง sudo แบบไม่ถามรหัสผ่าน",
       confirmText: dry ? "เริ่ม dry-run" : "ติดตั้ง",
       danger: false,
     });
     if (!ok) return;
     try {
-      const res = await api("/api/components/install", {
-        method: "POST",
-        body: JSON.stringify({ component: cid, confirm: true, dry_run: dry }),
+      const res = await componentApiWithSudo("/api/components/install", {
+        component: cid,
+        confirm: true,
+        dry_run: dry,
       });
+      if (!res) return;
       state.components.job = res.job;
       renderComponentsJob(res.job);
       renderComponentsPanel();
@@ -6235,10 +6284,12 @@
     });
     if (!ok) return;
     try {
-      const res = await api("/api/components/update", {
-        method: "POST",
-        body: JSON.stringify({ component: cid, confirm: true, dry_run: dry }),
+      const res = await componentApiWithSudo("/api/components/update", {
+        component: cid,
+        confirm: true,
+        dry_run: dry,
       });
+      if (!res) return;
       state.components.job = res.job;
       renderComponentsJob(res.job);
       renderComponentsPanel();
@@ -7654,8 +7705,20 @@
     $("confirmModal")?.addEventListener("click", (e) => {
       if (e.target === $("confirmModal")) settleConfirm(false);
     });
+    $("sudoPwRun")?.addEventListener("click", () => settleSudoPrompt(true));
+    $("sudoPwCancel")?.addEventListener("click", () => settleSudoPrompt(false));
+    $("sudoPwInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        settleSudoPrompt(true);
+      }
+    });
+    $("sudoPwModal")?.addEventListener("click", (e) => {
+      if (e.target === $("sudoPwModal")) settleSudoPrompt(false);
+    });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && confirmResolver) settleConfirm(false);
+      if (e.key === "Escape" && sudoPwResolver) settleSudoPrompt(false);
     });
     $("shutdownBtn")?.addEventListener("click", shutdownMachine);
     $("shutdownPhrase")?.addEventListener("keydown", (e) => {

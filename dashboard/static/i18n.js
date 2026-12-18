@@ -292,8 +292,13 @@
     "ติดตั้งเฉพาะคอมโพเนนต์ที่เลือกบนเครื่องนี้":
       "Installs only the selected component on this machine",
     "ติดตั้งไปที่ ~/.local/bin/strata": "Installs to ~/.local/bin/strata",
-    "ต้องมีสิทธิ์ root (sudo แบบไม่ถามรหัสผ่าน) — ถ้าไม่มีให้เปิด dry-run เพื่อตรวจก่อน":
-      "Requires root (passwordless sudo) — enable dry-run to inspect first if unavailable",
+    "ต้องใช้สิทธิ์ root": "Root permission required",
+    "รหัส sudo จะถูกส่งผ่านเซสชันนี้ครั้งเดียวและไม่ถูกบันทึก":
+      "The sudo password is sent once for this session and is not recorded",
+    "รหัสผ่าน sudo": "sudo password",
+    "กรุณากรอกรหัส sudo": "Please enter your sudo password",
+    "ต้องมีสิทธิ์ root — ระบบจะขอรหัส sudo ครั้งเดียวหากไม่ได้ตั้ง sudo แบบไม่ถามรหัสผ่าน":
+      "Requires root — you will be asked for the sudo password once if passwordless sudo is unavailable",
     "โหมด dry-run: ตรวจสอบคำสั่งติดตั้งและแสดงผล โดยไม่เปลี่ยนเครื่อง":
       "dry-run mode: checks the install commands and output without changing the machine",
     "โหมด dry-run: ตรวจสอบคำสั่งอัปเดตและแสดงผล โดยไม่เปลี่ยนเครื่อง":

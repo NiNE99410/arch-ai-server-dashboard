@@ -18,6 +18,7 @@ import io
 import json
 import os
 import pty
+import pwd
 import re
 import secrets
 import select
@@ -4731,8 +4732,15 @@ def strata_binary() -> str:
     candidates = [
         STRATA_BIN,
         os.path.join(HOME, ".local", "bin", "strata"),
+        os.path.expanduser(os.path.join("~", ".local", "bin", "strata")),
         shutil.which("strata") or "",
     ]
+    try:
+        target_home = pwd.getpwnam(_install_target_user()).pw_dir
+        if target_home:
+            candidates.append(os.path.join(target_home, ".local", "bin", "strata"))
+    except Exception:
+        pass
     seen = set()
     for cand in candidates:
         cand = os.path.expanduser(str(cand or ""))
@@ -4834,18 +4842,31 @@ _COMPONENT_JOB_TIMEOUT = max(60, env_int("DASHBOARD_COMPONENT_JOB_TIMEOUT_SEC", 
 
 
 def _install_target_user() -> str:
-    return str(
-        env("DASHBOARD_USER")
-        or os.environ.get("SUDO_USER")
-        or os.environ.get("USER")
-        or "root"
-    )
+    for candidate in (
+        env("DASHBOARD_USER"),
+        os.environ.get("SUDO_USER"),
+        os.environ.get("USER"),
+    ):
+        name = str(candidate or "").strip()
+        if name:
+            return name
+    try:
+        name = pwd.getpwuid(os.geteuid()).pw_name
+        if name:
+            return name
+    except Exception:
+        pass
+    return "root"
 
 
 def _component_job_env(component: str, dry_run: bool, action: str = "install") -> dict:
     """Minimal, explicit environment for the installer stage script."""
+    base_path = os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin"
+    local_bin = os.path.join(HOME, ".local", "bin")
+    if local_bin not in base_path.split(os.pathsep):
+        base_path = local_bin + os.pathsep + base_path
     job_env = {
-        "PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
+        "PATH": base_path,
         "HOME": HOME,
         "LANG": os.environ.get("LANG") or "C.UTF-8",
         "NO_COLOR": "1",
@@ -4913,7 +4934,7 @@ def _job_public(job: dict) -> dict:
         }
 
 
-def _component_job_worker(job: dict, argv: list, child_env: dict) -> None:
+def _component_job_worker(job: dict, argv: list, child_env: dict, sudo_password=None) -> None:
     proc = None
     stop = threading.Event()
     try:
@@ -4922,7 +4943,7 @@ def _component_job_worker(job: dict, argv: list, child_env: dict) -> None:
             argv,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if sudo_password else subprocess.DEVNULL,
             text=True,
             bufsize=1,
             env=child_env,
@@ -4930,6 +4951,18 @@ def _component_job_worker(job: dict, argv: list, child_env: dict) -> None:
             start_new_session=True,
         )
         job["pid"] = proc.pid
+        if sudo_password:
+            try:
+                proc.stdin.write(sudo_password + "\n")
+                proc.stdin.flush()
+            except Exception:
+                pass
+            finally:
+                sudo_password = None
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
 
         def _watch():
             if stop.wait(_COMPONENT_JOB_TIMEOUT):
@@ -4953,6 +4986,7 @@ def _component_job_worker(job: dict, argv: list, child_env: dict) -> None:
         job["exit_code"] = None
         _append_job_line(job, f"[error] {e}")
     finally:
+        sudo_password = None
         stop.set()
         job["finished"] = time.time()
         if job.get("timed_out"):
@@ -4960,9 +4994,15 @@ def _component_job_worker(job: dict, argv: list, child_env: dict) -> None:
         components_status(refresh=True)
 
 
-def component_install_start(component: str, dry_run: bool = False, action: str = "install"):
+def component_install_start(
+    component: str,
+    dry_run: bool = False,
+    action: str = "install",
+    sudo_password=None,
+):
     """Validate + launch an installer/update job. Returns (http_status, payload)."""
     component = str(component or "").strip().lower()
+    sudo_password = sudo_password if isinstance(sudo_password, str) and sudo_password else None
     if component not in COMPONENT_IDS:
         return 400, {
             "ok": False,
@@ -5032,24 +5072,33 @@ def component_install_start(component: str, dry_run: bool = False, action: str =
         }
 
     job_env = _component_job_env(component, dry_run, action=action)
-    if dry_run or os.geteuid() == 0:
+    sudo_stdin = None
+    if dry_run or os.geteuid() == 0 or component == "strata":
         argv = ["bash", script]
         child_env = job_env
     else:
         sudo_rc, _sudo_out = _cmd_out(["sudo", "-n", "true"], timeout=3)
-        if sudo_rc != 0:
+        if sudo_rc == 0:
+            argv = ["sudo", "-n", "env"] + [
+                f"{k}={v}" for k, v in job_env.items()
+            ] + ["bash", script]
+        elif sudo_password:
+            argv = ["sudo", "-S", "-p", "", "env"] + [
+                f"{k}={v}" for k, v in job_env.items()
+            ] + ["bash", script]
+            sudo_stdin = sudo_password
+            sudo_password = None
+        else:
             with _COMPONENT_JOBS_LOCK:
                 _COMPONENT_JOBS.pop(job["id"], None)
-            return 409, {
+            return 403, {
                 "ok": False,
                 "error": (
-                    "ต้องสิทธิ์ root สำหรับติดตั้งจริง (sudo แบบไม่ถามรหัสผ่านไม่พร้อม) "
-                    "— รัน ./install.sh ด้วยตนเอง หรือใช้โหมด dry-run"
+                    "ต้องสิทธิ์ root สำหรับติดตั้งจริง — กรุณากรอกรหัส sudo "
+                    "หรือใช้โหมด dry-run"
                 ),
+                "needs_sudo_password": True,
             }
-        argv = ["sudo", "-n", "env"] + [
-            f"{k}={v}" for k, v in job_env.items()
-        ] + ["bash", script]
         child_env = {
             "PATH": job_env["PATH"],
             "HOME": HOME,
@@ -5060,14 +5109,19 @@ def component_install_start(component: str, dry_run: bool = False, action: str =
         f"component {action} {'dry-run' if dry_run else 'start'}: {component} job={job['id']}",
     )
     threading.Thread(
-        target=_component_job_worker, args=(job, argv, child_env), daemon=True
+        target=_component_job_worker,
+        args=(job, argv, child_env, sudo_stdin),
+        daemon=True,
     ).start()
+    sudo_stdin = None
     return 202, {"ok": True, "job": _job_public(job)}
 
 
-def component_update_start(component: str, dry_run: bool = False):
+def component_update_start(component: str, dry_run: bool = False, sudo_password=None):
     """Update an installed optional component (currently Strata only)."""
-    return component_install_start(component, dry_run=dry_run, action="update")
+    return component_install_start(
+        component, dry_run=dry_run, action="update", sudo_password=sudo_password
+    )
 
 
 def component_install_status(job_id: str = ""):
@@ -9054,7 +9108,9 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
             code, payload = component_install_start(
-                component, dry_run=body.get("dry_run") is True
+                component,
+                dry_run=body.get("dry_run") is True,
+                sudo_password=body.get("sudo_password"),
             )
             self.send_json(code, payload)
         elif path == "/api/components/update":
@@ -9066,7 +9122,9 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
             code, payload = component_update_start(
-                component, dry_run=body.get("dry_run") is True
+                component,
+                dry_run=body.get("dry_run") is True,
+                sudo_password=body.get("sudo_password"),
             )
             self.send_json(code, payload)
         elif path == "/api/system/reboot":

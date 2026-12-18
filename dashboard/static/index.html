@@ -2253,6 +2253,22 @@
   </div>
 </div>
 
+<!-- one-time sudo password modal (sent once, never stored) -->
+<div id="sudoPwModal" class="confirm-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sudoPwTitle" aria-describedby="sudoPwWarning">
+  <div class="confirm-card" role="document">
+    <h2 id="sudoPwTitle">ต้องใช้สิทธิ์ root</h2>
+    <p id="sudoPwWarning">รหัส sudo จะถูกส่งผ่านเซสชันนี้ครั้งเดียวและไม่ถูกบันทึก</p>
+    <div class="confirm-phrase">
+      <label for="sudoPwInput">รหัสผ่าน sudo</label>
+      <input id="sudoPwInput" class="input" type="password" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="confirm-actions">
+      <button id="sudoPwCancel" class="btn ghost" type="button">Cancel</button>
+      <button id="sudoPwRun" class="btn danger" type="button">Run</button>
+    </div>
+  </div>
+</div>
+
 <script src="/static/vendor/xterm.min.js"></script>
 <script src="/static/vendor/xterm-addon-fit.min.js"></script>
 <script src="/static/i18n.js"></script>

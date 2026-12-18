@@ -2,8 +2,22 @@
 # Stage 03 — AI backends: llama.cpp (CUDA/ROCm/CPU), llama-swap, Open WebUI.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+COMPONENTS_ONLY="${COMPONENTS_ONLY:-0}"
+STRATA_ONLY_RUN=0
+if [ "$COMPONENTS_ONLY" = "1" ] && \
+   { [ "${INSTALL_STRATA:-0}" = "1" ] || [ "${STRATA_UPDATE:-0}" = "1" ]; } && \
+   [ "${INSTALL_OLLAMA:-0}" != "1" ] && \
+   [ "${INSTALL_OPENWEBUI:-0}" != "1" ] && \
+   [ "${INSTALL_COMFYUI:-0}" != "1" ] && \
+   [ "${INSTALL_OPENRGB:-0}" != "1" ]; then
+  STRATA_ONLY_RUN=1
+fi
 if is_dry; then
   info "dry-run: root check skipped (nothing will be changed)"
+elif [ "$STRATA_ONLY_RUN" = "1" ]; then
+  if [ "$(id -u)" -ne 0 ]; then
+    info "strata-only components run: using current user $(id -un) without root"
+  fi
 else
   require_root
 fi
@@ -17,7 +31,11 @@ section "03 · ai backends (gpu=$GPU_VENDOR)"
 
 # --- models dir -----------------------------------------------------------
 if ! is_dry && [ ! -d "$MODELS_ROOT" ]; then
-  install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 "$MODELS_ROOT"
+  if [ "$(id -u)" -eq 0 ]; then
+    install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 "$MODELS_ROOT"
+  else
+    info "models root missing ($MODELS_ROOT) — skipped creating without root"
+  fi
 fi
 info "models root: $MODELS_ROOT"
 
@@ -321,6 +339,14 @@ fi
 
 # --- Strata (optional backend, separate port) -------------------------------
 section "strata (optional backend, port=$STRATA_PORT)"
+export PATH="$TARGET_HOME/.local/bin:$PATH"
+run_as_target() {
+  if [ "$(id -u)" -eq 0 ] && [ "$TARGET_USER" != "$(id -un)" ]; then
+    run runuser -u "$TARGET_USER" -- "$@"
+  else
+    run "$@"
+  fi
+}
 STRATA_BIN="${STRATA_BIN:-$TARGET_HOME/.local/bin/strata}"
 case "$STRATA_BIN" in
   "~"/*) STRATA_BIN="$TARGET_HOME/${STRATA_BIN#\~/}" ;;
@@ -350,7 +376,7 @@ elif [ -n "$STRATA_EXISTING" ]; then
   if [ "$STRATA_UPDATE" = "1" ] || [ "$INSTALL_STRATA" = "1" ]; then
     if is_dry; then
       info "[dry-run] would run: strata update --yes (updates engine/components only, no model load)"
-    elif run runuser -u "$TARGET_USER" -- env \
+    elif run_as_target env \
         HOME="$TARGET_HOME" \
         PATH="$TARGET_HOME/.local/bin:$PATH" \
         "$STRATA_EXISTING" update --yes; then
@@ -372,9 +398,12 @@ elif [ "$INSTALL_STRATA" = "1" ]; then
     warn "curl is required to install Strata"
   else
     STRATA_TMP="$(mktemp -d /tmp/strata-install.XXXXXX)"
+    if [ "$(id -u)" -eq 0 ] && [ "$TARGET_USER" != "$(id -un)" ]; then
+      chown "$TARGET_USER:$TARGET_GROUP" "$STRATA_TMP"
+    fi
     if run curl -fsSL --connect-timeout 15 --max-time 120 \
         "$STRATA_INSTALLER_URL" -o "$STRATA_TMP/install.sh"; then
-      if run runuser -u "$TARGET_USER" -- env \
+      if run_as_target env \
           HOME="$TARGET_HOME" \
           PATH="$TARGET_HOME/.local/bin:$PATH" \
           sh "$STRATA_TMP/install.sh"; then
