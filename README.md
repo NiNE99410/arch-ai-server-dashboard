@@ -420,7 +420,8 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 
 ### API & Usage
 - เปิด/ปิด gateway และการบังคับ API key
-- สร้าง/ลบ/หมุน API key (scope `chat` / `full`), คัดลอกได้ตลอด
+- สร้าง/ลบ/หมุน/เปลี่ยนชื่อ API key (scope `chat` / `full`), คัดลอกได้ตลอด — การเปลี่ยนชื่อไม่เปลี่ยน id/hash/prefix/token คีย์เดิมจึงยังใช้งานได้
+- Export / Import Quick Presets เป็นไฟล์ JSON (แชร์ต่อได้; import เป็นการ merge ไม่ทับ id เดิม)
 - Usage: tokens, TTFT, gen tok/s (ถ่วงน้ำหนักจาก `timings` จริง), แยกตามโมเดล/คีย์, กราฟ 30 วัน
 - **ตัวกรองตาม key ทำงานฝั่ง server** (`?key=...`) ไม่ใช่กรองแถวฝั่ง client
 - internal load/health probe ถูกบันทึกเป็น `internal: true` แต่ไม่นับในสถิติ
@@ -437,6 +438,8 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 - Rescan/Resync โมเดล, Restart llama-swap
 - **Power**: Reboot / Shutdown — ต้องพิมพ์ `REBOOT` หรือ `SHUTDOWN` ให้ตรง + ติ๊กยืนยัน แล้วยืนยันซ้ำใน **confirmation modal** (กล่องยืนยันกลางจอ) อีกครั้ง
 - ตั้งค่า idle auto-unload, backup/restore (ไม่รวม secrets)
+- **Config Backup / Restore (.zip)**: รวม presets, ชื่อ API key (ไม่มี hash/token), per-model configs, idle/benchmarks และ gateway switches ในไฟล์ `.zip` เดียว; restore คืนชื่อคีย์ให้คีย์เดิมที่ id ตรงกันโดยไม่แตะ hash/token/scope
+- **Disk & Cache**: แสดงพื้นที่ดิสก์รวม + breakdown และปุ่มเคลียร์เฉพาะ `__pycache__`, ไฟล์ `.part` ที่ค้าง (ยกเว้นงานดาวน์โหลดที่ยัง active/paused) และไฟล์ `.tmp` เก่าใน state (ค่าเริ่มต้นเก่า 60 นาที ปรับได้ด้วย `DASHBOARD_CACHE_STALE_MINUTES`) — ไม่แตะโมเดล รูปภาพ presets หรือ API keys
 - **Health monitor**: ตรวจ `/health` ของ llama-swap ทุก 30 วิ (timeout จับกรณีค้าง), แจ้งเตือนใน log `service`/`error` และ auto-restart เมื่อล้มติดกันครบ threshold
 - **Update / Rollback / Reset / Delete AI**: อัปเดตจาก git พร้อม backup tag + snapshot ก่อนเสมอ; rollback ย้อนกลับได้; reset คืนค่า preset/idle/benchmark/model config เป็นค่าเริ่มต้น; ลบ AI stack ต้องยืนยันรหัส/ข้อความและ challenge token (ดูข้อ 10.1)
 
@@ -556,6 +559,25 @@ curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/images/generate -H 'Cont
   -d '{"arch":"sdxl","model":"model.safetensors","prompt":"a cat","width":1024,"height":1024,"auto_unload":true}'
 curl -s -b cookie.txt 'http://127.0.0.1:3001/api/images/library?limit=24&offset=0&q=cat&model=model.safetensors'
 curl -s -b cookie.txt 'http://127.0.0.1:3001/api/images/library/stats'
+
+# ---- Add-ons: rename API key ----
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/keys/rename -H 'Content-Type: application/json' \
+  -d '{"id":"key_...","name":"new name"}'
+
+# ---- Add-ons: presets export / import JSON (merge, ไม่ทับ id เดิม) ----
+curl -s -b cookie.txt 'http://127.0.0.1:3001/api/presets/export' -o presets.json
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/presets/import \
+  -H 'Content-Type: application/json' --data-binary @presets.json
+
+# ---- Add-ons: config backup / restore .zip (ไม่มี hash/token) ----
+curl -s -b cookie.txt 'http://127.0.0.1:3001/api/config/backup' -o config.zip
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/config/restore \
+  -H 'Content-Type: application/zip' --data-binary @config.zip
+
+# ---- Add-ons: disk overview + clear cache/temp ----
+curl -s -b cookie.txt 'http://127.0.0.1:3001/api/disk/overview'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/disk/clear-cache \
+  -H 'Content-Type: application/json' -d '{}'
 ```
 
 ### 10.2 MCP server (read-only, stdio)
