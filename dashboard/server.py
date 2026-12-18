@@ -476,7 +476,7 @@ MODEL_ROOTS = [
 ]
 HF_API = "https://huggingface.co/api"
 HF_HOST = "https://huggingface.co"
-HF_UA = "lmstudio-dashboard/2.0 (+local headless control panel)"
+HF_UA = "arch-ai-dashboard/2.0 (+local headless control panel)"
 
 # ---- single-admin auth -------------------------------------------------------
 SESSION_SECRET_FILE = os.path.join(STATE_DIR, "session-secret")
@@ -4779,7 +4779,7 @@ def system_settings():
         "user_fallback_active": user_llama_active == "active",
     }
     for name in (
-        "lmstudio-dashboard",
+        "arch-ai-dashboard",
         "comfyui",
         "ollama-docker-bridge",
         "rgb-off",

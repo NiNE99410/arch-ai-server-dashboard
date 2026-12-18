@@ -1,6 +1,6 @@
 [Unit]
-Description=LM Studio Dashboard (web UI + telemetry)
-Documentation=https://lmstudio.ai/docs/developer/rest
+Description=Arch AI Dashboard (web UI + telemetry)
+Documentation=https://github.com/NiNE99410/arch-ai-server-dashboard
 
 [Service]
 Type=simple

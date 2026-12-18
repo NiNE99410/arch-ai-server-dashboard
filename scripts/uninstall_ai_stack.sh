@@ -106,9 +106,9 @@ for u in lmstudio-headless llama-swap-user ollama-docker-bridge rgb-off; do
   run_user "$SYSTEMCTL" --user disable --now "$u.service" >/dev/null 2>&1 || true
 done
 if [ "$KEEP_DASHBOARD" = "1" ]; then
-  say "--keep-dashboard: keeping lmstudio-dashboard.service and state/logs"
+  say "--keep-dashboard: keeping arch-ai-dashboard.service and state/logs"
 else
-  run_user "$SYSTEMCTL" --user disable --now lmstudio-dashboard.service >/dev/null 2>&1 || true
+  run_user "$SYSTEMCTL" --user disable --now arch-ai-dashboard.service >/dev/null 2>&1 || true
   run_user "$SYSTEMCTL" --user disable --now comfyui.service >/dev/null 2>&1 || true
 fi
 UNIT_DIR="$TARGET_HOME/.config/systemd/user"
@@ -118,7 +118,7 @@ rm -f "$UNIT_DIR/lmstudio-headless.service" \
       "$UNIT_DIR/rgb-off.service" \
       "$UNIT_DIR/comfyui.service" 2>/dev/null || true
 if [ "$KEEP_DASHBOARD" != "1" ]; then
-  rm -f "$UNIT_DIR/lmstudio-dashboard.service" 2>/dev/null || true
+  rm -f "$UNIT_DIR/arch-ai-dashboard.service" 2>/dev/null || true
 fi
 run_user "$SYSTEMCTL" --user daemon-reload >/dev/null 2>&1 || true
 

@@ -25,7 +25,7 @@ systemctl get-default
 
 echo
 echo "===== user services ====="
-systemctl --user --no-pager --full status lmstudio-dashboard.service llama-swap-user.service comfyui.service ollama-docker-bridge.service 2>&1 | sed -n '1,80p'
+systemctl --user --no-pager --full status arch-ai-dashboard.service llama-swap-user.service comfyui.service ollama-docker-bridge.service 2>&1 | sed -n '1,80p'
 
 echo
 echo "===== system llama-swap.service ====="

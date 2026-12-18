@@ -101,7 +101,7 @@ for unit in llama-swap.service sshd.service tailscaled.service docker.service lm
     "$(systemctl is-enabled "$unit" 2>/dev/null || echo -)" \
     "$(systemctl is-active "$unit" 2>/dev/null || echo -)"
 done
-for unit in lmstudio-dashboard.service comfyui.service; do
+for unit in arch-ai-dashboard.service comfyui.service; do
   printf '    user %-28s enabled=%-9s active=%s\n' "$unit" \
     "$(runuser -u "$TARGET_USER" -- systemctl --user is-enabled "$unit" 2>/dev/null || echo -)" \
     "$(runuser -u "$TARGET_USER" -- systemctl --user is-active "$unit" 2>/dev/null || echo -)" || true

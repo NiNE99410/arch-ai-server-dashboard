@@ -62,15 +62,76 @@ info "secrets  : DASHBOARD_SESSION_SECRET, JWT_SECRET generated in $ENV_FILE"
 # --- user systemd service -------------------------------------------------
 section "user service"
 UNIT_DIR="$TARGET_HOME/.config/systemd/user"
-UNIT_FILE="$UNIT_DIR/lmstudio-dashboard.service"
+OLD_UNIT_NAME="lmstudio-dashboard.service"
+NEW_UNIT_NAME="arch-ai-dashboard.service"
+OLD_UNIT_FILE="$UNIT_DIR/$OLD_UNIT_NAME"
+UNIT_FILE="$UNIT_DIR/$NEW_UNIT_NAME"
+
+as_user() {
+  runuser -u "$TARGET_USER" -- env \
+    HOME="$TARGET_HOME" \
+    XDG_RUNTIME_DIR="/run/user/$TARGET_UID" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$TARGET_UID/bus" \
+    "$@"
+}
+
+as_user_query() {
+  runuser -u "$TARGET_USER" -- env \
+    HOME="$TARGET_HOME" \
+    XDG_RUNTIME_DIR="/run/user/$TARGET_UID" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$TARGET_UID/bus" \
+    "$@" >/dev/null 2>&1
+}
+
+# Detect the legacy dashboard unit and migrate it safely. In dry-run only
+# inspect the filesystem and print the plan (no systemd/file mutations).
+OLD_PRESENT=0
+OLD_ACTIVE=0
+OLD_ENABLED=0
+[ -f "$OLD_UNIT_FILE" ] && OLD_PRESENT=1
+if [ "$DRY_RUN" != "1" ]; then
+  if as_user_query systemctl --user is-active --quiet "$OLD_UNIT_NAME"; then OLD_ACTIVE=1; fi
+  if as_user_query systemctl --user is-enabled --quiet "$OLD_UNIT_NAME"; then OLD_ENABLED=1; fi
+else
+  for link in "$UNIT_DIR"/*.wants/"$OLD_UNIT_NAME"; do
+    if [ -L "$link" ]; then OLD_ENABLED=1; break; fi
+  done
+fi
+
+if [ "$OLD_PRESENT" = "1" ] || [ "$OLD_ACTIVE" = "1" ] || [ "$OLD_ENABLED" = "1" ]; then
+  BACKUP_FILE="$OLD_UNIT_FILE.bak"
+  if [ -e "$BACKUP_FILE" ]; then
+    BACKUP_FILE="$OLD_UNIT_FILE.bak.$(date +%Y%m%d-%H%M%S)"
+  fi
+  if is_dry; then
+    info "[dry-run] legacy unit detected: $OLD_UNIT_NAME (file=$OLD_PRESENT active=$OLD_ACTIVE enabled=$OLD_ENABLED)"
+    info "[dry-run] would stop/disable $OLD_UNIT_NAME, back up unit to $BACKUP_FILE, remove old unit, write $UNIT_FILE, daemon-reload and enable --now $NEW_UNIT_NAME"
+  else
+    log "migrating legacy $OLD_UNIT_NAME -> $NEW_UNIT_NAME"
+    if [ "$OLD_ACTIVE" = "1" ] || [ "$OLD_ENABLED" = "1" ]; then
+      run as_user systemctl --user disable --now "$OLD_UNIT_NAME" || warn "could not stop/disable $OLD_UNIT_NAME"
+    elif [ "$OLD_PRESENT" = "1" ]; then
+      run as_user systemctl --user stop "$OLD_UNIT_NAME" || true
+    fi
+    if [ "$OLD_PRESENT" = "1" ]; then
+      run cp -a "$OLD_UNIT_FILE" "$BACKUP_FILE"
+      run rm -f "$OLD_UNIT_FILE"
+    fi
+    for link in "$UNIT_DIR"/*.wants/"$OLD_UNIT_NAME"; do
+      if [ -L "$link" ]; then run rm -f "$link"; fi
+    done
+    info "legacy unit backup: $BACKUP_FILE"
+  fi
+fi
+
 if is_dry; then
   info "[dry-run] would write $UNIT_FILE"
 else
   install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 "$UNIT_DIR"
   cat > "$UNIT_FILE" <<EOF
 [Unit]
-Description=Local AI Dashboard (web UI + telemetry)
-Documentation=https://github.com/local-ai-headless
+Description=Arch AI Dashboard (web UI + telemetry)
+Documentation=https://github.com/NiNE99410/arch-ai-server-dashboard
 After=network-online.target
 
 [Service]
@@ -95,15 +156,8 @@ fi
 
 run loginctl enable-linger "$TARGET_USER" || warn "enable-linger failed"
 
-as_user() {
-  runuser -u "$TARGET_USER" -- env \
-    HOME="$TARGET_HOME" \
-    XDG_RUNTIME_DIR="/run/user/$TARGET_UID" \
-    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$TARGET_UID/bus" \
-    "$@"
-}
 [[ "$DRY_RUN" = "1" ]] || run as_user systemctl --user daemon-reload
-[[ "$DRY_RUN" = "1" ]] || run as_user systemctl --user enable lmstudio-dashboard.service
+[[ "$DRY_RUN" = "1" ]] || run as_user systemctl --user enable --now "$NEW_UNIT_NAME"
 
 # --- sudoers (limited, no general sudo) -----------------------------------
 section "sudoers (limited root actions)"
@@ -152,7 +206,7 @@ fi
 
 # --- start ----------------------------------------------------------------
 section "start dashboard"
-[[ "$DRY_RUN" = "1" ]] || run as_user systemctl --user restart lmstudio-dashboard.service
+[[ "$DRY_RUN" = "1" ]] || run as_user systemctl --user restart arch-ai-dashboard.service
 
 if [ "$DRY_RUN" = "1" ]; then
   info "[dry-run] skipping health check"
@@ -169,13 +223,13 @@ else
       warn "no admin account yet — open /setup to create one (2FA QR appears automatically)"
     fi
   else
-    warn "dashboard did not answer on :$PORT — check: journalctl --user -u lmstudio-dashboard -n 50"
+    warn "dashboard did not answer on :$PORT — check: journalctl --user -u arch-ai-dashboard.service -n 50"
   fi
 fi
 
 section "05 summary"
 cat <<EOF
-    service   : lmstudio-dashboard.service (user $TARGET_USER)
+    service   : arch-ai-dashboard.service (user $TARGET_USER)
     bind      : $(env_get DASHBOARD_BIND "$ENV_FILE" 2>/dev/null || echo 0.0.0.0):$PORT
     env file  : $ENV_FILE (0600)
     state dir : $STATE_DIR (0700)

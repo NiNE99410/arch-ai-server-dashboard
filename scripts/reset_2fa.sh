@@ -96,8 +96,8 @@ if [ "$RESTART" = "1" ]; then
       HOME="$TARGET_HOME" \
       XDG_RUNTIME_DIR="/run/user/$UID_T" \
       DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID_T/bus" \
-      systemctl --user restart lmstudio-dashboard.service && \
-      ok "dashboard restarted" || warn "restart failed — run manually: systemctl --user restart lmstudio-dashboard"
+      systemctl --user restart arch-ai-dashboard.service && \
+      ok "dashboard restarted" || warn "restart failed — run manually: systemctl --user restart arch-ai-dashboard"
   else
     warn "no user session bus for $TARGET_USER — restart the dashboard manually"
   fi

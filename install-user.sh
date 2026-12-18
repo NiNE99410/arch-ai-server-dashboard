@@ -17,7 +17,7 @@ COMBO_UNITS=""
 if [ -f "$HOME/model local ai/ComfyUI/main.py" ] || [ "${INSTALL_COMFYUI:-0}" = "1" ]; then
   COMBO_UNITS=" comfyui"
 fi
-UNITS="lmstudio-headless ollama-docker-bridge lmstudio-dashboard rgb-off$COMBO_UNITS"
+UNITS="lmstudio-headless ollama-docker-bridge arch-ai-dashboard rgb-off$COMBO_UNITS"
 
 for u in $UNITS; do
   backup_if_real "$UNIT_DIR/$u.service"
