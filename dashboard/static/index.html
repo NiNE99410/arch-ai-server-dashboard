@@ -1371,32 +1371,45 @@
         <h2>คอมโพเนนต์เสริม <span id="componentsStatusBadge" class="badge">—</span></h2>
         <div class="toolbar">
           <label class="check"><input id="componentsDryRun" type="checkbox"> dry-run (ไม่ติดตั้งจริง)</label>
+          <button id="componentsCheckUpdatesBtn" class="btn ghost small" type="button">เช็คอัปเดต</button>
           <button id="componentsRefreshBtn" class="btn ghost small" type="button">รีเช็คสถานะ</button>
         </div>
       </div>
       <div id="componentsGrid" class="components-grid">
         <div class="component-card" data-component="ollama">
-          <div class="component-head"><b>Ollama</b><span id="componentBadge-ollama" class="badge">—</span></div>
+          <div class="component-head"><b>Ollama</b><span class="component-badges"><span id="componentUpdateBadge-ollama" class="badge hidden">—</span><span id="componentBadge-ollama" class="badge">—</span></span></div>
           <small id="componentMeta-ollama" class="muted">—</small>
-          <button id="componentInstall-ollama" class="btn small" data-component-install="ollama" type="button">ติดตั้ง</button>
+          <div class="component-actions">
+            <button id="componentInstall-ollama" class="btn small" data-component-install="ollama" type="button">ติดตั้ง</button>
+            <button id="componentUpdate-ollama" class="btn ghost small hidden" data-component-update="ollama" type="button">อัปเดต</button>
+          </div>
         </div>
         <div class="component-card" data-component="openwebui">
-          <div class="component-head"><b>Open WebUI</b><span id="componentBadge-openwebui" class="badge">—</span></div>
+          <div class="component-head"><b>Open WebUI</b><span class="component-badges"><span id="componentUpdateBadge-openwebui" class="badge hidden">—</span><span id="componentBadge-openwebui" class="badge">—</span></span></div>
           <small id="componentMeta-openwebui" class="muted">—</small>
-          <button id="componentInstall-openwebui" class="btn small" data-component-install="openwebui" type="button">ติดตั้ง</button>
+          <div class="component-actions">
+            <button id="componentInstall-openwebui" class="btn small" data-component-install="openwebui" type="button">ติดตั้ง</button>
+            <button id="componentUpdate-openwebui" class="btn ghost small hidden" data-component-update="openwebui" type="button">อัปเดต</button>
+          </div>
         </div>
         <div class="component-card" data-component="comfyui">
-          <div class="component-head"><b>ComfyUI</b><span id="componentBadge-comfyui" class="badge">—</span></div>
+          <div class="component-head"><b>ComfyUI</b><span class="component-badges"><span id="componentUpdateBadge-comfyui" class="badge hidden">—</span><span id="componentBadge-comfyui" class="badge">—</span></span></div>
           <small id="componentMeta-comfyui" class="muted">—</small>
-          <button id="componentInstall-comfyui" class="btn small" data-component-install="comfyui" type="button">ติดตั้ง</button>
+          <div class="component-actions">
+            <button id="componentInstall-comfyui" class="btn small" data-component-install="comfyui" type="button">ติดตั้ง</button>
+            <button id="componentUpdate-comfyui" class="btn ghost small hidden" data-component-update="comfyui" type="button">อัปเดต</button>
+          </div>
         </div>
         <div class="component-card" data-component="openrgb">
-          <div class="component-head"><b>OpenRGB</b><span id="componentBadge-openrgb" class="badge">—</span></div>
+          <div class="component-head"><b>OpenRGB</b><span class="component-badges"><span id="componentUpdateBadge-openrgb" class="badge hidden">—</span><span id="componentBadge-openrgb" class="badge">—</span></span></div>
           <small id="componentMeta-openrgb" class="muted">—</small>
-          <button id="componentInstall-openrgb" class="btn small" data-component-install="openrgb" type="button">ติดตั้ง</button>
+          <div class="component-actions">
+            <button id="componentInstall-openrgb" class="btn small" data-component-install="openrgb" type="button">ติดตั้ง</button>
+            <button id="componentUpdate-openrgb" class="btn ghost small hidden" data-component-update="openrgb" type="button">อัปเดต</button>
+          </div>
         </div>
         <div class="component-card" data-component="strata">
-          <div class="component-head"><b>Strata</b><span id="componentBadge-strata" class="badge">—</span></div>
+          <div class="component-head"><b>Strata</b><span class="component-badges"><span id="componentUpdateBadge-strata" class="badge hidden">—</span><span id="componentBadge-strata" class="badge">—</span></span></div>
           <small id="componentMeta-strata" class="muted">—</small>
           <div class="component-actions">
             <button id="componentInstall-strata" class="btn small" data-component-install="strata" type="button">ติดตั้ง</button>

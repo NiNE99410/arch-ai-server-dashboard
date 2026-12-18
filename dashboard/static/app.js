@@ -74,7 +74,7 @@
     systemOps: { busy: false, data: null },
     resetAi: { challenge: null, preview: null, busy: false, timer: null },
     deleteAi: { plan: null, busy: false },
-    components: { loaded: false, busy: false, data: null, error: null, job: null, poll: null },
+    components: { loaded: false, busy: false, data: null, error: null, job: null, poll: null, updates: null, updatesBusy: false, updatesError: null, updatesCheckedAt: 0 },
     apiBusy: false,
     usageBusy: false,
     estimateSeq: 0,
@@ -368,6 +368,7 @@
       loadSecurity();
       checkOpenRgb();
       loadComponents();
+      if (!state.components.updates && !state.components.updatesBusy) loadComponentUpdates(false);
       loadHealth();
       loadSystemOps(true);
       loadDeleteAiPlan();
@@ -6059,6 +6060,10 @@
     return !!(info && info.installed);
   }
 
+  function componentUpdateInfo(id) {
+    return (state.components.updates && state.components.updates[id]) || null;
+  }
+
   function setHiddenById(id, hidden) {
     const el = $(id);
     if (el) el.classList.toggle("hidden", !!hidden);
@@ -6141,23 +6146,42 @@
     if (!state.components.loaded) return;
     const data = state.components.data || {};
     const job = state.components.job;
+    const updates = state.components.updates || null;
+    const updatesBusy = !!state.components.updatesBusy;
     let installedCount = 0;
     for (const cid of COMPONENT_IDS) {
       const info = data[cid] || {};
+      const up = updates ? (updates[cid] || null) : null;
       const badge = $(`componentBadge-${cid}`);
+      const updateBadge = $(`componentUpdateBadge-${cid}`);
       const meta = $(`componentMeta-${cid}`);
       const btn = $(`componentInstall-${cid}`);
       const updateBtn = $(`componentUpdate-${cid}`);
       const updating = !!job && job.component === cid && ["queued", "running"].includes(job.status) && job.action === "update";
       const installing = !!job && job.component === cid && ["queued", "running"].includes(job.status);
       const failed = !!job && job.component === cid && job.status === "error";
+      const busy = installing || updatesBusy;
       if (info.installed) installedCount++;
-      if (installing) setBadge(badge, updating ? "Updating…" : "Installing…", "warn");
-      else if (failed && !info.installed) setBadge(badge, "Error", "down");
-      else setBadge(badge, info.installed ? "Installed" : "Not Installed", info.installed ? "up" : "warn");
+      if (installing) setBadge(badge, updating ? "กำลังอัปเดต…" : "กำลังติดตั้ง…", "warn");
+      else if (failed && !info.installed) setBadge(badge, "ผิดพลาด", "down");
+      else setBadge(badge, info.installed ? "ติดตั้งแล้ว" : "ยังไม่ได้ติดตั้ง", info.installed ? "up" : "warn");
+      if (updateBadge) {
+        let show = false;
+        let label = "";
+        let cls = "";
+        if (up && info.installed && !installing) {
+          if (up.status === "update_available") { show = true; label = "มีอัปเดต"; cls = "warn"; }
+          else if (up.status === "up_to_date") { show = true; label = "ล่าสุดแล้ว"; cls = "up"; }
+          else if (up.status === "unknown" || state.components.updatesError) { show = true; label = "ไม่ทราบเวอร์ชัน"; cls = "warn"; }
+        }
+        updateBadge.classList.toggle("hidden", !show);
+        if (show) setBadge(updateBadge, label, cls);
+      }
       if (meta) {
         const bits = [];
-        if (info.version) bits.push(String(info.version));
+        const cur = (up && up.current) || info.version;
+        if (cur) bits.push(String(cur));
+        if (up && up.update_available && up.latest) bits.push(`→ ${up.latest}`);
         if (info.port) bits.push(`port ${info.port}`);
         if (info.installed) bits.push(info.running ? "ทำงานอยู่" : "หยุดอยู่");
         else bits.push("ยังไม่ได้ติดตั้ง");
@@ -6165,14 +6189,46 @@
       }
       if (btn) {
         btn.classList.toggle("hidden", !!info.installed || installing);
-        btn.disabled = installing;
+        btn.disabled = busy;
       }
       if (updateBtn) {
-        updateBtn.classList.toggle("hidden", !info.installed || installing);
-        updateBtn.disabled = installing;
+        const canUpdate = !!info.installed && !installing && !!up && !!up.update_available;
+        updateBtn.classList.toggle("hidden", !canUpdate);
+        updateBtn.disabled = !canUpdate || busy;
       }
     }
     setBadge($("componentsStatusBadge"), `${installedCount}/${COMPONENT_IDS.length} ติดตั้งแล้ว`, installedCount === COMPONENT_IDS.length ? "up" : "warn");
+    const checkBtn = $("componentsCheckUpdatesBtn");
+    if (checkBtn) {
+      checkBtn.disabled = updatesBusy;
+      checkBtn.textContent = updatesBusy ? "กำลังเช็คอัปเดต…" : "เช็คอัปเดต";
+    }
+  }
+
+  async function loadComponentUpdates(refresh = false) {
+    if (state.components.updatesBusy && !refresh) return state.components.updates;
+    state.components.updatesBusy = true;
+    renderComponentsPanel();
+    try {
+      const res = await api(`/api/components/updates${refresh ? "?refresh=1" : ""}`);
+      state.components.updates = res.components || {};
+      state.components.updatesCheckedAt = res.checked_at || 0;
+      state.components.updatesError = null;
+      const data = state.components.data || (state.components.data = {});
+      for (const cid of COMPONENT_IDS) {
+        const up = state.components.updates[cid];
+        if (up) data[cid] = { ...(data[cid] || {}), ...up };
+      }
+      state.components.loaded = true;
+      applyComponentsVisibility();
+      return res;
+    } catch (e) {
+      state.components.updatesError = e.message;
+      return null;
+    } finally {
+      state.components.updatesBusy = false;
+      renderComponentsPanel();
+    }
   }
 
   function renderComponentsJob(job) {
@@ -6202,7 +6258,7 @@
           state.components.poll = setTimeout(tick, 1500);
           return;
         }
-        await Promise.all([loadComponents(true), loadInstallStatus()]);
+        await Promise.all([loadComponents(true), loadInstallStatus(), loadComponentUpdates(true)]);
         const verb = job.action === "update" ? "อัปเดต" : "ติดตั้ง";
         toast(
           job.status === "done"
@@ -6278,14 +6334,23 @@
 
   async function startComponentUpdate(cid) {
     const info = componentInfo(cid) || {};
-    const label = cid === "strata" ? "Strata Terminal" : (info.name || cid);
+    const up = componentUpdateInfo(cid) || {};
+    const isStrata = cid === "strata";
+    const label = isStrata ? "Strata Terminal" : (info.name || cid);
     const dry = !!($("componentsDryRun") && $("componentsDryRun").checked);
+    const from = up.current || info.version || "";
+    const to = up.update_available ? (up.latest || "") : "";
+    const verHint = from && to ? ` (${from} → ${to})` : "";
     const ok = await uiConfirm({
-      title: `อัปเดต ${label}?`,
+      title: `อัปเดต ${label}${verHint}?`,
       message: dry
         ? "โหมด dry-run: ตรวจสอบคำสั่งอัปเดตและแสดงผล โดยไม่เปลี่ยนเครื่อง"
-        : "อัปเดต Strata engine/components โดยไม่โหลดโมเดลอัตโนมัติ",
-      detail: dry ? "ไม่มีการดาวน์โหลด/โหลดโมเดล" : undefined,
+        : (isStrata
+            ? "อัปเดต Strata engine/components โดยไม่โหลดโมเดลอัตโนมัติ"
+            : "อัปเดตคอมโพเนนต์นี้เป็นเวอร์ชันล่าสุด — ข้อมูล/การตั้งค่าเดิมถูกเก็บไว้"),
+      detail: dry
+        ? (isStrata ? "ไม่มีการดาวน์โหลด/โหลดโมเดล" : undefined)
+        : (isStrata ? undefined : "ต้องมีสิทธิ์ root — ระบบจะขอรหัส sudo ครั้งเดียวหากไม่ได้ตั้ง sudo แบบไม่ถามรหัสผ่าน"),
       confirmText: dry ? "เริ่ม dry-run" : "อัปเดต",
       danger: false,
     });
@@ -8087,6 +8152,16 @@
     $("componentsRefreshBtn")?.addEventListener("click", async () => {
       await loadComponents(true);
       toast("อัปเดตสถานะคอมโพเนนต์แล้ว");
+    });
+    $("componentsCheckUpdatesBtn")?.addEventListener("click", async () => {
+      const res = await loadComponentUpdates(true);
+      if (!res) {
+        toast(`เช็คอัปเดตไม่สำเร็จ: ${state.components.updatesError || "?"}`, true);
+        return;
+      }
+      const comps = Object.values(res.components || {});
+      const avail = comps.filter((c) => c && c.update_available).length;
+      toast(avail ? `พบอัปเดต ${avail} รายการ` : "ทุกคอมโพเนนต์เป็นเวอร์ชันล่าสุดแล้ว", false);
     });
     $("componentsGrid")?.addEventListener("click", (e) => {
       const updateBtn = e.target.closest("[data-component-update]");

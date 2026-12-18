@@ -146,6 +146,10 @@ INSTALL_COMFYUI="${INSTALL_COMFYUI:-0}"
 INSTALL_OPENRGB="${INSTALL_OPENRGB:-0}"
 INSTALL_STRATA="${INSTALL_STRATA:-0}"
 STRATA_UPDATE="${STRATA_UPDATE:-0}"
+UPDATE_OLLAMA="${UPDATE_OLLAMA:-0}"
+UPDATE_OPENWEBUI="${UPDATE_OPENWEBUI:-0}"
+UPDATE_COMFYUI="${UPDATE_COMFYUI:-0}"
+UPDATE_OPENRGB="${UPDATE_OPENRGB:-0}"
 STRATA_PORT="${STRATA_PORT:-8080}"
 
 # --- Ollama (optional) ------------------------------------------------------
@@ -158,7 +162,23 @@ if [ "$INSTALL_OLLAMA" != "1" ]; then
   fi
 else
   if have ollama; then
-    ok "ollama already installed: $(command -v ollama)"
+    if [ "$UPDATE_OLLAMA" = "1" ]; then
+      if is_dry; then
+        info "[dry-run] would update ollama (pacman/AUR) and restart ollama.service if active"
+      else
+        if pacman -Si ollama >/dev/null 2>&1; then
+          pac_install ollama
+        else
+          aur_install ollama
+        fi
+        have ollama && ok "Ollama updated: $(command -v ollama)" || warn "Ollama update failed"
+        if systemctl is-active --quiet ollama; then
+          run systemctl try-restart ollama || warn "could not restart ollama.service"
+        fi
+      fi
+    else
+      ok "ollama already installed: $(command -v ollama)"
+    fi
   elif is_dry; then
     info "[dry-run] would install ollama (pacman/AUR) and enable ollama.service"
   else
@@ -185,6 +205,22 @@ fi
 section "open webui (optional, docker)"
 OPENWEBUI_PORT="${OPENWEBUI_PORT:-3000}"
 OPENWEBUI_IMAGE="${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
+openwebui_start_container() {
+  run docker run -d --name open-webui --restart unless-stopped \
+    -p "$OPENWEBUI_PORT:8080" \
+    --add-host=host.docker.internal:host-gateway \
+    -e OPENAI_API_BASE_URL="http://host.docker.internal:1234/v1" \
+    -e OPENAI_API_KEY="local-llama-swap" \
+    -e ENABLE_OLLAMA_API=false \
+    -e ENABLE_OPENAI_API=true \
+    -e WEBUI_SECRET_KEY="$JWT_SECRET" \
+    -e DEFAULT_LOCALE=th-TH \
+    -e ENABLE_IMAGE_GENERATION=true \
+    -e IMAGE_GENERATION_ENGINE=comfyui \
+    -e COMFYUI_BASE_URL="http://host.docker.internal:8188" \
+    -v open-webui:/app/backend/data \
+    "$OPENWEBUI_IMAGE"
+}
 if [ "$INSTALL_OPENWEBUI" != "1" ]; then
   if have docker && docker inspect open-webui >/dev/null 2>&1; then
     ok "open-webui container already present — kept (optional, skipped)"
@@ -199,26 +235,25 @@ else
   if ! have docker; then
     warn "docker missing — stage 02 must run first"
   elif docker inspect open-webui >/dev/null 2>&1; then
-    ok "open-webui container already exists (restart policy kept)"
-    run docker update --restart unless-stopped open-webui || true
+    if [ "$UPDATE_OPENWEBUI" = "1" ]; then
+      if is_dry; then
+        info "[dry-run] would docker pull $OPENWEBUI_IMAGE and recreate open-webui (volume kept) on :$OPENWEBUI_PORT"
+      elif run docker pull "$OPENWEBUI_IMAGE"; then
+        run docker rm -f open-webui
+        openwebui_start_container
+        ok "open-webui updated on :$OPENWEBUI_PORT (data volume kept)"
+      else
+        warn "docker pull failed — existing open-webui container kept"
+      fi
+    else
+      ok "open-webui container already exists (restart policy kept)"
+      run docker update --restart unless-stopped open-webui || true
+    fi
   elif is_dry; then
     info "[dry-run] would pull $OPENWEBUI_IMAGE and run container on :$OPENWEBUI_PORT"
   else
     run docker pull "$OPENWEBUI_IMAGE"
-    run docker run -d --name open-webui --restart unless-stopped \
-      -p "$OPENWEBUI_PORT:8080" \
-      --add-host=host.docker.internal:host-gateway \
-      -e OPENAI_API_BASE_URL="http://host.docker.internal:1234/v1" \
-      -e OPENAI_API_KEY="local-llama-swap" \
-      -e ENABLE_OLLAMA_API=false \
-      -e ENABLE_OPENAI_API=true \
-      -e WEBUI_SECRET_KEY="$JWT_SECRET" \
-      -e DEFAULT_LOCALE=th-TH \
-      -e ENABLE_IMAGE_GENERATION=true \
-      -e IMAGE_GENERATION_ENGINE=comfyui \
-      -e COMFYUI_BASE_URL="http://host.docker.internal:8188" \
-      -v open-webui:/app/backend/data \
-      "$OPENWEBUI_IMAGE"
+    openwebui_start_container
     ok "open-webui container started on :$OPENWEBUI_PORT"
   fi
 fi
@@ -237,7 +272,25 @@ else
   UNIT_DIR="$TARGET_HOME/.config/systemd/user"
   UNIT_FILE="$UNIT_DIR/comfyui.service"
   if [ -f "$COMFYUI_DIR/main.py" ]; then
-    ok "ComfyUI already present: $COMFYUI_DIR"
+    if [ "$UPDATE_COMFYUI" = "1" ]; then
+      if is_dry; then
+        info "[dry-run] would update ComfyUI (git pull --ff-only + pip install -r requirements.txt) in $COMFYUI_DIR"
+      elif [ ! -d "$COMFYUI_DIR/.git" ]; then
+        warn "ComfyUI directory is not a git checkout — update skipped: $COMFYUI_DIR"
+      elif [ ! -x "$COMFYUI_DIR/venv/bin/python" ]; then
+        warn "ComfyUI venv missing — update skipped: $COMFYUI_DIR/venv"
+      elif run runuser -u "$TARGET_USER" -- git -C "$COMFYUI_DIR" pull --ff-only; then
+        if run runuser -u "$TARGET_USER" -- "$COMFYUI_DIR/venv/bin/python" -m pip install -r "$COMFYUI_DIR/requirements.txt"; then
+          ok "ComfyUI updated — restart comfyui.service if it is running"
+        else
+          warn "ComfyUI code pulled but dependency install failed"
+        fi
+      else
+        warn "ComfyUI git pull failed — existing installation kept"
+      fi
+    else
+      ok "ComfyUI already present: $COMFYUI_DIR"
+    fi
   elif is_dry; then
     info "[dry-run] would clone ComfyUI into $COMFYUI_DIR, create venv and pip install requirements.txt (+ torch if missing)"
   else
@@ -292,7 +345,20 @@ if [ "$INSTALL_OPENRGB" != "1" ]; then
   fi
 else
   if have openrgb; then
-    ok "openrgb already installed: $(command -v openrgb)"
+    if [ "$UPDATE_OPENRGB" = "1" ]; then
+      if is_dry; then
+        info "[dry-run] would update openrgb (pacman/AUR); user unit rgb-off.service kept"
+      else
+        if pacman -Si openrgb >/dev/null 2>&1; then
+          pac_install openrgb
+        else
+          aur_install openrgb
+        fi
+        have openrgb && ok "OpenRGB updated: $(command -v openrgb)" || warn "OpenRGB update failed"
+      fi
+    else
+      ok "openrgb already installed: $(command -v openrgb)"
+    fi
   elif is_dry; then
     info "[dry-run] would install openrgb (pacman/AUR) and user unit rgb-off.service"
   else

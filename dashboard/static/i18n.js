@@ -627,6 +627,15 @@
     "ตรวจพบ": "Detected",
     "ไม่พร้อม": "Not ready",
     "โหลดไม่ได้": "Cannot load",
+    "เช็คอัปเดต": "Check for updates",
+    "กำลังเช็คอัปเดต…": "Checking for updates…",
+    "กำลังอัปเดต…": "Updating…",
+    "กำลังติดตั้ง…": "Installing…",
+    "ผิดพลาด": "Error",
+    "ไม่ทราบเวอร์ชัน": "Version unknown",
+    "ทุกคอมโพเนนต์เป็นเวอร์ชันล่าสุดแล้ว": "All components are up to date",
+    "อัปเดตคอมโพเนนต์นี้เป็นเวอร์ชันล่าสุด — ข้อมูล/การตั้งค่าเดิมถูกเก็บไว้":
+      "Update this component to the latest version — existing data/settings are kept",
 
     /* --- chat history / attachments / library --- */
     "Refresh": "Refresh",
@@ -912,6 +921,11 @@
     [/^เริ่มติดตั้งไม่สำเร็จ: (.+)$/, function (m) { return "Cannot start install: " + m[1]; }],
     [/^อัปเดต (.+?)\?$/, function (m) { return "Update " + m[1] + "?"; }],
     [/^เริ่มอัปเดต (.+?)( \(dry-run\))?…$/, function (m) { return "Starting update of " + m[1] + (m[2] || "") + "…"; }],
+    [/^เช็คอัปเดตไม่สำเร็จ: (.+)$/, function (m) { return "Update check failed: " + m[1]; }],
+    [/^พบอัปเดต (\d+) รายการ$/, function (m) { return m[1] + " update(s) available"; }],
+    [/^(.+?) · ยังไม่ได้ติดตั้ง$/, function (m) { return m[1] + " · not installed"; }],
+    [/^(.+?) · ทำงานอยู่$/, function (m) { return m[1] + " · running"; }],
+    [/^(.+?) · หยุดอยู่$/, function (m) { return m[1] + " · stopped"; }],
     [/^อัปเดต (.+?) เสร็จ( \(dry-run\))?$/, function (m) { return m[1] + " updated" + (m[2] || ""); }],
     [/^อัปเดต (.+?) ไม่สำเร็จ$/, function (m) { return m[1] + " update failed"; }],
     [/^เริ่มอัปเดตไม่สำเร็จ: (.+)$/, function (m) { return "Cannot start update: " + m[1]; }],

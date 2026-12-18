@@ -10,6 +10,7 @@ No third-party packages are required.
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import fcntl
 import glob
 import hashlib
@@ -247,6 +248,9 @@ _API_LOG_SKIP = {
     "/api/health/status",
     "/api/components/status",
     "/api/components/install/status",
+    "/api/components/updates",
+    "/api/components/update-check",
+    "/api/components/check-updates",
 }
 
 
@@ -4718,6 +4722,32 @@ def _component_openwebui():
     if code:  # any HTTP answer means the service is up (401/403 included)
         installed = True
         running = True
+    def _looks_version(v):
+        return bool(v and re.search(r"\d+\.\d+", str(v)))
+
+    if not _looks_version(version):
+        for probe in ("/api/version", "/api/config"):
+            pcode, pdata = http_json("GET", OPENWEBUI_URL + probe, timeout=2)
+            if pcode == 200 and isinstance(pdata, dict):
+                cand = pdata.get("version")
+                if not cand and isinstance(pdata.get("data"), dict):
+                    cand = pdata["data"].get("version")
+                if _looks_version(cand):
+                    version = str(cand).strip()[:120]
+                    break
+    if installed and not _looks_version(version):
+        lrc, lout = _cmd_out(
+            [
+                DOCKER,
+                "inspect",
+                "-f",
+                '{{index .Config.Labels "org.opencontainers.image.version"}}',
+                "open-webui",
+            ],
+            timeout=3,
+        )
+        if lrc == 0 and _looks_version(lout) and "<no value>" not in lout:
+            version = lout.splitlines()[0].strip()[:120]
     return {
         "installed": installed,
         "running": running,
@@ -4748,6 +4778,15 @@ def _component_comfyui():
         system = data.get("system") if isinstance(data, dict) else None
         if isinstance(system, dict):
             version = system.get("comfyui_version") or system.get("python_version")
+    if not version and has_main:
+        try:
+            vf = os.path.join(directory, "comfyui_version.py")
+            with open(vf, "r", encoding="utf-8", errors="ignore") as f:
+                m = re.search(r"__version__\s*=\s*[\"']([^\"']+)[\"']", f.read())
+            if m:
+                version = m.group(1).strip()[:120]
+        except Exception:
+            pass
     return {
         "installed": bool(has_main or has_unit or active or ready),
         "running": bool(ready or active),
@@ -4894,6 +4933,221 @@ def components_status(refresh: bool = False) -> dict:
     return data
 
 
+# ---- optional component update checks (GitHub / GitLab releases, cached) ----
+_COMPONENT_UPDATE_SOURCES = {
+    "ollama": ("github", "ollama/ollama"),
+    "openwebui": ("github", "open-webui/open-webui"),
+    "comfyui": ("github", "comfyanonymous/ComfyUI"),
+    "openrgb": ("gitlab", "CalcProgrammer1%2FOpenRGB"),
+    "strata": ("github", "Niko1221/Strata"),
+}
+_COMPONENT_UPDATE_FLAGS = {
+    "ollama": "UPDATE_OLLAMA",
+    "openwebui": "UPDATE_OPENWEBUI",
+    "comfyui": "UPDATE_COMFYUI",
+    "openrgb": "UPDATE_OPENRGB",
+    "strata": "STRATA_UPDATE",
+}
+_updates_cache = {"ts": 0.0, "latest": {}, "errors": {}}
+_updates_lock = threading.Lock()
+_COMPONENT_UPDATE_TTL = max(
+    30.0, env_float("DASHBOARD_UPDATE_CHECK_TTL_SEC", 300.0)
+)
+_COMPONENT_UPDATE_TIMEOUT = max(
+    1.0, env_float("DASHBOARD_UPDATE_CHECK_TIMEOUT_SEC", 5.0)
+)
+
+
+def _normalize_version(raw) -> str:
+    """Extract a dotted version (e.g. v0.2.34 -> 0.2.34, release_0.9 -> 0.9)."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    m = re.search(r"(\d+(?:\.\d+){1,3})(?:[-+_]([0-9A-Za-z.-]+))?", text)
+    if not m:
+        m2 = re.search(r"(\d+)", text)
+        return m2.group(1) if m2 else ""
+    return m.group(0).lstrip("vV")
+
+
+def _version_tuple(raw):
+    norm = _normalize_version(raw)
+    if not norm:
+        return None
+    core = re.split(r"[-+_]", norm, 1)[0]
+    parts = [int(x) for x in core.split(".") if x.isdigit()]
+    if not parts:
+        return None
+    while len(parts) < 4:
+        parts.append(0)
+    return tuple(parts[:4])
+
+
+def _version_newer(latest, current) -> bool:
+    lt = _version_tuple(latest)
+    ct = _version_tuple(current)
+    if lt is None or ct is None:
+        return False
+    return lt > ct
+
+
+def _update_fetch_json(url: str):
+    try:
+        req = Request(
+            url,
+            headers={
+                "Accept": "application/json",
+                "User-Agent": "local-ai-dashboard/update-check",
+            },
+            method="GET",
+        )
+        with urlopen(req, timeout=_COMPONENT_UPDATE_TIMEOUT) as r:
+            raw = r.read()
+            return json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+
+def _update_extract_version(data):
+    if isinstance(data, dict):
+        for key in ("tag_name", "name", "version", "tag"):
+            val = data.get(key)
+            if isinstance(val, str) and _normalize_version(val):
+                return val.strip()
+        return ""
+    if isinstance(data, list) and data:
+        first = data[0]
+        if isinstance(first, dict):
+            for key in ("tag_name", "name", "version", "tag"):
+                val = first.get(key)
+                if isinstance(val, str) and _normalize_version(val):
+                    return val.strip()
+        elif isinstance(first, str) and _normalize_version(first):
+            return first.strip()
+    return ""
+
+
+def _component_latest_version(cid: str):
+    """Return (latest_version_or_None, error_or_None) for one component."""
+    source = _COMPONENT_UPDATE_SOURCES.get(cid)
+    if not source:
+        return None, "unknown component"
+    kind, repo = source
+    if kind == "github":
+        base = str(env("COMPONENT_UPDATE_GITHUB_API", "https://api.github.com")).rstrip("/")
+        override = str(env("COMPONENT_UPDATE_URL_" + cid.upper(), "") or "").strip()
+        urls = [override] if override else [
+            f"{base}/repos/{repo}/releases/latest",
+            f"{base}/repos/{repo}/tags?per_page=1",
+        ]
+    else:
+        base = str(
+            env("COMPONENT_UPDATE_GITLAB_API", "https://gitlab.com/api/v4")
+        ).rstrip("/")
+        override = str(env("COMPONENT_UPDATE_URL_" + cid.upper(), "") or "").strip()
+        urls = [override] if override else [
+            f"{base}/projects/{repo}/releases?per_page=1",
+            f"{base}/projects/{repo}/repository/tags?per_page=1",
+        ]
+    last_err = "latest version unavailable"
+    for url in urls:
+        data = _update_fetch_json(url)
+        if data is None:
+            last_err = "request failed"
+            continue
+        ver = _update_extract_version(data)
+        if ver:
+            return ver, None
+        last_err = "no version in response"
+    return None, last_err
+
+
+def _component_latest_versions(refresh: bool = False):
+    now = time.time()
+    with _updates_lock:
+        fresh = (
+            not refresh
+            and _updates_cache["latest"]
+            and now - _updates_cache["ts"] < _COMPONENT_UPDATE_TTL
+        )
+        if fresh:
+            return dict(_updates_cache["latest"]), dict(_updates_cache["errors"]), _updates_cache["ts"], True
+    latest = {}
+    errors = {}
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=len(COMPONENT_IDS)
+    ) as pool:
+        futures = {
+            pool.submit(_component_latest_version, cid): cid for cid in COMPONENT_IDS
+        }
+        for fut in concurrent.futures.as_completed(futures):
+            cid = futures[fut]
+            try:
+                ver, err = fut.result()
+            except Exception as e:  # pragma: no cover - defensive
+                ver, err = None, str(e)[:200]
+            if ver:
+                latest[cid] = ver
+            elif err:
+                errors[cid] = err
+    fetched_at = time.time()
+    with _updates_lock:
+        _updates_cache["ts"] = fetched_at
+        _updates_cache["latest"] = latest
+        _updates_cache["errors"] = errors
+    return dict(latest), dict(errors), fetched_at, False
+
+
+def components_updates(refresh: bool = False) -> dict:
+    """Installed vs latest versions for all optional components."""
+    status = components_status(refresh=refresh)
+    latest, errors, fetched_at, cached = _component_latest_versions(refresh=refresh)
+    now = time.time()
+    out = {}
+    for cid in COMPONENT_IDS:
+        info = dict(status["components"].get(cid) or {})
+        installed = bool(info.get("installed"))
+        cur_raw = info.get("version")
+        cur_norm = _normalize_version(cur_raw)
+        latest_raw = latest.get(cid)
+        latest_norm = _normalize_version(latest_raw)
+        err = errors.get(cid)
+        update_available = False
+        if not installed:
+            state = "not_installed"
+        elif not cur_norm or not latest_norm:
+            state = "unknown"
+        elif _version_newer(latest_norm, cur_norm):
+            state = "update_available"
+            update_available = True
+        else:
+            state = "up_to_date"
+        info.update(
+            {
+                "id": cid,
+                "name": COMPONENT_LABELS[cid],
+                "installed": installed,
+                "running": bool(info.get("running")),
+                "installed_version": cur_raw,
+                "current": cur_norm or (str(cur_raw) if cur_raw else None),
+                "latest": latest_norm or (str(latest_raw) if latest_raw else None),
+                "latest_version": latest_norm or (str(latest_raw) if latest_raw else None),
+                "latest_tag": latest_raw,
+                "update_available": update_available,
+                "status": state,
+                "error": err,
+            }
+        )
+        out[cid] = info
+    return {
+        "ok": True,
+        "checked_at": now,
+        "fetched_at": fetched_at,
+        "cached": cached,
+        "components": out,
+    }
+
+
 # ---- whitelisted component installer jobs (async) --------------------------
 _COMPONENT_JOBS: dict = {}
 _COMPONENT_JOBS_LOCK = threading.Lock()
@@ -4942,10 +5196,16 @@ def _component_job_env(component: str, dry_run: bool, action: str = "install") -
         "INSTALL_OPENRGB": "0",
         "INSTALL_STRATA": "0",
         "STRATA_UPDATE": "0",
+        "UPDATE_OLLAMA": "0",
+        "UPDATE_OPENWEBUI": "0",
+        "UPDATE_COMFYUI": "0",
+        "UPDATE_OPENRGB": "0",
     }
     job_env[_COMPONENT_INSTALL_FLAGS[component]] = "1"
     if action == "update":
-        job_env["STRATA_UPDATE"] = "1"
+        job_env[_COMPONENT_UPDATE_FLAGS[component]] = "1"
+        if component == "strata":
+            job_env["STRATA_UPDATE"] = "1"
     for key in (
         "OPENWEBUI_PORT",
         "OPENWEBUI_IMAGE",
@@ -5071,11 +5331,6 @@ def component_install_start(
         }
     if action not in ("install", "update"):
         return 400, {"ok": False, "error": "action must be install or update"}
-    if action == "update" and component != "strata":
-        return 400, {
-            "ok": False,
-            "error": "update รองรับเฉพาะ Strata (คอมโพเนนต์อื่นให้รันติดตั้งซ้ำผ่าน install.sh)",
-        }
     script = os.path.join(INSTALL_ROOT, "scripts", "03_ai_backends.sh")
     if not os.path.isfile(script):
         return 500, {"ok": False, "error": f"ไม่พบสคริปต์ติดตั้ง: {script}"}
@@ -5178,7 +5433,7 @@ def component_install_start(
 
 
 def component_update_start(component: str, dry_run: bool = False, sudo_password=None):
-    """Update an installed optional component (currently Strata only)."""
+    """Update an installed optional component (Ollama/Open WebUI/ComfyUI/OpenRGB/Strata)."""
     return component_install_start(
         component, dry_run=dry_run, action="update", sudo_password=sudo_password
     )
@@ -8775,6 +9030,13 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/components/status":
             refresh = str(qs.get("refresh", ["0"])[0]).lower() in ("1", "true", "yes", "on")
             self.send_json(200, components_status(refresh=refresh))
+        elif path in (
+            "/api/components/updates",
+            "/api/components/update-check",
+            "/api/components/check-updates",
+        ):
+            refresh = str(qs.get("refresh", ["0"])[0]).lower() in ("1", "true", "yes", "on")
+            self.send_json(200, components_updates(refresh=refresh))
         elif path == "/api/components/install/status":
             job_id = str(qs.get("id", [""])[0] or "").strip()
             code, payload = component_install_status(job_id)
