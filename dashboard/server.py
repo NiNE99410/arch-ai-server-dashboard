@@ -4323,6 +4323,31 @@ def rotate_api_key(kid: str):
     return token, public_key(found)
 
 
+def rename_api_key(kid: str, name: str):
+    """Rename a key in place; id, hash, token and prefix stay untouched."""
+    kid = str(kid or "").strip()
+    if not kid:
+        raise ValueError("ต้องระบุ id ของคีย์")
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("ต้องระบุชื่อคีย์ใหม่")
+    if len(name) > 60:
+        raise ValueError("ชื่อคีย์ยาวไม่เกิน 60 ตัวอักษร")
+    if re.search(r"[\x00-\x1f\x7f]", name):
+        raise ValueError("ชื่อคีย์มีอักขระต้องห้าม")
+    found = None
+    with _state_lock:
+        for k in _gateway_state["keys"]:
+            if k["id"] == kid:
+                k["name"] = name
+                found = k
+                break
+    if found is None:
+        raise LookupError("ไม่พบคีย์นี้")
+    save_gateway_state()
+    return public_key(found)
+
+
 def find_api_key(token: str):
     digest = _hash_token(token)
     for k in _gateway_state["keys"]:
@@ -7368,6 +7393,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, {"ok": True, "token": token, "key": info})
             except ValueError as e:
                 self.send_json(404, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+        elif path == "/api/keys/rename":
+            kid = str(body.get("id") or "").strip()
+            try:
+                info = rename_api_key(kid, body.get("name"))
+                log_event("api", f"renamed API key id={kid}")
+                self.send_json(200, {"ok": True, "key": info})
+            except LookupError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
             except Exception as e:
                 self.send_json(500, {"ok": False, "error": str(e)})
         elif path == "/api/keys/delete":

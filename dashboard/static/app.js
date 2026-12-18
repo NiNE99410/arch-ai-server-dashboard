@@ -2830,6 +2830,13 @@
       const act = document.createElement("td");
       const wrap = document.createElement("div");
       wrap.className = "key-actions";
+      const rename = document.createElement("button");
+      rename.className = "btn ghost small";
+      rename.type = "button";
+      rename.textContent = "เปลี่ยนชื่อ";
+      rename.title = "เปลี่ยนชื่อคีย์ (คีย์เดิมใช้งานต่อได้)";
+      rename.addEventListener("click", () => renameKey(k));
+      wrap.appendChild(rename);
       if (k.token) {
         const copy = document.createElement("button");
         copy.className = "btn ghost small";
@@ -2874,6 +2881,26 @@
       toast(`Create key failed: ${e.message}`, true);
     } finally {
       $("keyCreate").disabled = false;
+    }
+  }
+
+  async function renameKey(k) {
+    if (!k || !k.id) return;
+    const next = prompt(`ชื่อใหม่สำหรับคีย์ “${k.name}”`, k.name);
+    if (next === null) return;
+    const name = next.trim();
+    if (!name) { toast("ใส่ชื่อคีย์ก่อน", true); return; }
+    if (name === k.name) return;
+    if (name.length > 60) { toast("ชื่อคีย์ยาวไม่เกิน 60 ตัวอักษร", true); return; }
+    try {
+      const res = await api("/api/keys/rename", {
+        method: "POST",
+        body: JSON.stringify({ id: k.id, name }),
+      });
+      toast(`เปลี่ยนชื่อคีย์เป็น “${(res.key && res.key.name) || name}” แล้ว`);
+      await loadApi();
+    } catch (e) {
+      toast(`เปลี่ยนชื่อคีย์ไม่สำเร็จ: ${e.message}`, true);
     }
   }
 
