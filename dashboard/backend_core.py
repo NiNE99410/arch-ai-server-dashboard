@@ -1800,19 +1800,26 @@ class SystemOps:
                 "/usr/local/bin/llama-swap, llama-swap-scan, llama-swap-sync, ai-stack-uninstall",
                 "llama.cpp build directory",
                 "dashboard user service + dashboard state (keys, presets, power DB, logs)",
-                "optional: Open WebUI docker container/image, ComfyUI install (when present)",
+                "optional: Open WebUI docker container/image, ComfyUI user unit",
             ],
             "keeps": [
-                "model files (~/.lmstudio/models) unless --purge-models is passed to the script",
-                "repository directory unless --purge-repo is passed to the script",
+                "model files (~/.lmstudio/models, ComfyUI models) unless --purge-models is passed",
+                "repository directory unless --purge-repo is passed",
+                "ComfyUI files unless --purge-comfyui is passed",
+                "Open WebUI docker named volume",
                 "the Arch system, SSH, Tailscale and other installed packages",
             ],
+            "options": ["--keep-dashboard", "--purge-models", "--purge-comfyui", "--purge-repo"],
             "manual_command": f"sudo bash {shlex_quote(script)} --yes",
         }
 
     def trigger_uninstall(self, extra_args: list[str] | None = None) -> dict:
         """Run the root uninstall script after a short delay (response first)."""
-        extra = [a for a in (extra_args or []) if a in ("--purge-models", "--purge-repo", "--keep-dashboard")]
+        extra = [
+            a
+            for a in (extra_args or [])
+            if a in ("--purge-models", "--purge-repo", "--keep-dashboard", "--purge-comfyui")
+        ]
         if os.path.isfile(self.uninstall_script) and os.access(self.uninstall_script, os.X_OK):
             cmd = ["sudo", "-n", self.uninstall_script, "--yes", *extra]
         elif os.geteuid() == 0:

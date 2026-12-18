@@ -54,6 +54,12 @@ echo "== 1) ติดตั้ง binary + scanner + sync helper =="
 install -m 755 -o root -g root "$BASE/bin/llama-swap" /usr/local/bin/llama-swap
 install -m 755 -o root -g root "$BASE/llama-swap-scan.py" /usr/local/bin/llama-swap-scan
 install -m 755 -o root -g root "$BASE/llama-swap-sync.sh" /usr/local/bin/llama-swap-sync
+if [ -f "$BASE/scripts/uninstall_ai_stack.sh" ]; then
+  install -m 755 -o root -g root "$BASE/scripts/uninstall_ai_stack.sh" /usr/local/bin/ai-stack-uninstall
+  install -d -m 755 /etc/llama-swap
+  printf '%s\n' "$BASE" > /etc/llama-swap/install-path
+  chmod 644 /etc/llama-swap/install-path
+fi
 /usr/local/bin/llama-swap -version || true
 
 echo "== 2) ปิดบริการเดิมที่ใช้พอร์ต 1234 =="
@@ -115,6 +121,7 @@ $TARGET_USER ALL=(root) NOPASSWD: $SYSTEMCTL reboot
 $TARGET_USER ALL=(root) NOPASSWD: $SYSTEMCTL poweroff
 $TARGET_USER ALL=(root) NOPASSWD: $SYSTEMCTL restart llama-swap.service
 $TARGET_USER ALL=(root) NOPASSWD: /usr/local/bin/llama-swap-sync
+$TARGET_USER ALL=(root) NOPASSWD: /usr/local/bin/ai-stack-uninstall
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/nvidia-smi
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/cpupower
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/renice

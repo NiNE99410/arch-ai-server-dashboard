@@ -239,6 +239,171 @@ def power_collect() -> dict:
 
 POWER_SAMPLER = core.PowerSampler(POWER_STORE, power_collect, log_fn=log_event)
 
+# ---- system update / rollback / reset / delete-ai ---------------------------
+REPO_DIR = str(env("DASHBOARD_REPO_DIR", LLAMA_SWAP_BASE))
+SYSTEM_RESTART_ENABLED = env_bool("DASHBOARD_RESTART_ENABLED", True)
+SYSTEM_OPS = core.SystemOps(
+    REPO_DIR,
+    STATE_DIR,
+    backup_dir=os.path.join(STATE_DIR, "backups"),
+    log_fn=log_event,
+    restart_fn=(lambda: restart_llama_swap()[0] == 200) if SYSTEM_RESTART_ENABLED else None,
+)
+CHALLENGE_TTL = max(30, min(600, env_int("DASHBOARD_CHALLENGE_TTL_SEC", 120)))
+_challenges: dict = {}
+_challenge_lock = threading.Lock()
+
+
+def _prune_challenges(now: float) -> None:
+    for k, v in list(_challenges.items()):
+        if v.get("expires", 0) <= now or v.get("used"):
+            _challenges.pop(k, None)
+
+
+def issue_challenge(action: str, phrase: str) -> dict:
+    """Create a short-lived one-time confirmation challenge (in memory only)."""
+    now = time.time()
+    token = secrets.token_urlsafe(24)
+    with _challenge_lock:
+        _prune_challenges(now)
+        if len(_challenges) > 32:
+            # drop the oldest entries first (bounded RAM, no persistence needed)
+            for k in sorted(_challenges, key=lambda x: _challenges[x]["expires"])[:16]:
+                _challenges.pop(k, None)
+        _challenges[token] = {
+            "action": action,
+            "phrase": phrase,
+            "expires": now + CHALLENGE_TTL,
+            "used": False,
+        }
+    return {
+        "ok": True,
+        "action": action,
+        "challenge": token,
+        "challenge_token": token,
+        "phrase": phrase,
+        "expires_in": CHALLENGE_TTL,
+        "requires": {
+            "confirm": True,
+            "phrase": phrase,
+            "challenge": token,
+        },
+    }
+
+
+def verify_challenge(action: str, body: dict, phrase: str):
+    """Validate confirm+phrase+challenge; return (ok, error_message)."""
+    body = body if isinstance(body, dict) else {}
+    if body.get("confirm") is not True:
+        return False, "ต้องยืนยัน (confirm: true)"
+    if str(body.get("phrase") or "") != phrase:
+        return False, f"พิมพ์ {phrase} (ตัวพิมพ์ใหญ่ทั้งหมด) เพื่อยืนยัน"
+    token = str(
+        body.get("challenge") or body.get("challenge_token") or body.get("token") or ""
+    ).strip()
+    if not token:
+        return False, "ต้องขอ challenge token ก่อน (confirm endpoint)"
+    now = time.time()
+    with _challenge_lock:
+        _prune_challenges(now)
+        entry = _challenges.get(token)
+        if not entry or entry.get("action") != action or entry.get("phrase") != phrase:
+            return False, "challenge ไม่ถูกต้องหรือหมดอายุ — ขอ challenge ใหม่"
+        if entry.get("expires", 0) <= now:
+            _challenges.pop(token, None)
+            return False, "challenge หมดอายุ — ขอ challenge ใหม่"
+        entry["used"] = True
+        _challenges.pop(token, None)
+    return True, ""
+
+
+def _clear_model_configs() -> int:
+    """Delete per-model override JSON files inside MODEL_CONFIG_DIR (no symlink escape)."""
+    base = os.path.realpath(MODEL_CONFIG_DIR)
+    if not os.path.isdir(base):
+        return 0
+    removed = 0
+    for root, dirs, files in os.walk(base, topdown=False, followlinks=False):
+        real_root = os.path.realpath(root)
+        if not (real_root == base or real_root.startswith(base + os.sep)):
+            continue
+        for name in files:
+            path = os.path.join(root, name)
+            try:
+                if os.path.islink(path) or os.path.realpath(path).startswith(base + os.sep):
+                    os.unlink(path)
+                    removed += 1
+            except OSError:
+                continue
+        for name in dirs:
+            path = os.path.join(root, name)
+            if os.path.islink(path):
+                continue
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
+    return removed
+
+
+def reset_ai_defaults() -> dict:
+    """Reset AI settings/presets/per-model overrides to defaults (keeps auth/secrets)."""
+    backup = None
+    try:
+        backup = SYSTEM_OPS.create_backup("reset")
+    except Exception as e:
+        backup = {"skipped": True, "error": str(e)[:200]}
+    try:
+        if os.path.isfile(PRESETS_FILE):
+            os.remove(PRESETS_FILE)
+    except OSError:
+        pass
+    presets = load_presets()
+    idle = save_idle_settings(False, 15)
+    write_json(BENCH_FILE, [])
+    removed_configs = _clear_model_configs()
+    try:
+        resync = resync_llama_swap(reason="reset-defaults")
+    except Exception as e:
+        resync = {"ok": False, "error": str(e)[:200]}
+    if not SYSTEM_RESTART_ENABLED:
+        restart = {"ok": False, "skipped": True, "reason": "restart disabled"}
+    else:
+        try:
+            rc, payload = restart_llama_swap()
+            restart = {
+                "ok": bool(payload.get("ok")),
+                "ready": bool(payload.get("ready")),
+                "method": payload.get("method"),
+                "http": rc,
+            }
+        except Exception as e:
+            restart = {"ok": False, "error": str(e)[:200]}
+    result = {
+        "ok": True,
+        "backup": backup,
+        "reset": {
+            "presets": len(presets),
+            "idle": idle,
+            "benchmarks": 0,
+            "model_configs_removed": removed_configs,
+        },
+        "resync": resync,
+        "restart": restart,
+        "kept": [
+            "login/2FA (admin.json, totp.json, session secret)",
+            "API keys and gateway settings",
+            "power history, logs, image library",
+            "models, .env and repository files",
+        ],
+    }
+    log_event(
+        "system",
+        f"reset AI defaults: presets={len(presets)} idle=off "
+        f"model_configs_removed={removed_configs} restart_ok={restart.get('ok')}",
+    )
+    return result
+
 # ---- new feature state files -------------------------------------------------
 PRESETS_FILE = os.path.join(STATE_DIR, "presets.json")
 IDLE_FILE = os.path.join(STATE_DIR, "idle.json")
@@ -4627,6 +4792,90 @@ def sudo_reboot_allowed(env=None) -> bool:
     return sudo_power_allowed("reboot", env)
 
 
+def restart_llama_swap():
+    """Restart llama-swap (system service via sudoers, else user fallback).
+
+    Returns (http_status, payload). Shared by /api/service/restart, the health
+    monitor auto-restart hook and SystemOps update/rollback/reset.
+    """
+    env = {**os.environ, "HOME": HOME}
+    attempts = []
+    ok = False
+    method = None
+    restart_out = ""
+    # 1) Preferred: system llama-swap.service with the limited sudoers rule.
+    if os.path.isfile("/usr/local/bin/llama-swap-sync") or os.path.exists(
+        "/etc/systemd/system/llama-swap.service"
+    ):
+        try:
+            p = subprocess.run(
+                ["sudo", "-n", "/usr/bin/systemctl", "restart", "llama-swap.service"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                env=env,
+                stdin=subprocess.DEVNULL,
+            )
+            out = ANSI.sub("", (p.stdout or "") + (p.stderr or "")).strip()
+            attempts.append({"method": "system", "rc": p.returncode, "output": out[-800:]})
+            if p.returncode == 0:
+                ok = True
+                method = "system"
+                restart_out = out
+        except Exception as e:
+            attempts.append({"method": "system", "error": str(e)})
+    # 2) Temporary user-level fallback before the root installer is run.
+    if not ok:
+        try:
+            st = subprocess.run(
+                ["systemctl", "--user", "is-active", "llama-swap-user.service"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                env=env,
+                stdin=subprocess.DEVNULL,
+            )
+            if (st.stdout or "").strip() == "active":
+                p = subprocess.run(
+                    ["systemctl", "--user", "restart", "llama-swap-user.service"],
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                )
+                out = ANSI.sub("", (p.stdout or "") + (p.stderr or "")).strip()
+                attempts.append(
+                    {"method": "user-fallback", "rc": p.returncode, "output": out[-800:]}
+                )
+                if p.returncode == 0:
+                    ok = True
+                    method = "user-fallback"
+                    restart_out = out
+        except Exception as e:
+            attempts.append({"method": "user-fallback", "error": str(e)})
+    ready = llama_swap_ready(timeout=20) if ok else False
+    payload = {
+        "ok": ok and ready,
+        "ready": ready,
+        "method": method,
+        "version": llama_version() if ready else {},
+        "output": restart_out[-2000:],
+        "attempts": attempts,
+    }
+    if not ok:
+        payload["error"] = (
+            "ไม่สามารถรีสตาร์ต llama-swap ได้ — รัน sudo bash "
+            "~/local-ai-headless/install-llama-swap-root.sh เพื่อติดตั้ง system service + sudoers"
+        )
+    log_event(
+        "service",
+        f"llama-swap restart method={method} ok={ok} ready={ready}",
+        "INFO" if (ok and ready) else "ERROR",
+    )
+    return (200 if (ok and ready) else 500), payload
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "LocalAIDashboard/3.0"
@@ -6461,6 +6710,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(500, {"ok": False, "error": str(e)})
         elif path == "/api/settings/system":
             self.send_json(200, system_settings())
+        elif path == "/api/system/update/status":
+            fetch_flag = str(qs.get("fetch", ["0"])[0]).lower() in ("1", "true", "yes", "on")
+            self.send_json(200, SYSTEM_OPS.status(fetch=fetch_flag))
+        elif path == "/api/system/delete-ai/plan":
+            self.send_json(200, SYSTEM_OPS.uninstall_plan())
         elif path == "/api/logs/categories":
             self.send_json(200, {**LOG_STORE.stats(), "categories_list": list(core.LOG_CATEGORIES)})
         elif path == "/api/power/summary":
@@ -6760,6 +7014,20 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_system_reboot(body)
         elif path == "/api/system/shutdown":
             self.handle_system_shutdown(body)
+        elif path == "/api/system/update":
+            self.handle_system_update(body)
+        elif path == "/api/system/rollback":
+            self.handle_system_rollback(body)
+        elif path == "/api/system/reset/confirm":
+            self.handle_system_reset_confirm(body)
+        elif path == "/api/system/reset":
+            self.handle_system_reset(body)
+        elif path == "/api/system/delete-ai/confirm":
+            self.handle_system_delete_ai_confirm(body)
+        elif path == "/api/system/delete-ai/plan":
+            self.send_json(200, SYSTEM_OPS.uninstall_plan())
+        elif path == "/api/system/delete-ai":
+            self.handle_system_delete_ai(body)
         elif path == "/api/settings/lmstudio":
             self.handle_settings_lmstudio(body)
         elif path == "/api/settings/openwebui-images":
@@ -7213,77 +7481,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_service_restart(self):
         """Restart llama-swap (system service via sudoers, else user fallback)."""
-        env = {**os.environ, "HOME": HOME}
-        attempts = []
-        ok = False
-        method = None
-        restart_out = ""
-        # 1) Preferred: system llama-swap.service with the limited sudoers rule.
-        if os.path.isfile("/usr/local/bin/llama-swap-sync") or os.path.exists(
-            "/etc/systemd/system/llama-swap.service"
-        ):
-            try:
-                p = subprocess.run(
-                    ["sudo", "-n", "/usr/bin/systemctl", "restart", "llama-swap.service"],
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                    env=env,
-                    stdin=subprocess.DEVNULL,
-                )
-                out = ANSI.sub("", (p.stdout or "") + (p.stderr or "")).strip()
-                attempts.append({"method": "system", "rc": p.returncode, "output": out[-800:]})
-                if p.returncode == 0:
-                    ok = True
-                    method = "system"
-                    restart_out = out
-            except Exception as e:
-                attempts.append({"method": "system", "error": str(e)})
-        # 2) Temporary user-level fallback before the root installer is run.
-        if not ok:
-            try:
-                st = subprocess.run(
-                    ["systemctl", "--user", "is-active", "llama-swap-user.service"],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                    env=env,
-                    stdin=subprocess.DEVNULL,
-                )
-                if (st.stdout or "").strip() == "active":
-                    p = subprocess.run(
-                        ["systemctl", "--user", "restart", "llama-swap-user.service"],
-                        capture_output=True,
-                        text=True,
-                        timeout=90,
-                        env=env,
-                        stdin=subprocess.DEVNULL,
-                    )
-                    out = ANSI.sub("", (p.stdout or "") + (p.stderr or "")).strip()
-                    attempts.append(
-                        {"method": "user-fallback", "rc": p.returncode, "output": out[-800:]}
-                    )
-                    if p.returncode == 0:
-                        ok = True
-                        method = "user-fallback"
-                        restart_out = out
-            except Exception as e:
-                attempts.append({"method": "user-fallback", "error": str(e)})
-        ready = llama_swap_ready(timeout=20) if ok else False
-        payload = {
-            "ok": ok and ready,
-            "ready": ready,
-            "method": method,
-            "version": llama_version() if ready else {},
-            "output": restart_out[-2000:],
-            "attempts": attempts,
-        }
-        if not ok:
-            payload["error"] = (
-                "ไม่สามารถรีสตาร์ต llama-swap ได้ — รัน sudo bash "
-                "~/local-ai-headless/install-llama-swap-root.sh เพื่อติดตั้ง system service + sudoers"
-            )
-        self.send_json(200 if (ok and ready) else 500, payload)
+        code, payload = restart_llama_swap()
+        self.send_json(code, payload)
 
     def comfy_service_status(self):
         env = {**os.environ, "HOME": HOME}
@@ -7402,6 +7601,167 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(504, {"ok": False, "action": action, "error": "ComfyUI operation timed out"})
         except Exception as e:
             self.send_json(500, {"ok": False, "action": action, "error": str(e)})
+
+    def handle_system_update(self, body):
+        body = body if isinstance(body, dict) else {}
+        if body.get("confirm") is not True or str(body.get("phrase") or "") != "UPDATE":
+            self.send_json(
+                400,
+                {
+                    "ok": False,
+                    "error": "ต้องยืนยันการอัปเดตด้วย confirm: true และพิมพ์ UPDATE",
+                    "requires": {"confirm": True, "phrase": "UPDATE"},
+                },
+            )
+            return
+        try:
+            res = SYSTEM_OPS.update(restart=bool(body.get("restart", True)))
+            self.send_json(200, res)
+        except ValueError as e:
+            log_event("error", f"system update rejected: {e}", "ERROR")
+            self.send_json(400, {"ok": False, "error": str(e)})
+        except Exception as e:
+            log_event("error", f"system update failed: {e}", "ERROR")
+            self.send_json(500, {"ok": False, "error": str(e)})
+
+    def handle_system_rollback(self, body):
+        body = body if isinstance(body, dict) else {}
+        if body.get("confirm") is not True or str(body.get("phrase") or "") != "ROLLBACK":
+            self.send_json(
+                400,
+                {
+                    "ok": False,
+                    "error": "ต้องยืนยันการ rollback ด้วย confirm: true และพิมพ์ ROLLBACK",
+                    "requires": {"confirm": True, "phrase": "ROLLBACK"},
+                },
+            )
+            return
+        target = body.get("target") or body.get("tag") or body.get("commit")
+        restore_state = body.get("restore_state", True) is not False
+        try:
+            res = SYSTEM_OPS.rollback(
+                str(target) if target else None,
+                restart=bool(body.get("restart", True)),
+                restore_state=restore_state,
+            )
+            self.send_json(200, res)
+        except ValueError as e:
+            log_event("error", f"system rollback rejected: {e}", "ERROR")
+            self.send_json(400, {"ok": False, "error": str(e)})
+        except Exception as e:
+            log_event("error", f"system rollback failed: {e}", "ERROR")
+            self.send_json(500, {"ok": False, "error": str(e)})
+
+    def handle_system_reset_confirm(self, body):
+        chal = issue_challenge("reset", "RESET AI")
+        log_event("system", "reset-to-defaults challenge issued")
+        self.send_json(
+            200,
+            {
+                **chal,
+                "preview": {
+                    "resets": [
+                        "Quick Presets -> built-in defaults",
+                        "Idle auto-unload -> disabled (15 min default)",
+                        "Benchmarks history -> empty",
+                        "Per-model load overrides -> cleared",
+                        "llama-swap config -> regenerated from defaults (resync) + restart",
+                    ],
+                    "kept": [
+                        "login/2FA, API keys, .env, models, logs, power history, images",
+                    ],
+                    "backup": "state snapshot + git tag before reset",
+                },
+            },
+        )
+
+    def handle_system_reset(self, body):
+        body = body if isinstance(body, dict) else {}
+        ok, err = verify_challenge("reset", body, "RESET AI")
+        if not ok:
+            self.send_json(
+                400,
+                {
+                    "ok": False,
+                    "error": err,
+                    "requires": {
+                        "confirm": True,
+                        "phrase": "RESET AI",
+                        "challenge": "POST /api/system/reset/confirm first",
+                    },
+                },
+            )
+            return
+        try:
+            res = reset_ai_defaults()
+            self.send_json(200, res)
+        except Exception as e:
+            log_event("error", f"reset AI defaults failed: {e}", "ERROR")
+            self.send_json(500, {"ok": False, "error": str(e)})
+
+    def handle_system_delete_ai_confirm(self, body):
+        plan = SYSTEM_OPS.uninstall_plan()
+        chal = issue_challenge("delete-ai", "DELETE AI")
+        log_event("system", "delete-AI-system challenge issued")
+        self.send_json(200, {**chal, "plan": plan})
+
+    def handle_system_delete_ai(self, body):
+        body = body if isinstance(body, dict) else {}
+        ok, err = verify_challenge("delete-ai", body, "DELETE AI")
+        if not ok:
+            self.send_json(
+                400,
+                {
+                    "ok": False,
+                    "error": err,
+                    "requires": {
+                        "confirm": True,
+                        "phrase": "DELETE AI",
+                        "challenge": "POST /api/system/delete-ai/confirm first",
+                    },
+                },
+            )
+            return
+        raw_flags = body.get("flags", body.get("options", []))
+        if isinstance(raw_flags, str):
+            raw_flags = [raw_flags]
+        if not isinstance(raw_flags, list):
+            raw_flags = []
+        allowed = ("--purge-models", "--purge-repo", "--keep-dashboard", "--purge-comfyui")
+        flags = []
+        for f in raw_flags:
+            f = str(f or "").strip()
+            if not f:
+                continue
+            if f not in allowed:
+                self.send_json(
+                    400,
+                    {"ok": False, "error": f"ไม่รู้จักตัวเลือก: {f}", "allowed": list(allowed)},
+                )
+                return
+            if f not in flags:
+                flags.append(f)
+        try:
+            res = SYSTEM_OPS.trigger_uninstall(flags)
+            log_event(
+                "system",
+                f"delete-AI-system scheduled flags={' '.join(flags) or 'default'}",
+            )
+            self.send_json(202, {**res, "plan": SYSTEM_OPS.uninstall_plan()})
+        except ValueError as e:
+            log_event("error", f"delete-AI-system blocked: {e}", "ERROR")
+            self.send_json(
+                409,
+                {
+                    "ok": False,
+                    "scheduled": False,
+                    "error": str(e),
+                    "plan": SYSTEM_OPS.uninstall_plan(),
+                },
+            )
+        except Exception as e:
+            log_event("error", f"delete-AI-system failed: {e}", "ERROR")
+            self.send_json(500, {"ok": False, "error": str(e)})
 
     def handle_system_reboot(self, body):
         body = body if isinstance(body, dict) else {}

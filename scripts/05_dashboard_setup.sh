@@ -43,6 +43,15 @@ if ! is_dry; then
   chown "$TARGET_USER:$TARGET_GROUP" "$ENV_FILE"
 fi
 
+if [ "$DRY_RUN" = "1" ]; then
+  info "[dry-run] would install /usr/local/bin/ai-stack-uninstall"
+elif [ -f "$INSTALL_DIR/scripts/uninstall_ai_stack.sh" ]; then
+  install -m 755 -o root -g root "$INSTALL_DIR/scripts/uninstall_ai_stack.sh" /usr/local/bin/ai-stack-uninstall
+  install -d -m 755 /etc/llama-swap
+  printf '%s\n' "$INSTALL_DIR" > /etc/llama-swap/install-path
+  chmod 644 /etc/llama-swap/install-path
+fi
+
 STATE_DIR="${DASHBOARD_STATE:-$INSTALL_DIR/dashboard/state}"
 if ! is_dry; then
   install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 700 "$STATE_DIR"
@@ -108,6 +117,7 @@ $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl reboot
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl restart llama-swap.service
 $TARGET_USER ALL=(root) NOPASSWD: /usr/local/bin/llama-swap-sync
+$TARGET_USER ALL=(root) NOPASSWD: /usr/local/bin/ai-stack-uninstall
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/nvidia-smi
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/cpupower
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/renice
