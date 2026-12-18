@@ -1848,26 +1848,25 @@
       <h3>Backend ของโมเดล</h3>
       <div class="row2">
         <label class="field">
-          <span>Backend ที่ใช้รันโมเดลนี้</span>
+          <span>Backend</span>
           <select id="msBackend" class="input">
-            <option value="llama-swap">llama-swap (ค่าเริ่มต้น)</option>
-            <option value="strata">Strata (แยกพอร์ต)</option>
+            <option value="llama-swap">llama-swap</option>
+            <option value="strata">Strata</option>
           </select>
         </label>
-        <label class="field">
-          <span>Strata port (แยกจาก llama-swap)</span>
+        <label class="field hidden" id="msStrataPortField">
+          <span>Strata port</span>
           <input id="msStrataPort" class="input" type="number" min="1" max="65535" step="1" placeholder="8080">
         </label>
       </div>
-      <p class="muted small" id="msBackendArch">—</p>
+      <p class="badge ms-arch-badge hidden" id="msBackendArch">—</p>
       <p class="muted small" id="msBackendHint">—</p>
       <p class="muted small mono" id="msBackendPlan"></p>
 
-      <h3>การโหลดโมเดล (llama-server / llama-swap)</h3>
-      <p class="hint">ตั้งค่า context, GPU layers, flash attention, KV cache ฯลฯ แยกต่อโมเดล — บันทึกแล้วระบบจะ resync config ของ llama-swap ให้ทันที (มีผลเมื่อโหลดโมเดลครั้งถัดไป ถ้าโหลดอยู่ให้ Unload แล้ว Load ใหม่)</p>
+      <h3>การโหลดโมเดล <span class="help-tip" tabindex="0" aria-label="ตั้งค่า context, GPU layers, flash attention, KV cache ฯลฯ แยกต่อโมเดล — บันทึกแล้วระบบจะ resync config ของ llama-swap ให้ทันที (มีผลเมื่อโหลดโมเดลครั้งถัดไป ถ้าโหลดอยู่ให้ Unload แล้ว Load ใหม่)" title="ตั้งค่า context, GPU layers, flash attention, KV cache ฯลฯ แยกต่อโมเดล — บันทึกแล้วระบบจะ resync config ของ llama-swap ให้ทันที (มีผลเมื่อโหลดโมเดลครั้งถัดไป ถ้าโหลดอยู่ให้ Unload แล้ว Load ใหม่)">?</span></h3>
       <div class="row2">
         <label class="field">
-          <span>Context length (ตัวเลือกสำเร็จรูป)</span>
+          <span>Context</span>
           <select id="msCtxPreset" class="input" data-preset-for="msContext">
             <option value="4096">4,096 (4K)</option>
             <option value="8192">8,192 (8K)</option>
@@ -1881,14 +1880,13 @@
           </select>
         </label>
         <label class="field">
-          <span>Context length (พิมพ์เลขเอง)</span>
+          <span>Context (custom)</span>
           <input id="msContext" class="input" type="number" min="128" max="1048576" step="1" placeholder="auto">
         </label>
       </div>
-      <p id="msCtxHint" class="hint"></p>
       <div class="row2">
         <label class="field">
-          <span>GPU layers (ตัวเลือก)</span>
+          <span>GPU Layers</span>
           <select id="msGpuPreset" class="input" data-preset-for="msGpuLayers">
             <option value="99">99 (ทั้งหมด — แนะนำ)</option>
             <option value="75">75</option>
@@ -1900,13 +1898,13 @@
           </select>
         </label>
         <label class="field">
-          <span>GPU layers (0–999)</span>
+          <span>GPU Layers (custom)</span>
           <input id="msGpuLayers" class="input" type="number" min="0" max="999" step="1" placeholder="99">
         </label>
       </div>
       <div class="row2">
         <label class="field">
-          <span>Flash attention</span>
+          <span>Flash Attention</span>
           <select id="msFlash" class="input">
             <option value="on">on</option>
             <option value="off">off</option>
@@ -1914,13 +1912,13 @@
           </select>
         </label>
         <label class="field">
-          <span>Cache reuse (0 = ปิด)</span>
+          <span>Cache Reuse</span>
           <input id="msCacheReuse" class="input" type="number" min="0" max="1048576" step="1" placeholder="auto">
         </label>
       </div>
       <div class="row2">
         <label class="field">
-          <span>KV cache K (-ctk)</span>
+          <span>KV Cache K</span>
           <select id="msCacheK" class="input">
             <option value="q8_0">q8_0</option>
             <option value="f16">f16</option>
@@ -1935,7 +1933,7 @@
           </select>
         </label>
         <label class="field">
-          <span>KV cache V (-ctv)</span>
+          <span>KV Cache V</span>
           <select id="msCacheV" class="input">
             <option value="q8_0">q8_0</option>
             <option value="f16">f16</option>
@@ -1951,8 +1949,10 @@
         </label>
       </div>
 
-      <details class="adv">
-        <summary>ตัวเลือกโหลดขั้นสูง (batch / threads / jinja / mlock / flags เพิ่มเติม)</summary>
+      <details class="adv" id="msAdvancedLoad">
+        <summary>ตัวเลือกโหลดขั้นสูง</summary>
+        <p id="msCtxHint" class="hint mono ms-load-meta"></p>
+        <p id="msFlagsPreview" class="hint mono ms-load-meta"></p>
         <div class="adv-grid">
           <label class="field">
             <span>Batch size (-b)</span>
@@ -2017,9 +2017,6 @@
           <span class="mono small" id="msRamEstimatePct">—</span>
         </div>
         <div id="msEstimateBreakdown" class="muted small mono estimate-breakdown"></div>
-        <div class="vram-estimate-foot" style="margin-top:8px">
-          <span id="msFlagsPreview" class="muted small mono"></span>
-        </div>
       </div>
 
       <hr class="sep">

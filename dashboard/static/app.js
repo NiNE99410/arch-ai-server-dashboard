@@ -2100,8 +2100,13 @@
     const archEl = $("msBackendArch");
     if (archEl) {
       const archs = (caps.supported_architectures || []).join(", ") || "—";
-      archEl.textContent = `สถาปัตยกรรม: ${arch || "ไม่ทราบ"} · Strata ${supported ? "รองรับ" : "ไม่รองรับ"} (${archs})`;
+      archEl.textContent = supported ? "Strata: Supported" : "Strata: Unsupported";
+      archEl.title = `สถาปัตยกรรม: ${arch || "ไม่ทราบ"} · รองรับ: ${archs}`;
+      archEl.classList.remove("hidden", "up", "warn");
+      archEl.classList.add(supported ? "up" : "warn");
     }
+    const portField = $("msStrataPortField");
+    if (portField) portField.classList.toggle("hidden", backend !== "strata");
     const portInput = $("msStrataPort");
     const portRaw = portInput ? portInput.value.trim() : "";
     const portForPlan = portRaw || String(caps.strata_default_port || caps.strata_port || 8080);
@@ -2112,8 +2117,9 @@
     if (cmd && /^\d+$/.test(portForPlan)) cmd = cmd.replace(/--port\s+\d+/, `--port ${portForPlan}`);
     const hintEl = $("msBackendHint");
     if (hintEl) {
+      hintEl.classList.toggle("hidden", !supported);
       if (!supported) {
-        hintEl.textContent = "Strata ไม่รองรับสถาปัตยกรรมนี้ — เลือก llama-swap";
+        hintEl.textContent = "";
       } else if (!installed) {
         hintEl.textContent = "ยังไม่ได้ติดตั้ง Strata — ติดตั้งได้จากแผง Components หรือ ./install.sh --with-strata";
       } else if (backend === "strata" && !running) {
@@ -2225,24 +2231,27 @@
     const backend = backendSel && backendSel.value === "strata" ? "strata" : "llama-swap";
     const portRaw = $("msStrataPort") ? $("msStrataPort").value.trim() : "";
     let strataPort = null;
-    if (portRaw !== "") {
-      if (!/^\d+$/.test(portRaw)) {
-        toast("Strata port ต้องเป็นจำนวนเต็ม 1–65535", true);
+    if (backend === "strata") {
+      if (portRaw !== "") {
+        if (!/^\d+$/.test(portRaw)) {
+          toast("Strata port ต้องเป็นจำนวนเต็ม 1–65535", true);
+          return;
+        }
+        strataPort = Number(portRaw);
+        if (!Number.isInteger(strataPort) || strataPort < 1 || strataPort > 65535) {
+          toast("Strata port ต้องอยู่ระหว่าง 1–65535", true);
+          return;
+        }
+      } else {
+        toast("ระบุ Strata port (1–65535)", true);
         return;
       }
-      strataPort = Number(portRaw);
-      if (!Number.isInteger(strataPort) || strataPort < 1 || strataPort > 65535) {
-        toast("Strata port ต้องอยู่ระหว่าง 1–65535", true);
-        return;
-      }
-    } else if (backend === "strata") {
-      toast("ระบุ Strata port (1–65535)", true);
-      return;
     }
     const backendOrig = (state.msBackend && state.msBackend.original) || {};
     const origBackend = backendOrig.backend || "llama-swap";
     const origPort = backendOrig.port == null ? null : Number(backendOrig.port);
-    const backendChanged = backend !== origBackend || (strataPort !== null && strataPort !== origPort);
+    const portChanged = backend === "strata" && strataPort !== null && strataPort !== origPort;
+    const backendChanged = backend !== origBackend || portChanged;
 
     $("msSave").disabled = true;
     $("msSave").textContent = "กำลังบันทึก…";
@@ -2251,7 +2260,7 @@
       if (Object.keys(loadPayload).length) reqBody.load = loadPayload;
       if (backendChanged) {
         reqBody.backend = backend;
-        if (strataPort !== null) reqBody.strata_port = strataPort;
+        if (backend === "strata" && strataPort !== null) reqBody.strata_port = strataPort;
       }
       const res = await api("/api/model-settings", {
         method: "POST",

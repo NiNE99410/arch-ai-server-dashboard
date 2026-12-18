@@ -366,10 +366,12 @@
     "บันทึก backend เป็น llama-swap แล้ว — llama-swap โหลดโมเดลนี้ตามปกติ":
       "Backend saved as llama-swap — llama-swap loads this model as usual",
     "การโหลดโมเดล (llama-server / llama-swap)": "Model loading (llama-server / llama-swap)",
+    "การโหลดโมเดล": "Model loading",
     "ตั้งค่า context, GPU layers, flash attention, KV cache ฯลฯ แยกต่อโมเดล — บันทึกแล้วระบบจะ resync config ของ llama-swap ให้ทันที (มีผลเมื่อโหลดโมเดลครั้งถัดไป ถ้าโหลดอยู่ให้ Unload แล้ว Load ใหม่)":
       "Configure context, GPU layers, flash attention, KV cache etc. per model — saving resyncs the llama-swap config immediately (applies on the next load; if loaded, Unload then Load again)",
     "ตัวเลือกโหลดขั้นสูง (batch / threads / jinja / mlock / flags เพิ่มเติม)":
       "Advanced load options (batch / threads / jinja / mlock / extra flags)",
+    "ตัวเลือกโหลดขั้นสูง": "Advanced load options",
     "Extra flags (ต่อท้าย command ของ llama-server)": "Extra flags (appended to the llama-server command)",
     "ใช้ Jinja template (--jinja)": "Use Jinja template (--jinja)",
     "Lock หน่วยความจำ (--mlock)": "Lock memory (--mlock)",
@@ -910,6 +912,8 @@
     [/^เริ่มอัปเดตไม่สำเร็จ: (.+)$/, function (m) { return "Cannot start update: " + m[1]; }],
 
     /* --- Strata backend --- */
+    [/^สถาปัตยกรรม: (.+?) · รองรับ: (.+)$/,
+      function (m) { return "Architecture: " + m[1] + " · Supported: " + m[2]; }],
     [/^สถาปัตยกรรม: (.+?) · Strata (รองรับ|ไม่รองรับ) \((.+)\)$/,
       function (m) { return "Architecture: " + m[1] + " · Strata " + (m[2] === "รองรับ" ? "supported" : "unsupported") + " (" + m[3] + ")"; }],
     [/^Strata ยังไม่ทำงานที่ (.+?) — เริ่มด้วยคำสั่งด้านล่าง \(แยกพอร์ตจาก llama-swap\)$/,
