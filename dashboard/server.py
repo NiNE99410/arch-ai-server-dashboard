@@ -155,6 +155,19 @@ COMFY_CHECKPOINTS = str(
 IMAGE_DIR = os.path.join(STATE_DIR, "images")
 OPENRGB = str(env("OPENRGB_BIN", "/usr/bin/openrgb"))
 DOCKER = str(env("DOCKER_BIN", "docker"))
+# Optional Strata backend (separate port from llama-swap :1234). Never loads
+# models during detection/install; only routes chat when explicitly selected.
+STRATA_BIN = os.path.expanduser(
+    str(env("STRATA_BIN", os.path.join(HOME, ".local", "bin", "strata")))
+)
+STRATA_PORT = env_int("STRATA_PORT", 8080)
+if not (1 <= STRATA_PORT <= 65535):
+    STRATA_PORT = 8080
+STRATA_URL = str(
+    env("STRATA_URL", f"http://127.0.0.1:{STRATA_PORT}")
+).rstrip("/")
+STRATA_SUPPORTED_ARCHS = ("qwen4exp", "qwen35moe", "hy_v4_flash", "inkling2")
+STRATA_ARCH_SET = frozenset(STRATA_SUPPORTED_ARCHS)
 
 # ---- categorized log store (on disk, size + age rotation) -------------------
 LOG_DIR = str(env("DASHBOARD_LOG_DIR", os.path.join(LLAMA_SWAP_BASE, "logs")))
@@ -876,6 +889,13 @@ def list_llama_models() -> dict:
             "name": reg_m.get("quant") or "GGUF",
             "level": reg_m.get("quant") or "GGUF",
         }
+        try:
+            cfg_m, _cfg_m_path = read_model_config(mid)
+        except Exception:
+            cfg_m = None
+        backend_meta = model_backend_info(
+            mid, cfg_m, reg_m, include_plan=False
+        )
         merged.append(
             {
                 "key": mid,
@@ -900,6 +920,13 @@ def list_llama_models() -> dict:
                 else {},
                 "load_customized": bool(reg_m.get("load_customized")),
                 "architecture": reg_m.get("architecture"),
+                "backend": backend_meta["backend"],
+                "strata_port": backend_meta["strata_port"],
+                "strata_supported": backend_meta["strata_supported"],
+                "strata_installed": backend_meta["strata_installed"],
+                "strata_running": backend_meta["strata_running"],
+                "strata_available": backend_meta["strata_available"],
+                "strata_url": backend_meta["strata_url"],
                 "path": reg_m.get("path"),
                 "link_path": reg_m.get("link_path"),
                 "rel_path": reg_m.get("rel_path"),
@@ -941,6 +968,21 @@ def list_llama_models() -> dict:
         loaded = bool(run) or (
             isinstance(status, dict) and status.get("value") == "loaded"
         )
+        try:
+            cfg_m, _cfg_m_path = read_model_config(mid)
+            extra_backend = model_backend_info(
+                mid, cfg_m, {}, include_plan=False
+            )
+        except Exception:
+            extra_backend = {
+                "backend": "llama-swap",
+                "strata_port": STRATA_PORT,
+                "strata_supported": False,
+                "strata_installed": False,
+                "strata_running": False,
+                "strata_available": False,
+                "strata_url": strata_url_for_port(STRATA_PORT),
+            }
         merged.append(
             {
                 "key": mid,
@@ -953,6 +995,13 @@ def list_llama_models() -> dict:
                 "size_bytes": None,
                 "max_context_length": None,
                 "context_length": None,
+                "backend": extra_backend["backend"],
+                "strata_port": extra_backend["strata_port"],
+                "strata_supported": extra_backend["strata_supported"],
+                "strata_installed": extra_backend["strata_installed"],
+                "strata_running": extra_backend["strata_running"],
+                "strata_available": extra_backend["strata_available"],
+                "strata_url": extra_backend["strata_url"],
                 "state": "loaded" if loaded else "unloaded",
                 "loaded": loaded,
                 "status": status,
@@ -3645,6 +3694,13 @@ def read_model_config(model: str):
     if not isinstance(existing, dict):
         existing = {}
     existing.setdefault("preset", "")
+    if existing.get("backend") not in ("llama-swap", "strata"):
+        existing["backend"] = "llama-swap"
+    try:
+        port = int(existing.get("strata_port") or STRATA_PORT)
+    except Exception:
+        port = STRATA_PORT
+    existing["strata_port"] = port if 1 <= port <= 65535 else STRATA_PORT
     if not isinstance(existing.get("operation"), dict):
         existing["operation"] = {"fields": []}
     if not isinstance(existing.get("load"), dict):
@@ -3821,6 +3877,181 @@ def write_model_load_config(model: str, fields: dict) -> str:
             merged[key] = value
     load["fields"] = [{"key": k, "value": v} for k, v in merged.items()]
     existing["load"] = load
+    write_json(cfg_path, existing)
+    return cfg_path
+
+
+def _url_port(url: str, default: int) -> int:
+    try:
+        port = urlparse(str(url or "")).port
+        return int(port) if port else int(default)
+    except Exception:
+        return int(default)
+
+
+def strata_serve_plan(model: str, cfg: dict | None = None) -> dict:
+    """Human-readable separate-port launch plan for a Strata model (no load)."""
+    if cfg is None:
+        cfg, _cfg_path = read_model_config(model)
+    try:
+        port = int(cfg.get("strata_port") or STRATA_PORT)
+    except Exception:
+        port = STRATA_PORT
+    if not (1 <= port <= 65535):
+        port = STRATA_PORT
+    profile = str(
+        env("STRATA_PROFILE") or cfg.get("strata_profile") or f"{model}.json"
+    ).strip()
+    binary = strata_binary() or "strata"
+    argv = [binary, "serve", "--profile", profile, "--port", str(port)]
+    return {
+        "backend": "strata",
+        "model": model,
+        "port": port,
+        "url": strata_url_for_port(port),
+        "profile": profile,
+        "binary": binary,
+        "argv": argv,
+        "command": " ".join(shlex.quote(a) for a in argv),
+        "note": (
+            "Strata ใช้ profile ของตัวเองและรันแยกพอร์ต — "
+            "Dashboard ไม่โหลดโมเดลผ่าน llama-swap"
+        ),
+    }
+
+
+def model_backend_info(
+    model: str, cfg: dict | None = None, reg_m: dict | None = None, include_plan: bool = True
+) -> dict:
+    """Backend selection + Strata capability metadata for one model."""
+    if cfg is None:
+        cfg, _cfg_path = read_model_config(model)
+    if reg_m is None:
+        reg_m = registry_model(model) or {}
+    arch = reg_m.get("architecture")
+    try:
+        strata = components_status(False)["components"].get("strata", {})
+    except Exception:
+        strata = {}
+    installed = bool(strata.get("installed"))
+    supported = bool(arch and arch in STRATA_ARCH_SET)
+    available = bool(installed and supported)
+    try:
+        port = int(cfg.get("strata_port") or STRATA_PORT)
+    except Exception:
+        port = STRATA_PORT
+    backend = cfg.get("backend")
+    if backend not in ("llama-swap", "strata"):
+        backend = "llama-swap"
+    info = {
+        "backend": backend,
+        "strata_port": port,
+        "architecture": arch,
+        "supported_architectures": list(STRATA_SUPPORTED_ARCHS),
+        "allowed_backends": ["llama-swap", "strata"] if available else ["llama-swap"],
+        "strata_supported": supported,
+        "strata_installed": installed,
+        "strata_running": bool(strata.get("running")),
+        "strata_available": available,
+        "strata_url": strata_url_for_port(port),
+        "strata_default_port": STRATA_PORT,
+    }
+    if include_plan:
+        info["strata_plan"] = strata_serve_plan(model, cfg)
+    return info
+
+
+def model_backend_route(model: str) -> dict:
+    """Resolve the effective chat backend for a model (no model load)."""
+    try:
+        cfg, _cfg_path = read_model_config(model)
+    except Exception:
+        return {"ok": True, "backend": "llama-swap", "base": LLAMA_SWAP}
+    if cfg.get("backend") != "strata":
+        return {"ok": True, "backend": "llama-swap", "base": LLAMA_SWAP}
+    plan = strata_serve_plan(model, cfg)
+    reg_m = registry_model(model) or {}
+    arch = reg_m.get("architecture")
+    if arch not in STRATA_ARCH_SET:
+        return {
+            "ok": False,
+            "status": 409,
+            "backend": "strata",
+            "error": (
+                "Strata ไม่รองรับสถาปัตยกรรมของโมเดลนี้"
+                f" ({arch or 'unknown'}) — รองรับเฉพาะ "
+                + ", ".join(STRATA_SUPPORTED_ARCHS)
+            ),
+            "plan": plan,
+        }
+    if not strata_binary():
+        return {
+            "ok": False,
+            "status": 503,
+            "backend": "strata",
+            "error": "ยังไม่ได้ติดตั้ง Strata — ติดตั้งในแผง Components หรือรัน ./install.sh --with-strata",
+            "plan": plan,
+        }
+    if not strata_reachable(plan["url"]):
+        return {
+            "ok": False,
+            "status": 503,
+            "backend": "strata",
+            "port": plan["port"],
+            "url": plan["url"],
+            "plan": plan,
+            "error": (
+                f"Strata backend ไม่ได้ทำงานที่ {plan['url']} — "
+                f"เริ่มแยกพอร์ตด้วย: {plan['command']}"
+            ),
+        }
+    return {
+        "ok": True,
+        "backend": "strata",
+        "base": plan["url"],
+        "port": plan["port"],
+        "url": plan["url"],
+        "plan": plan,
+    }
+
+
+def update_model_backend_config(model: str, backend=None, strata_port=None) -> str:
+    """Persist per-model backend (llama-swap|strata) + separate Strata port."""
+    existing, cfg_path = read_model_config(model)
+    if backend is not None:
+        b = str(backend).strip().lower()
+        if b not in ("llama-swap", "strata"):
+            raise ValueError("backend ต้องเป็น llama-swap หรือ strata")
+        if b == "strata":
+            reg_m = registry_model(model) or {}
+            arch = reg_m.get("architecture")
+            if arch not in STRATA_ARCH_SET:
+                raise ValueError(
+                    "Strata ไม่รองรับสถาปัตยกรรมของโมเดลนี้"
+                    f" ({arch or 'unknown'}) — รองรับเฉพาะ "
+                    + ", ".join(STRATA_SUPPORTED_ARCHS)
+                )
+            strata = _component_strata()
+            if not strata.get("installed"):
+                raise ValueError(
+                    "ยังไม่ได้ติดตั้ง Strata — ติดตั้งในแผง Components หรือรัน ./install.sh --with-strata"
+                )
+        existing["backend"] = b
+    if strata_port is not None:
+        if isinstance(strata_port, bool):
+            raise ValueError("strata_port ต้องเป็นตัวเลข")
+        try:
+            p = int(strata_port)
+        except Exception:
+            raise ValueError("strata_port ต้องเป็นตัวเลข")
+        if not (1 <= p <= 65535):
+            raise ValueError("strata_port ต้องอยู่ระหว่าง 1–65535")
+        blocked = {_url_port(LLAMA_SWAP, 1234), int(PORT)}
+        if p in blocked:
+            raise ValueError(
+                f"strata_port {p} ต้องแยกจากพอร์ต llama-swap/dashboard — เลือกพอร์ตอื่น (เช่น {STRATA_PORT})"
+            )
+        existing["strata_port"] = p
     write_json(cfg_path, existing)
     return cfg_path
 
@@ -4338,22 +4569,24 @@ def rgb_devices(timeout: float = 25):
         return [f"error: {e}"]
 
 
-# ---- optional components (Ollama / Open WebUI / ComfyUI / OpenRGB) ---------
+# ---- optional components (Ollama / Open WebUI / ComfyUI / OpenRGB / Strata) -
 # Single source of truth for "what is actually installed on this box". The UI
 # hides menu entries and cards for components that are not present, and the
 # settings tab can start a whitelisted installer job.
-COMPONENT_IDS = ("ollama", "openwebui", "comfyui", "openrgb")
+COMPONENT_IDS = ("ollama", "openwebui", "comfyui", "openrgb", "strata")
 COMPONENT_LABELS = {
     "ollama": "Ollama",
     "openwebui": "Open WebUI",
     "comfyui": "ComfyUI",
     "openrgb": "OpenRGB",
+    "strata": "Strata",
 }
 _COMPONENT_INSTALL_FLAGS = {
     "ollama": "INSTALL_OLLAMA",
     "openwebui": "INSTALL_OPENWEBUI",
     "comfyui": "INSTALL_COMFYUI",
     "openrgb": "INSTALL_OPENRGB",
+    "strata": "INSTALL_STRATA",
 }
 _components_cache = {"ts": 0.0, "data": None}
 _components_lock = threading.Lock()
@@ -4493,6 +4726,72 @@ def _component_openrgb():
     }
 
 
+def strata_binary() -> str:
+    """Return an executable Strata CLI path, or "" when not installed."""
+    candidates = [
+        STRATA_BIN,
+        os.path.join(HOME, ".local", "bin", "strata"),
+        shutil.which("strata") or "",
+    ]
+    seen = set()
+    for cand in candidates:
+        cand = os.path.expanduser(str(cand or ""))
+        if not cand or cand in seen:
+            continue
+        seen.add(cand)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return ""
+
+
+def strata_url_for_port(port=None) -> str:
+    """Build the Strata HTTP root for a port, preserving STRATA_URL's host."""
+    try:
+        p = int(port if port not in (None, "") else STRATA_PORT)
+    except Exception:
+        p = STRATA_PORT
+    if not (1 <= p <= 65535):
+        p = STRATA_PORT
+    parsed = urlparse(STRATA_URL or f"http://127.0.0.1:{STRATA_PORT}")
+    scheme = parsed.scheme or "http"
+    host = parsed.hostname or "127.0.0.1"
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{scheme}://{host}:{p}"
+
+
+def strata_reachable(url: str = None, timeout: float = 1.5) -> bool:
+    """Read-only reachability probe (any HTTP answer means the server is up)."""
+    base = (url or STRATA_URL).rstrip("/")
+    for probe in ("/health", "/v1/models"):
+        code, _data = http_json("GET", base + probe, timeout=timeout)
+        if code:
+            return True
+    return False
+
+
+def _component_strata():
+    binary = strata_binary()
+    installed = bool(binary)
+    version = None
+    if binary:
+        rc, out = _cmd_out([binary, "--version"], timeout=5)
+        if rc == 0 and out:
+            first = out.splitlines()[0].strip()
+            m = re.search(r"\bstrata\s+([0-9A-Za-z._+-]+)", first)
+            version = m.group(1) if m else first[:120]
+    running = strata_reachable(STRATA_URL, timeout=1.2)
+    return {
+        "installed": installed,
+        "running": running,
+        "version": version,
+        "path": binary or None,
+        "port": STRATA_PORT,
+        "url": STRATA_URL,
+        "supported_architectures": list(STRATA_SUPPORTED_ARCHS),
+    }
+
+
 def components_status(refresh: bool = False) -> dict:
     """Detect installed/running optional components (cached briefly)."""
     now = time.time()
@@ -4509,6 +4808,7 @@ def components_status(refresh: bool = False) -> dict:
         "openwebui": _component_openwebui,
         "comfyui": _component_comfyui,
         "openrgb": _component_openrgb,
+        "strata": _component_strata,
     }
     components = {}
     for cid in COMPONENT_IDS:
@@ -4542,7 +4842,7 @@ def _install_target_user() -> str:
     )
 
 
-def _component_job_env(component: str, dry_run: bool) -> dict:
+def _component_job_env(component: str, dry_run: bool, action: str = "install") -> dict:
     """Minimal, explicit environment for the installer stage script."""
     job_env = {
         "PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
@@ -4559,12 +4859,26 @@ def _component_job_env(component: str, dry_run: bool) -> dict:
         "INSTALL_OPENWEBUI": "0",
         "INSTALL_COMFYUI": "0",
         "INSTALL_OPENRGB": "0",
+        "INSTALL_STRATA": "0",
+        "STRATA_UPDATE": "0",
     }
     job_env[_COMPONENT_INSTALL_FLAGS[component]] = "1"
-    for key in ("OPENWEBUI_PORT", "OPENWEBUI_IMAGE", "COMFYUI_DIR"):
+    if action == "update":
+        job_env["STRATA_UPDATE"] = "1"
+    for key in (
+        "OPENWEBUI_PORT",
+        "OPENWEBUI_IMAGE",
+        "COMFYUI_DIR",
+        "STRATA_PORT",
+        "STRATA_BIN",
+        "STRATA_URL",
+        "STRATA_PROFILE",
+    ):
         value = str(env(key) or "").strip()
         if value:
             job_env[key] = value
+    job_env.setdefault("STRATA_PORT", str(STRATA_PORT))
+    job_env.setdefault("STRATA_BIN", STRATA_BIN)
     return job_env
 
 
@@ -4586,6 +4900,7 @@ def _job_public(job: dict) -> dict:
             "id": job["id"],
             "component": job["component"],
             "name": COMPONENT_LABELS.get(job["component"], job["component"]),
+            "action": job.get("action") or "install",
             "status": job["status"],
             "dry_run": job["dry_run"],
             "exit_code": job.get("exit_code"),
@@ -4645,22 +4960,35 @@ def _component_job_worker(job: dict, argv: list, child_env: dict) -> None:
         components_status(refresh=True)
 
 
-def component_install_start(component: str, dry_run: bool = False):
-    """Validate + launch an installer job. Returns (http_status, payload)."""
+def component_install_start(component: str, dry_run: bool = False, action: str = "install"):
+    """Validate + launch an installer/update job. Returns (http_status, payload)."""
     if component not in COMPONENT_IDS:
         return 400, {
             "ok": False,
             "error": "component must be one of: " + ", ".join(COMPONENT_IDS),
             "allowed": list(COMPONENT_IDS),
         }
+    if action not in ("install", "update"):
+        return 400, {"ok": False, "error": "action must be install or update"}
+    if action == "update" and component != "strata":
+        return 400, {
+            "ok": False,
+            "error": "update รองรับเฉพาะ Strata (คอมโพเนนต์อื่นให้รันติดตั้งซ้ำผ่าน install.sh)",
+        }
     script = os.path.join(INSTALL_ROOT, "scripts", "03_ai_backends.sh")
     if not os.path.isfile(script):
         return 500, {"ok": False, "error": f"ไม่พบสคริปต์ติดตั้ง: {script}"}
     status = components_status(refresh=True)["components"][component]
-    if status.get("installed") and not dry_run:
+    if action == "install" and status.get("installed") and not dry_run:
         return 409, {
             "ok": False,
             "error": f"{COMPONENT_LABELS[component]} ติดตั้งแล้ว",
+            "component": status,
+        }
+    if action == "update" and not status.get("installed") and not dry_run:
+        return 409, {
+            "ok": False,
+            "error": f"{COMPONENT_LABELS[component]} ยังไม่ได้ติดตั้ง",
             "component": status,
         }
     conflict = None
@@ -4675,6 +5003,7 @@ def component_install_start(component: str, dry_run: bool = False):
             job = {
                 "id": secrets.token_urlsafe(9),
                 "component": component,
+                "action": action,
                 "status": "queued",
                 "dry_run": bool(dry_run),
                 "started": time.time(),
@@ -4694,13 +5023,14 @@ def component_install_start(component: str, dry_run: bool = False):
                 _COMPONENT_JOBS.pop(old["id"], None)
             _COMPONENT_JOBS[job["id"]] = job
     if conflict is not None:
+        verb = "อัปเดต" if action == "update" else "ติดตั้ง"
         return 409, {
             "ok": False,
-            "error": f"{COMPONENT_LABELS[component]} กำลังติดตั้งอยู่",
+            "error": f"{COMPONENT_LABELS[component]} กำลัง{verb}อยู่",
             "job": _job_public(conflict),
         }
 
-    job_env = _component_job_env(component, dry_run)
+    job_env = _component_job_env(component, dry_run, action=action)
     if dry_run or os.geteuid() == 0:
         argv = ["bash", script]
         child_env = job_env
@@ -4726,12 +5056,17 @@ def component_install_start(component: str, dry_run: bool = False):
         }
     log_event(
         "system",
-        f"component install {'dry-run' if dry_run else 'start'}: {component} job={job['id']}",
+        f"component {action} {'dry-run' if dry_run else 'start'}: {component} job={job['id']}",
     )
     threading.Thread(
         target=_component_job_worker, args=(job, argv, child_env), daemon=True
     ).start()
     return 202, {"ok": True, "job": _job_public(job)}
+
+
+def component_update_start(component: str, dry_run: bool = False):
+    """Update an installed optional component (currently Strata only)."""
+    return component_install_start(component, dry_run=dry_run, action="update")
 
 
 def component_install_status(job_id: str = ""):
@@ -7615,7 +7950,9 @@ class Handler(BaseHTTPRequestHandler):
         return True, key_info
 
     # ---- upstream helpers ----
-    def open_upstream(self, path: str, payload, stream: bool, timeout: float = 1800):
+    def open_upstream(
+        self, path: str, payload, stream: bool, timeout: float = 1800, base: str = None
+    ):
         data = None
         headers = {
             "Accept": "text/event-stream" if stream else "application/json",
@@ -7623,15 +7960,17 @@ class Handler(BaseHTTPRequestHandler):
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        req = Request(LLAMA_SWAP + path, data=data, headers=headers, method="POST")
+        req = Request((base or LLAMA_SWAP) + path, data=data, headers=headers, method="POST")
         return urlopen(req, timeout=timeout)
 
-    def proxy_stream(self, path, payload, source, endpoint, key_info, extra_usage=None):
+    def proxy_stream(
+        self, path, payload, source, endpoint, key_info, extra_usage=None, base=None
+    ):
         started = time.time()
         extra_usage = extra_usage if isinstance(extra_usage, dict) else {}
         key_fields = _usage_key_fields(key_info)
         try:
-            upstream = self.open_upstream(path, payload, stream=True)
+            upstream = self.open_upstream(path, payload, stream=True, base=base)
         except HTTPError as e:
             try:
                 raw = e.read()
@@ -7844,7 +8183,7 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def proxy_json_request(
-        self, method, path, payload, source, endpoint, key_info, extra_usage=None
+        self, method, path, payload, source, endpoint, key_info, extra_usage=None, base=None
     ):
         started = time.time()
         extra_usage = extra_usage if isinstance(extra_usage, dict) else {}
@@ -7855,7 +8194,7 @@ class Handler(BaseHTTPRequestHandler):
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        req = Request(LLAMA_SWAP + path, data=data, headers=headers, method=method)
+        req = Request((base or LLAMA_SWAP) + path, data=data, headers=headers, method=method)
         try:
             upstream = urlopen(req, timeout=900)
         except HTTPError as e:
@@ -8197,6 +8536,7 @@ class Handler(BaseHTTPRequestHandler):
                 defaults = load_defaults_for_model(model)
                 effective_load = {**defaults, **stored_load}
                 reg_m = registry_model(model) or {}
+                backend_info = model_backend_info(model, cfg, reg_m)
                 self.send_json(
                     200,
                     {
@@ -8219,6 +8559,9 @@ class Handler(BaseHTTPRequestHandler):
                             if "load_customized" in reg_m
                             else bool(stored_load)
                         ),
+                        "backend": backend_info["backend"],
+                        "strata_port": backend_info["strata_port"],
+                        "backend_capabilities": backend_info,
                     },
                 )
             except Exception as e:
@@ -8713,6 +9056,18 @@ class Handler(BaseHTTPRequestHandler):
                 component, dry_run=body.get("dry_run") is True
             )
             self.send_json(code, payload)
+        elif path == "/api/components/update":
+            component = str(body.get("component") or "").strip().lower()
+            if body.get("confirm") is not True:
+                self.send_json(
+                    400,
+                    {"ok": False, "error": "ต้องยืนยันก่อนอัปเดต (confirm: true)"},
+                )
+                return
+            code, payload = component_update_start(
+                component, dry_run=body.get("dry_run") is True
+            )
+            self.send_json(code, payload)
         elif path == "/api/system/reboot":
             self.handle_system_reboot(body)
         elif path == "/api/system/shutdown":
@@ -8889,6 +9244,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             payload = body if isinstance(body, dict) else {}
             payload.setdefault("stream", False)
+            route = model_backend_route(str(payload.get("model") or "").strip())
+            if not route.get("ok"):
+                self.send_json(
+                    int(route.get("status") or 503),
+                    {
+                        "ok": False,
+                        "backend": "strata",
+                        "error": route.get("error") or "Strata backend unavailable",
+                        "plan": route.get("plan"),
+                    },
+                )
+                return
             if payload.get("stream"):
                 payload.setdefault("stream_options", {})
                 payload["stream_options"]["include_usage"] = True
@@ -8898,6 +9265,7 @@ class Handler(BaseHTTPRequestHandler):
                     "api-openai",
                     "/v1/chat/completions",
                     key_info,
+                    base=route.get("base"),
                 )
             else:
                 self.proxy_json_request(
@@ -8907,6 +9275,7 @@ class Handler(BaseHTTPRequestHandler):
                     "api-openai",
                     "/v1/chat/completions",
                     key_info,
+                    base=route.get("base"),
                 )
         elif path == "/v1/completions":
             ok, key_info = self.gateway_auth("chat")
@@ -8964,6 +9333,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             operation = body.get("operation")
             load = body.get("load")
+            backend = body.get("backend")
+            strata_port = body.get("strata_port")
+            has_backend = backend is not None or strata_port is not None
             if body.get("reset_operation") is True:
                 cfg0, cfg_path0 = read_model_config(model)
                 cfg0["operation"] = {"fields": []}
@@ -8972,8 +9344,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("operation must be an object")
             if load is not None and not isinstance(load, dict):
                 raise ValueError("load must be an object")
-            if body.get("reset_operation") is not True and operation is None and load is None:
-                raise ValueError("operation or load is required")
+            if (
+                body.get("reset_operation") is not True
+                and operation is None
+                and load is None
+                and not has_backend
+            ):
+                raise ValueError("operation, load, backend or strata_port is required")
             if operation is not None:
                 write_model_operation_config(model, operation)
             resync_result = None
@@ -8984,11 +9361,18 @@ class Handler(BaseHTTPRequestHandler):
                     resync_result = resync_llama_swap(
                         reason=f"model-settings:{model}"
                     )
+            if has_backend:
+                # Backend selection is stored per model and never resyncs/restarts
+                # llama-swap; Strata runs separately on its own --port.
+                update_model_backend_config(
+                    model, backend=backend, strata_port=strata_port
+                )
             cfg, cfg_path = read_model_config(model)
             stored_load = _fields_to_dict(cfg.get("load"))
             defaults = load_defaults_for_model(model)
             effective_load = {**defaults, **stored_load}
             reg_m = registry_model(model) or {}
+            backend_info = model_backend_info(model, cfg, reg_m)
             resp = {
                 "ok": True,
                 "model": model,
@@ -9009,6 +9393,9 @@ class Handler(BaseHTTPRequestHandler):
                     if "load_customized" in reg_m
                     else bool(stored_load)
                 ),
+                "backend": backend_info["backend"],
+                "strata_port": backend_info["strata_port"],
+                "backend_capabilities": backend_info,
             }
             if resync_result is not None:
                 resp["resync"] = resync_result
@@ -9037,6 +9424,35 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": False,
                     "model": model,
                     "error": "ไม่พบโมเดลนี้ใน registry ของ llama-swap — กด Resync หรือตรวจสอบชื่อโมเดล",
+                },
+            )
+            return
+        try:
+            cfg_m, _cfg_m_path = read_model_config(model)
+        except Exception:
+            cfg_m = {"backend": "llama-swap", "strata_port": STRATA_PORT}
+        if cfg_m.get("backend") == "strata":
+            plan = strata_serve_plan(model, cfg_m)
+            info = model_backend_info(model, cfg_m, reg_m, include_plan=False)
+            log_event(
+                "model",
+                f"load skipped: {model} uses strata backend (plan only, port={plan['port']})",
+            )
+            self.send_json(
+                200,
+                {
+                    "ok": False,
+                    "method": "strata-serve-plan",
+                    "backend": "strata",
+                    "model": model,
+                    "port": plan["port"],
+                    "url": plan["url"],
+                    "running": info["strata_running"],
+                    "plan": plan,
+                    "error": (
+                        "โมเดลนี้ตั้งค่า backend เป็น Strata — ไม่โหลดผ่าน llama-swap; "
+                        f"เริ่ม Strata แยกพอร์ตด้วย: {plan['command']}"
+                    ),
                 },
             )
             return
@@ -9142,6 +9558,28 @@ class Handler(BaseHTTPRequestHandler):
         ).strip()
         if not inst:
             self.send_json(400, {"ok": False, "error": "instance_id or model is required"})
+            return
+        try:
+            cfg_u, _cfg_u_path = read_model_config(inst)
+        except Exception:
+            cfg_u = {}
+        if cfg_u.get("backend") == "strata":
+            plan = strata_serve_plan(inst, cfg_u)
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "backend": "strata",
+                    "model": inst,
+                    "skipped": True,
+                    "plan": plan,
+                    "running": [],
+                    "note": (
+                        "โมเดลนี้ใช้ Strata backend — ไม่แตะ llama-swap; "
+                        "หยุด Strata ผ่าน CLI ของ Strata (strata runtime stop)"
+                    ),
+                },
+            )
             return
         started = time.time()
         code, data = llama_api(
@@ -9885,6 +10323,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             cfg, _cfg_path = read_model_config(model)
             raw_op = _fields_to_dict(cfg.get("operation"))
+        except Exception:
+            cfg = {}
+            raw_op = {}
+        try:
             mapping = {
                 "llm.prediction.temperature": "temperature",
                 "llm.prediction.topPSampling": "top_p",
@@ -9984,12 +10426,25 @@ class Handler(BaseHTTPRequestHandler):
             if enable is not None:
                 payload["chat_template_kwargs"] = {"enable_thinking": enable}
 
+        route = model_backend_route(model)
+        if not route.get("ok"):
+            self.send_json(
+                int(route.get("status") or 503),
+                {
+                    "ok": False,
+                    "backend": "strata",
+                    "error": route.get("error") or "Strata backend unavailable",
+                    "plan": route.get("plan"),
+                },
+            )
+            return
         self.proxy_stream(
             "/v1/chat/completions",
             payload,
             source,
             "/v1/chat/completions",
             {"id": None, "name": None, "scope": "dashboard"},
+            base=route.get("base"),
         )
 
     def log_message(self, fmt, *args):

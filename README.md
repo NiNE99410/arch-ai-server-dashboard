@@ -428,7 +428,9 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 - ติดตั้ง/อัปเดตผ่าน `./install.sh --with-strata`, แผง Components (`strata update`) หรือสคริปต์ `scripts/03_ai_backends.sh`
 - ตรวจพบ executable ที่ `~/.local/bin/strata` (หรือ `STRATA_BIN`) และดูเวอร์ชันจาก `strata --version`
 - เลือก backend ต่อโมเดลได้ในหน้าตั้งค่าโมเดล: `llama-swap` (ค่าเริ่มต้น) หรือ `Strata` — ตัวเลือก Strata จะใช้ได้เฉพาะเมื่อติดตั้งแล้วและสถาปัตยกรรมของโมเดลรองรับ (`qwen4exp`, `qwen35moe`, `hy_v4_flash`, `inkling2`)
-- Strata รันคนละพอร์ตจาก llama-swap โดยค่าเริ่มต้น `8080` และส่งคำสั่งในรูปแบบ `strata serve --profile <config> --port <port>` — กำหนดพอร์ตแยกต่อโมเดลได้และบันทึกใน `dashboard/state/model-configs/<model>.json`
+- Strata รันคนละพอร์ตจาก llama-swap โดยค่าเริ่มต้น `8080` และส่งคำสั่งในรูปแบบ `strata serve --profile <config> --port <port>` — กำหนดพอร์ตแยกต่อโมเดลได้และบันทึกใน `dashboard/state/model-configs/<model>.json` (ห้ามชนพอร์ต llama-swap/dashboard)
+- แชทใน Dashboard (`POST /api/chat`) และ `POST /v1/chat/completions` ของ gateway จะ route ไป Strata ตาม backend ที่เลือก; ถ้า Strata ไม่ทำงานจะตอบ `503` พร้อมคำสั่ง `serve` แยกพอร์ต และ `POST /api/load` ของโมเดล Strata จะคืน plan โดยไม่เรียก llama-swap
+- `GET/POST /api/model-settings` รับ/คืนฟิลด์ `backend` (`llama-swap`|`strata`), `strata_port` และ `backend_capabilities` — การเปลี่ยน backend/port อย่างเดียวไม่ resync หรือรีสตาร์ต llama-swap
 - Dashboard ไม่โหลดโมเดลจริงระหว่างตรวจสถานะ/ติดตั้ง และไม่แตะ llama-swap เมื่อสลับ backend
 
 ### รูปภาพ (ComfyUI)

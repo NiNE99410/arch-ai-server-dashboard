@@ -82,6 +82,7 @@
     loadModelCtx: 8192,
     loadModal: null,
     msLoad: null,
+    msBackend: null,
     signatures: {},
   };
 
@@ -1089,7 +1090,7 @@
       nm.textContent = m.display_name || m.key;
       const sub = document.createElement("div");
       sub.className = "model-sub";
-      sub.textContent = m.key;
+      sub.textContent = `${m.key}${m.backend === "strata" ? ` · Strata backend · port ${m.strata_port ?? "—"}` : ""}`;
       tdName.append(nm, sub);
 
       const tdType = document.createElement("td");
@@ -2036,6 +2037,16 @@
       if (!MS_MANAGED.has(k)) extras[k] = v;
     }
     $("msRawOperation").value = JSON.stringify(extras, null, 2);
+    const backendCaps = res.backend_capabilities || {};
+    const backend = res.backend === "strata" || backendCaps.backend === "strata" ? "strata" : "llama-swap";
+    const strataPort = res.strata_port ?? backendCaps.strata_port ?? backendCaps.strata_default_port ?? 8080;
+    if ($("msBackend")) $("msBackend").value = backend;
+    if ($("msStrataPort")) $("msStrataPort").value = strataPort ?? "";
+    state.msBackend = {
+      caps: backendCaps,
+      original: { backend, port: Number(strataPort) || null },
+    };
+    updateMsBackendUi();
     const modelKey = $("msModelKey").value;
     const cached = modelByKey(modelKey) || {};
     const modelMeta = {
@@ -2072,6 +2083,49 @@
       load_customized: !!res.load_customized,
     }, null, 2);
     updateMsLoadPreview();
+  }
+
+  function updateMsBackendUi() {
+    const sel = $("msBackend");
+    if (!sel) return;
+    const caps = (state.msBackend && state.msBackend.caps) || {};
+    const arch = caps.architecture || "";
+    const supported = !!caps.strata_supported;
+    const installed = !!caps.strata_installed;
+    const available = !!caps.strata_available;
+    const running = !!caps.strata_running;
+    const backend = sel.value === "strata" ? "strata" : "llama-swap";
+    const strataOpt = [...sel.options].find((o) => o.value === "strata");
+    if (strataOpt) strataOpt.disabled = !available;
+    const archEl = $("msBackendArch");
+    if (archEl) {
+      const archs = (caps.supported_architectures || []).join(", ") || "—";
+      archEl.textContent = `สถาปัตยกรรม: ${arch || "ไม่ทราบ"} · Strata ${supported ? "รองรับ" : "ไม่รองรับ"} (${archs})`;
+    }
+    const portInput = $("msStrataPort");
+    const portRaw = portInput ? portInput.value.trim() : "";
+    const portForPlan = portRaw || String(caps.strata_default_port || caps.strata_port || 8080);
+    const baseUrl = String(caps.strata_url || "").replace(/:\d+$/, `:${portForPlan}`);
+    const plan = caps.strata_plan && typeof caps.strata_plan === "object" ? caps.strata_plan : {};
+    let cmd = plan.command || "";
+    if (!cmd && Array.isArray(plan.argv)) cmd = plan.argv.join(" ");
+    if (cmd && /^\d+$/.test(portForPlan)) cmd = cmd.replace(/--port\s+\d+/, `--port ${portForPlan}`);
+    const hintEl = $("msBackendHint");
+    if (hintEl) {
+      if (!supported) {
+        hintEl.textContent = "Strata ไม่รองรับสถาปัตยกรรมนี้ — เลือก llama-swap";
+      } else if (!installed) {
+        hintEl.textContent = "ยังไม่ได้ติดตั้ง Strata — ติดตั้งได้จากแผง Components หรือ ./install.sh --with-strata";
+      } else if (backend === "strata" && !running) {
+        hintEl.textContent = `Strata ยังไม่ทำงานที่ ${baseUrl || "?"} — เริ่มด้วยคำสั่งด้านล่าง (แยกพอร์ตจาก llama-swap)`;
+      } else if (backend === "strata") {
+        hintEl.textContent = `Strata ทำงานอยู่ที่ ${baseUrl || "?"} — แชทของโมเดลนี้จะส่งไป Strata โดยไม่โหลดผ่าน llama-swap`;
+      } else {
+        hintEl.textContent = `Strata พร้อมใช้งาน (พอร์ตแยก ${portForPlan}) — เลือก Strata เพื่อใช้ backend นี้`;
+      }
+    }
+    const planEl = $("msBackendPlan");
+    if (planEl) planEl.textContent = backend === "strata" ? cmd : "";
   }
 
   async function loadModelSettings() {
@@ -2167,11 +2221,38 @@
       return;
     }
 
+    const backendSel = $("msBackend");
+    const backend = backendSel && backendSel.value === "strata" ? "strata" : "llama-swap";
+    const portRaw = $("msStrataPort") ? $("msStrataPort").value.trim() : "";
+    let strataPort = null;
+    if (portRaw !== "") {
+      if (!/^\d+$/.test(portRaw)) {
+        toast("Strata port ต้องเป็นจำนวนเต็ม 1–65535", true);
+        return;
+      }
+      strataPort = Number(portRaw);
+      if (!Number.isInteger(strataPort) || strataPort < 1 || strataPort > 65535) {
+        toast("Strata port ต้องอยู่ระหว่าง 1–65535", true);
+        return;
+      }
+    } else if (backend === "strata") {
+      toast("ระบุ Strata port (1–65535)", true);
+      return;
+    }
+    const backendOrig = (state.msBackend && state.msBackend.original) || {};
+    const origBackend = backendOrig.backend || "llama-swap";
+    const origPort = backendOrig.port == null ? null : Number(backendOrig.port);
+    const backendChanged = backend !== origBackend || (strataPort !== null && strataPort !== origPort);
+
     $("msSave").disabled = true;
     $("msSave").textContent = "กำลังบันทึก…";
     try {
       const reqBody = { model, operation: fields };
       if (Object.keys(loadPayload).length) reqBody.load = loadPayload;
+      if (backendChanged) {
+        reqBody.backend = backend;
+        if (strataPort !== null) reqBody.strata_port = strataPort;
+      }
       const res = await api("/api/model-settings", {
         method: "POST",
         body: JSON.stringify(reqBody),
@@ -2183,12 +2264,21 @@
         load_overrides: res.load || {},
         effective_load: res.effective_load || {},
         flags: res.flags || null,
+        backend: res.backend || null,
+        strata_port: res.strata_port ?? null,
         resync: res.resync || null,
       }, null, 2);
       out.classList.remove("hidden");
-      if (Object.keys(loadPayload).length) {
-        await refreshModels();
+      const hasLoadChanges = Object.keys(loadPayload).length > 0;
+      if (hasLoadChanges || backendChanged) await refreshModels();
+      if (hasLoadChanges) {
         notifyLoadResync(res, "บันทึกค่าการโหลดโมเดลแล้ว");
+      } else if (backendChanged) {
+        if (backend === "strata") {
+          toast(`บันทึก backend เป็น Strata (พอร์ต ${res.strata_port || strataPort}) แล้ว — แชทของโมเดลนี้จะส่งไป Strata โดยไม่โหลดผ่าน llama-swap`);
+        } else {
+          toast("บันทึก backend เป็น llama-swap แล้ว — llama-swap โหลดโมเดลนี้ตามปกติ");
+        }
       } else {
         toast("บันทึกการตั้งค่าโมเดลแล้ว — llama-swap ใช้ operation fields กับแชทครั้งถัดไป (temperature/system/thinking ฯลฯ)");
       }
@@ -2455,18 +2545,34 @@
     }
     state.chat.lastResponseId = null;
     state.chat.pendingModel = value && !found ? value : null;
+    updateChatBackendSub();
     return found;
+  }
+
+  function updateChatBackendSub() {
+    const sub = $("chatBackendSub");
+    if (!sub) return;
+    const key = ($("chatModel") && $("chatModel").value) || ($("chatModelQuick") && $("chatModelQuick").value) || "";
+    const m = modelByKey(key);
+    if (m && m.backend === "strata") {
+      const status = !m.strata_installed ? "ยังไม่ได้ติดตั้ง" : (m.strata_running ? "ทำงานอยู่" : "หยุดอยู่");
+      sub.textContent = `Strata · แยกพอร์ต ${m.strata_port ?? "—"} · ${status}`;
+    } else {
+      sub.textContent = "llama-swap · โหลดทีละโมเดลและคืน VRAM อัตโนมัติ";
+    }
   }
 
   function applyPendingChatModel() {
     const pending = state.chat.pendingModel;
     if (pending) {
       if (setChatModelValue(pending)) state.chat.pendingModel = null;
+      updateChatBackendSub();
       return;
     }
     const cur = $("chatModel")?.value;
     const quick = $("chatModelQuick");
     if (cur && quick && [...quick.options].some((o) => o.value === cur)) quick.value = cur;
+    updateChatBackendSub();
   }
 
   function syncChatModelFrom(src, dst) {
@@ -2478,6 +2584,7 @@
       $("chatContext").value = clamp(Math.min(Number(m.max_context_length), 8192), 128, 1048576);
     }
     state.chat.lastResponseId = null;
+    updateChatBackendSub();
   }
 
   function applyChatSessionSettings(s) {
@@ -3220,11 +3327,18 @@
     $("chatSend").disabled = true;
     $("chatSend2").disabled = true;
     $("chatStop").disabled = false;
+    const chatModelMeta = modelByKey(model) || {};
+    const chatBackend = chatModelMeta.backend === "strata" ? "strata" : "llama-swap";
     $("chatPhase").textContent = "starting…";
     $("chatInstance").textContent = model;
     resetChatStats();
-    $("chatPhase").textContent = "starting (llama-swap auto-load)…";
-    $("statLoad").textContent = "auto-load…";
+    $("chatPhase").textContent = chatBackend === "strata"
+      ? "starting (Strata backend)…"
+      : "starting (llama-swap auto-load)…";
+    $("statLoad").textContent = chatBackend === "strata"
+      ? (chatModelMeta.strata_running ? "strata…" : "strata offline…")
+      : "auto-load…";
+    updateChatBackendSub();
 
     state.chat.pinned = true;
     state.chat.currentBody = null;
@@ -5968,7 +6082,7 @@
     }
   }
 
-  const COMPONENT_IDS = ["ollama", "openwebui", "comfyui", "openrgb"];
+  const COMPONENT_IDS = ["ollama", "openwebui", "comfyui", "openrgb", "strata"];
 
   function renderComponentsPanel() {
     if (!state.components.loaded) return;
@@ -5980,15 +6094,18 @@
       const badge = $(`componentBadge-${cid}`);
       const meta = $(`componentMeta-${cid}`);
       const btn = $(`componentInstall-${cid}`);
+      const updateBtn = $(`componentUpdate-${cid}`);
+      const updating = !!job && job.component === cid && ["queued", "running"].includes(job.status) && job.action === "update";
       const installing = !!job && job.component === cid && ["queued", "running"].includes(job.status);
       const failed = !!job && job.component === cid && job.status === "error";
       if (info.installed) installedCount++;
-      if (installing) setBadge(badge, "Installing…", "warn");
+      if (installing) setBadge(badge, updating ? "Updating…" : "Installing…", "warn");
       else if (failed && !info.installed) setBadge(badge, "Error", "down");
       else setBadge(badge, info.installed ? "Installed" : "Not Installed", info.installed ? "up" : "warn");
       if (meta) {
         const bits = [];
         if (info.version) bits.push(String(info.version));
+        if (info.port) bits.push(`port ${info.port}`);
         if (info.installed) bits.push(info.running ? "ทำงานอยู่" : "หยุดอยู่");
         else bits.push("ยังไม่ได้ติดตั้ง");
         meta.textContent = bits.join(" · ");
@@ -5997,15 +6114,19 @@
         btn.classList.toggle("hidden", !!info.installed || installing);
         btn.disabled = installing;
       }
+      if (updateBtn) {
+        updateBtn.classList.toggle("hidden", !info.installed || installing);
+        updateBtn.disabled = installing;
+      }
     }
-    setBadge($("componentsStatusBadge"), `${installedCount}/4 ติดตั้งแล้ว`, installedCount === 4 ? "up" : "warn");
+    setBadge($("componentsStatusBadge"), `${installedCount}/${COMPONENT_IDS.length} ติดตั้งแล้ว`, installedCount === COMPONENT_IDS.length ? "up" : "warn");
   }
 
   function renderComponentsJob(job) {
     const box = $("componentsJobBox");
     if (!box || !job) return;
     box.classList.remove("hidden");
-    $("componentsJobName").textContent = job.name || job.component || "—";
+    $("componentsJobName").textContent = `${job.name || job.component || "—"}${job.action === "update" ? " (update)" : ""}`;
     const cls = job.status === "done" ? "up" : job.status === "error" ? "down" : "warn";
     setBadge($("componentsJobStatus"), `${job.status}${job.dry_run ? " · dry-run" : ""}`, cls);
     const pre = $("componentsJobLog");
@@ -6028,11 +6149,12 @@
           state.components.poll = setTimeout(tick, 1500);
           return;
         }
-        await loadComponents(true);
+        await Promise.all([loadComponents(true), loadInstallStatus()]);
+        const verb = job.action === "update" ? "อัปเดต" : "ติดตั้ง";
         toast(
           job.status === "done"
-            ? `ติดตั้ง ${job.name} เสร็จ${job.dry_run ? " (dry-run)" : ""}`
-            : `ติดตั้ง ${job.name} ไม่สำเร็จ`,
+            ? `${verb} ${job.name} เสร็จ${job.dry_run ? " (dry-run)" : ""}`
+            : `${verb} ${job.name} ไม่สำเร็จ`,
           job.status !== "done",
         );
       } catch (e) {
@@ -6068,6 +6190,37 @@
       toast(`เริ่มติดตั้ง ${label}${dry ? " (dry-run)" : ""}…`);
     } catch (e) {
       toast(`เริ่มติดตั้งไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function startComponentUpdate(cid) {
+    const info = componentInfo(cid) || {};
+    const label = info.name || cid;
+    const dry = !!($("componentsDryRun") && $("componentsDryRun").checked);
+    const ok = await uiConfirm({
+      title: `อัปเดต ${label}?`,
+      message: dry
+        ? "โหมด dry-run: ระบบจะรันสคริปต์อัปเดตและแสดงคำสั่ง โดยไม่เปลี่ยนเครื่อง"
+        : "ระบบจะรันสคริปต์อัปเดต (scripts/03_ai_backends.sh) สำหรับคอมโพเนนต์นี้",
+      detail: dry
+        ? "ไม่มีการดาวน์โหลด/โหลดโมเดล"
+        : "อัปเดต Strata engine/components โดยไม่โหลดโมเดลอัตโนมัติ — ต้องมีสิทธิ์ root (sudo แบบไม่ถามรหัสผ่าน) หรือใช้ dry-run",
+      confirmText: dry ? "เริ่ม dry-run" : "อัปเดต",
+      danger: false,
+    });
+    if (!ok) return;
+    try {
+      const res = await api("/api/components/update", {
+        method: "POST",
+        body: JSON.stringify({ component: cid, confirm: true, dry_run: dry }),
+      });
+      state.components.job = res.job;
+      renderComponentsJob(res.job);
+      renderComponentsPanel();
+      pollComponentJob(res.job.id);
+      toast(`เริ่มอัปเดต ${label}${dry ? " (dry-run)" : ""}…`);
+    } catch (e) {
+      toast(`เริ่มอัปเดตไม่สำเร็จ: ${e.message}`, true);
     }
   }
 
@@ -6131,11 +6284,12 @@
   }
 
   async function loadInstallStatus() {
-    const [statusRes, owuiRes, comfyRes, rgbRes] = await Promise.allSettled([
+    const [statusRes, owuiRes, comfyRes, rgbRes, componentsRes] = await Promise.allSettled([
       api("/api/status"),
       api("/api/settings/openwebui-images"),
       api("/api/service/comfyui/status"),
       checkOpenRgb(),
+      api("/api/components/status"),
     ]);
     let installedCount = 0;
     const put = (badgeId, noteId, ok, label, note, cls) => {
@@ -6200,7 +6354,27 @@
       put("installOpenrgbBadge", "installOpenrgbNote", false, "ไม่ได้ติดตั้ง", "optional — ติดตั้งด้วย --with-openrgb (ซ่อนการ์ด RGB)", "warn");
     }
 
-    setBadge($("installSummaryBadge"), `${installedCount}/5 ติดตั้งแล้ว`, installedCount >= 4 ? "up" : "warn");
+    if (componentsRes.status === "fulfilled" && componentsRes.value) {
+      const st = (componentsRes.value.components || {}).strata;
+      if (st && st.installed) {
+        const noteBits = [];
+        if (st.version) noteBits.push(String(st.version));
+        if (st.port) noteBits.push(`port ${st.port}`);
+        noteBits.push(st.running ? "ทำงานอยู่" : "หยุดอยู่");
+        put(
+          "installStrataBadge", "installStrataNote", true,
+          st.running ? "ติดตั้งแล้ว (ทำงานอยู่)" : "ติดตั้งแล้ว (หยุดอยู่)",
+          noteBits.join(" · "),
+          st.running ? "up" : "warn",
+        );
+      } else {
+        put("installStrataBadge", "installStrataNote", false, "ไม่ได้ติดตั้ง", "optional — ติดตั้งด้วย --with-strata", "warn");
+      }
+    } else {
+      put("installStrataBadge", "installStrataNote", false, "ตรวจไม่ได้", "สถานะ Strata อ่านไม่ได้", "warn");
+    }
+
+    setBadge($("installSummaryBadge"), `${installedCount}/6 ติดตั้งแล้ว`, installedCount >= 5 ? "up" : "warn");
   }
 
   async function loadSystemSettings() {
@@ -7522,6 +7696,8 @@
     $("loadResetDefaults")?.addEventListener("click", resetLoadQuickDefaults);
 
     $("msForm").addEventListener("submit", saveModelSettings);
+    $("msBackend")?.addEventListener("change", updateMsBackendUi);
+    $("msStrataPort")?.addEventListener("input", updateMsBackendUi);
     $("msClose").addEventListener("click", closeModelSettings);
     $("msCancel").addEventListener("click", closeModelSettings);
     $("msReload").addEventListener("click", loadModelSettings);
@@ -7808,6 +7984,11 @@
       toast("อัปเดตสถานะคอมโพเนนต์แล้ว");
     });
     $("componentsGrid")?.addEventListener("click", (e) => {
+      const updateBtn = e.target.closest("[data-component-update]");
+      if (updateBtn) {
+        startComponentUpdate(updateBtn.dataset.componentUpdate);
+        return;
+      }
       const btn = e.target.closest("[data-component-install]");
       if (btn) startComponentInstall(btn.dataset.componentInstall);
     });

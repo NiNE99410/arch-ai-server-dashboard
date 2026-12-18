@@ -397,7 +397,7 @@
                   <span id="chatInstance" class="badge">no model</span>
                   <span id="chatPhase" class="chat-phase">idle</span>
                 </div>
-                <p class="chat-sub">llama-swap · โหลดทีละโมเดลและคืน VRAM อัตโนมัติ</p>
+                <p class="chat-sub" id="chatBackendSub">llama-swap · โหลดทีละโมเดลและคืน VRAM อัตโนมัติ</p>
               </div>
             </div>
             <div class="chat-actions">
@@ -1082,6 +1082,10 @@
             <div class="install-item-head"><b>OpenRGB</b><span id="installOpenrgbBadge" class="badge">…</span></div>
             <small id="installOpenrgbNote" class="muted">—</small>
           </div>
+          <div class="install-item" data-install="strata">
+            <div class="install-item-head"><b>Strata</b><span id="installStrataBadge" class="badge">…</span></div>
+            <small id="installStrataNote" class="muted">—</small>
+          </div>
         </div>
 
         <h3>ตัวเลือกติดตั้ง</h3>
@@ -1093,7 +1097,7 @@
           </div>
           <div class="copyrow">
             <span class="cmd-label">ครบชุด</span>
-            <code id="installCmdAll" class="code mono">./install.sh --with-openwebui --with-comfyui --with-openrgb</code>
+            <code id="installCmdAll" class="code mono">./install.sh --with-openwebui --with-comfyui --with-openrgb --with-strata</code>
             <button class="btn ghost small" data-copy="installCmdAll" type="button">Copy</button>
           </div>
           <div class="copyrow">
@@ -1111,11 +1115,16 @@
             <code id="installCmdOpenrgb" class="code mono">./install.sh --with-openrgb</code>
             <button class="btn ghost small" data-copy="installCmdOpenrgb" type="button">Copy</button>
           </div>
+          <div class="copyrow">
+            <span class="cmd-label">Strata</span>
+            <code id="installCmdStrata" class="code mono">./install.sh --with-strata</code>
+            <button class="btn ghost small" data-copy="installCmdStrata" type="button">Copy</button>
+          </div>
         </div>
         <details class="adv">
           <summary>?</summary>
-          <p class="muted">component เสริมทั้งหมดเป็น optional (ปิดไว้เป็นค่าเริ่มต้น) — รัน install.sh ซ้ำด้วย flag ที่ต้องการเพื่อเพิ่มได้โดยไม่ลบข้อมูลเดิม; OpenRGB ไม่ได้ติดตั้งจะซ่อนการ์ด RGB ในหน้าเว็บ</p>
-          <p class="muted">ค่าที่รองรับ: <code>--with-openwebui</code>, <code>--with-comfyui</code>, <code>--with-openrgb</code> และ <code>--without-*</code> เพื่อปิด</p>
+          <p class="muted">component เสริมทั้งหมดเป็น optional (ปิดไว้เป็นค่าเริ่มต้น) — รัน install.sh ซ้ำด้วย flag ที่ต้องการเพื่อเพิ่มได้โดยไม่ลบข้อมูลเดิม; OpenRGB ไม่ได้ติดตั้งจะซ่อนการ์ด RGB ในหน้าเว็บ และ Strata ใช้พอร์ตแยก (ค่าเริ่มต้น 8080) โดยไม่โหลดโมเดลอัตโนมัติ</p>
+          <p class="muted">ค่าที่รองรับ: <code>--with-openwebui</code>, <code>--with-comfyui</code>, <code>--with-openrgb</code>, <code>--with-strata</code> และ <code>--without-*</code> เพื่อปิด</p>
         </details>
       </article>
     </div>
@@ -1380,6 +1389,14 @@
           <div class="component-head"><b>OpenRGB</b><span id="componentBadge-openrgb" class="badge">…</span></div>
           <small id="componentMeta-openrgb" class="muted">—</small>
           <button id="componentInstall-openrgb" class="btn small" data-component-install="openrgb" type="button">ติดตั้ง</button>
+        </div>
+        <div class="component-card" data-component="strata">
+          <div class="component-head"><b>Strata</b><span id="componentBadge-strata" class="badge">…</span></div>
+          <small id="componentMeta-strata" class="muted">—</small>
+          <div class="component-actions">
+            <button id="componentInstall-strata" class="btn small" data-component-install="strata" type="button">ติดตั้ง</button>
+            <button id="componentUpdate-strata" class="btn ghost small hidden" data-component-update="strata" type="button">อัปเดต</button>
+          </div>
         </div>
       </div>
       <div id="componentsJobBox" class="component-job hidden">
@@ -1827,6 +1844,24 @@
     </div>
     <form id="msForm">
       <input id="msModelKey" type="hidden">
+
+      <h3>Backend ของโมเดล</h3>
+      <div class="row2">
+        <label class="field">
+          <span>Backend ที่ใช้รันโมเดลนี้</span>
+          <select id="msBackend" class="input">
+            <option value="llama-swap">llama-swap (ค่าเริ่มต้น)</option>
+            <option value="strata">Strata (แยกพอร์ต)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Strata port (แยกจาก llama-swap)</span>
+          <input id="msStrataPort" class="input" type="number" min="1" max="65535" step="1" placeholder="8080">
+        </label>
+      </div>
+      <p class="muted small" id="msBackendArch">—</p>
+      <p class="muted small" id="msBackendHint">—</p>
+      <p class="muted small mono" id="msBackendPlan"></p>
 
       <h3>การโหลดโมเดล (llama-server / llama-swap)</h3>
       <p class="hint">ตั้งค่า context, GPU layers, flash attention, KV cache ฯลฯ แยกต่อโมเดล — บันทึกแล้วระบบจะ resync config ของ llama-swap ให้ทันที (มีผลเมื่อโหลดโมเดลครั้งถัดไป ถ้าโหลดอยู่ให้ Unload แล้ว Load ใหม่)</p>

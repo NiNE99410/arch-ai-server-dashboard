@@ -10,7 +10,8 @@
 #   ./install.sh --with-openwebui    # also install Open WebUI (docker)
 #   ./install.sh --with-comfyui      # also install ComfyUI (venv)
 #   ./install.sh --with-openrgb      # also install OpenRGB (RGB lighting control)
-#   ./install.sh --without-openwebui --without-comfyui --without-openrgb   # defaults: all off
+#   ./install.sh --with-strata       # also install/update Strata Terminal (no model load)
+#   ./install.sh --without-openwebui --without-comfyui --without-openrgb --without-strata   # defaults: all off
 #
 # One-liner from a private repo:
 #   read -rsp 'GitHub token: ' GH_TOKEN && echo && \
@@ -24,6 +25,7 @@
 #   SKIP_LLAMA_CPP=1               COOKIE_SECURE=false
 #   INSTALL_OPENWEBUI=0|1          INSTALL_COMFYUI=0|1   (optional components)
 #   INSTALL_OPENRGB=0|1            (optional RGB lighting via OpenRGB)
+#   INSTALL_STRATA=0|1             STRATA_PORT=8080   STRATA_BIN=~/.local/bin/strata
 #   COMFYUI_DIR=~/model local ai/ComfyUI
 # =============================================================================
 set -euo pipefail
@@ -44,6 +46,12 @@ ASSUME_YES="${ASSUME_YES:-0}"
 INSTALL_OPENWEBUI="${INSTALL_OPENWEBUI:-0}"
 INSTALL_COMFYUI="${INSTALL_COMFYUI:-0}"
 INSTALL_OPENRGB="${INSTALL_OPENRGB:-0}"
+INSTALL_STRATA="${INSTALL_STRATA:-0}"
+# Empty means "not specified": stage 03 defaults to 8080 and stage 05 keeps
+# any existing STRATA_PORT in dashboard/.env instead of overwriting it.
+STRATA_PORT="${STRATA_PORT:-}"
+STRATA_PORT_DISPLAY="${STRATA_PORT:-8080}"
+STRATA_BIN="${STRATA_BIN:-}"
 COMFYUI_DIR="${COMFYUI_DIR:-}"
 STAGES="all"
 
@@ -63,10 +71,12 @@ while [ $# -gt 0 ]; do
     --without-comfyui) INSTALL_COMFYUI=0 ;;
     --with-openrgb) INSTALL_OPENRGB=1 ;;
     --without-openrgb) INSTALL_OPENRGB=0 ;;
+    --with-strata) INSTALL_STRATA=1 ;;
+    --without-strata) INSTALL_STRATA=0 ;;
     --yes|-y)      ASSUME_YES=1 ;;
     --stages=*)    STAGES="${1#*=}" ;;
     -h|--help)
-      sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
     *) echo "unknown option: $1 (try --help)" >&2; exit 2 ;;
   esac
@@ -100,7 +110,7 @@ note "log         : $INSTALL_LOG"
 note "dry-run     : $DRY_RUN"
 note "mock gpu    : ${MOCK_GPU_TYPE:-<autodetect>}"
 note "skip llama.cpp: $SKIP_LLAMA_CPP"
-note "optional    : openwebui=$INSTALL_OPENWEBUI comfyui=$INSTALL_COMFYUI openrgb=$INSTALL_OPENRGB"
+note "optional    : openwebui=$INSTALL_OPENWEBUI comfyui=$INSTALL_COMFYUI openrgb=$INSTALL_OPENRGB strata=$INSTALL_STRATA (strata port $STRATA_PORT_DISPLAY)"
 
 # ---------------------------------------------------------------------------
 # repo bootstrap (supports `curl ... | bash`)
@@ -166,6 +176,10 @@ export_vars=(
   "INSTALL_OPENWEBUI=$INSTALL_OPENWEBUI"
   "INSTALL_COMFYUI=$INSTALL_COMFYUI"
   "INSTALL_OPENRGB=$INSTALL_OPENRGB"
+  "INSTALL_STRATA=$INSTALL_STRATA"
+  "STRATA_PORT=$STRATA_PORT"
+  "STRATA_BIN=$STRATA_BIN"
+  "STRATA_URL=${STRATA_URL:-}"
   "COMFYUI_DIR=$COMFYUI_DIR"
 )
 
@@ -189,7 +203,7 @@ if [ "$DRY_RUN" != "1" ] && [ "$ASSUME_YES" != "1" ]; then
 This will:
   1. audit the hardware (read-only)
   2. install packages, GPU drivers and an AUR helper
-  3. build llama.cpp, install llama-swap (Open WebUI / ComfyUI / OpenRGB optional)
+  3. build llama.cpp, install llama-swap (Open WebUI / ComfyUI / OpenRGB / Strata optional)
   4. enable sshd + Tailscale, disable the desktop (multi-user.target)
   5. install the dashboard as a user service with generated secrets
 
@@ -250,6 +264,11 @@ if [ "$INSTALL_OPENRGB" = "1" ]; then
 else
   OPENRGB_LINE="not installed (optional — rerun with --with-openrgb)"
 fi
+if [ "$INSTALL_STRATA" = "1" ]; then
+  STRATA_LINE="installed (optional — separate port $STRATA_PORT_DISPLAY; no models auto-loaded)"
+else
+  STRATA_LINE="not installed (optional — rerun with --with-strata)"
+fi
 
 cat <<EOF
 
@@ -258,6 +277,7 @@ cat <<EOF
   Open WebUI    : $OPENWEBUI_LINE
   ComfyUI       : $COMFYUI_LINE
   OpenRGB       : $OPENRGB_LINE
+  Strata        : $STRATA_LINE
   llama-swap    : http://${LAN_IP:-<host>}:1234/v1
   Env file      : $ENV_FILE (0600)
   Install log   : $INSTALL_LOG

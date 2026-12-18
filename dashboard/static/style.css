@@ -1254,6 +1254,7 @@ textarea.mono, input.mono { font-family: var(--mono); font-size: 12px; }
 .component-head b { font-size: 13px; }
 .component-card small { font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
 .component-card .btn { margin-top: 2px; }
+.component-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .component-job {
   margin-top: 12px; border: 1px solid var(--line); border-radius: 12px;
   padding: 10px 12px; background: rgba(0, 0, 0, .18);

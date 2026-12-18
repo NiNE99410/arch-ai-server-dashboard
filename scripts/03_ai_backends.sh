@@ -22,8 +22,8 @@ fi
 info "models root: $MODELS_ROOT"
 
 # COMPONENTS_ONLY=1 is used by the dashboard's "optional components" installer:
-# it reuses this stage for Open WebUI / ComfyUI / OpenRGB / Ollama without
-# touching llama.cpp or the llama-swap service.
+# it reuses this stage for Open WebUI / ComfyUI / OpenRGB / Ollama / Strata
+# without touching llama.cpp or the llama-swap service.
 COMPONENTS_ONLY="${COMPONENTS_ONLY:-0}"
 if [ "$COMPONENTS_ONLY" = "1" ]; then
   info "components-only mode: skipping llama.cpp / llama-swap bootstrap"
@@ -119,12 +119,16 @@ fi
 fi  # COMPONENTS_ONLY
 
 # --- optional components ---------------------------------------------------
-# Ollama, Open WebUI, ComfyUI and OpenRGB are OPTIONAL and OFF by default.
-# Enable with: --with-openwebui / --with-comfyui / --with-openrgb or env INSTALL_* =1.
+# Ollama, Open WebUI, ComfyUI, OpenRGB and Strata are OPTIONAL and OFF by default.
+# Enable with: --with-openwebui / --with-comfyui / --with-openrgb / --with-strata
+# or env INSTALL_* =1.
 INSTALL_OLLAMA="${INSTALL_OLLAMA:-0}"
 INSTALL_OPENWEBUI="${INSTALL_OPENWEBUI:-0}"
 INSTALL_COMFYUI="${INSTALL_COMFYUI:-0}"
 INSTALL_OPENRGB="${INSTALL_OPENRGB:-0}"
+INSTALL_STRATA="${INSTALL_STRATA:-0}"
+STRATA_UPDATE="${STRATA_UPDATE:-0}"
+STRATA_PORT="${STRATA_PORT:-8080}"
 
 # --- Ollama (optional) ------------------------------------------------------
 section "ollama (optional)"
@@ -312,6 +316,82 @@ EOF
     runuser -u "$TARGET_USER" -- systemctl --user daemon-reload >/dev/null 2>&1 || true
     runuser -u "$TARGET_USER" -- systemctl --user enable rgb-off.service >/dev/null 2>&1 || true
     ok "rgb-off.service staged for $TARGET_USER (enabled at boot)"
+  fi
+fi
+
+# --- Strata (optional backend, separate port) -------------------------------
+section "strata (optional backend, port=$STRATA_PORT)"
+STRATA_BIN="${STRATA_BIN:-$TARGET_HOME/.local/bin/strata}"
+case "$STRATA_BIN" in
+  "~"/*) STRATA_BIN="$TARGET_HOME/${STRATA_BIN#\~/}" ;;
+esac
+STRATA_INSTALLER_URL="${STRATA_INSTALLER_URL:-https://github.com/Niko1221/Strata/releases/latest/download/install.sh}"
+
+find_strata_bin() {
+  local cand
+  for cand in "$STRATA_BIN" "$TARGET_HOME/.local/bin/strata"; do
+    [ -n "$cand" ] || continue
+    if [ -x "$cand" ]; then printf '%s\n' "$cand"; return 0; fi
+  done
+  if have strata; then command -v strata; return 0; fi
+  return 1
+}
+
+STRATA_EXISTING="$(find_strata_bin || true)"
+if [ "$INSTALL_STRATA" != "1" ] && [ "$STRATA_UPDATE" != "1" ]; then
+  if [ -n "$STRATA_EXISTING" ]; then
+    ok "strata already present — kept (optional, skipped): $STRATA_EXISTING"
+  else
+    info "Strata skipped (optional) — enable with --with-strata / INSTALL_STRATA=1"
+  fi
+elif [ -n "$STRATA_EXISTING" ]; then
+  STRATA_VERSION="$("$STRATA_EXISTING" --version 2>/dev/null | head -1 || true)"
+  ok "strata already present: $STRATA_EXISTING${STRATA_VERSION:+ ($STRATA_VERSION)}"
+  if [ "$STRATA_UPDATE" = "1" ] || [ "$INSTALL_STRATA" = "1" ]; then
+    if is_dry; then
+      info "[dry-run] would run: strata update --yes (updates engine/components only, no model load)"
+    elif run runuser -u "$TARGET_USER" -- env \
+        HOME="$TARGET_HOME" \
+        PATH="$TARGET_HOME/.local/bin:$PATH" \
+        "$STRATA_EXISTING" update --yes; then
+      ok "strata update complete (port kept separate: $STRATA_PORT)"
+    else
+      warn "strata update failed — existing installation kept"
+    fi
+  else
+    info "kept existing installation (use --with-strata or Components → Update to update)"
+  fi
+elif [ "$STRATA_UPDATE" = "1" ] && [ "$INSTALL_STRATA" != "1" ]; then
+  warn "Strata not installed — cannot update (enable with --with-strata / INSTALL_STRATA=1)"
+elif [ "$INSTALL_STRATA" = "1" ]; then
+  if is_dry; then
+    info "[dry-run] would download $STRATA_INSTALLER_URL and run it as $TARGET_USER"
+    info "[dry-run] installs Strata Terminal into $TARGET_HOME/.local/share/strata + ~/.local/bin/strata (no model download/load)"
+    info "[dry-run] default separate port for 'strata serve --port' is $STRATA_PORT"
+  elif ! have curl; then
+    warn "curl is required to install Strata"
+  else
+    STRATA_TMP="$(mktemp -d /tmp/strata-install.XXXXXX)"
+    if run curl -fsSL --connect-timeout 15 --max-time 120 \
+        "$STRATA_INSTALLER_URL" -o "$STRATA_TMP/install.sh"; then
+      if run runuser -u "$TARGET_USER" -- env \
+          HOME="$TARGET_HOME" \
+          PATH="$TARGET_HOME/.local/bin:$PATH" \
+          sh "$STRATA_TMP/install.sh"; then
+        ok "Strata Terminal installer finished"
+      else
+        warn "Strata installer failed — rerun ./install.sh --with-strata to retry"
+      fi
+    else
+      warn "could not download Strata installer: $STRATA_INSTALLER_URL"
+    fi
+    rm -rf "$STRATA_TMP"
+    STRATA_NOW="$(find_strata_bin || true)"
+    if [ -n "$STRATA_NOW" ]; then
+      ok "strata installed: $STRATA_NOW (port $STRATA_PORT; no models loaded)"
+    else
+      warn "Strata binary still missing — install manually from https://github.com/Niko1221/Strata"
+    fi
   fi
 fi
 

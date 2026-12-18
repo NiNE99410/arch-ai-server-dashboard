@@ -295,6 +295,13 @@
       "Requires root (passwordless sudo) — enable dry-run to inspect first if unavailable",
     "โหมด dry-run: ระบบจะรันสคริปต์ติดตั้งและแสดงคำสั่ง โดยไม่เปลี่ยนเครื่อง":
       "dry-run mode: runs the installer script and shows the commands without changing the machine",
+    "โหมด dry-run: ระบบจะรันสคริปต์อัปเดตและแสดงคำสั่ง โดยไม่เปลี่ยนเครื่อง":
+      "dry-run mode: runs the update script and shows the commands without changing the machine",
+    "ระบบจะรันสคริปต์อัปเดต (scripts/03_ai_backends.sh) สำหรับคอมโพเนนต์นี้":
+      "Runs the update script (scripts/03_ai_backends.sh) for this component",
+    "ไม่มีการดาวน์โหลด/โหลดโมเดล": "No downloads or model loading",
+    "อัปเดต Strata engine/components โดยไม่โหลดโมเดลอัตโนมัติ — ต้องมีสิทธิ์ root (sudo แบบไม่ถามรหัสผ่าน) หรือใช้ dry-run":
+      "Updates Strata engine/components without loading models automatically — requires root (passwordless sudo) or use dry-run",
     "เริ่ม dry-run": "Start dry-run",
 
     /* --- settings: power --- */
@@ -346,6 +353,19 @@
     "ตั้งค่าละเอียดทั้งหมด (b/ub/threads/cache ฯลฯ)…": "All advanced settings (b/ub/threads/cache etc.)…",
     "↺ คืนค่าโหลดเริ่มต้น": "↺ Reset load defaults",
     "ตั้งค่าโมเดล": "Model settings",
+    "Backend ของโมเดล": "Model backend",
+    "Backend ที่ใช้รันโมเดลนี้": "Backend used to run this model",
+    "llama-swap (ค่าเริ่มต้น)": "llama-swap (default)",
+    "Strata (แยกพอร์ต)": "Strata (separate port)",
+    "Strata port (แยกจาก llama-swap)": "Strata port (separate from llama-swap)",
+    "Strata ไม่รองรับสถาปัตยกรรมนี้ — เลือก llama-swap": "Strata does not support this architecture — choose llama-swap",
+    "ยังไม่ได้ติดตั้ง Strata — ติดตั้งได้จากแผง Components หรือ ./install.sh --with-strata":
+      "Strata is not installed — install it from the Components panel or run ./install.sh --with-strata",
+    "Strata port ต้องเป็นจำนวนเต็ม 1–65535": "Strata port must be an integer from 1 to 65535",
+    "Strata port ต้องอยู่ระหว่าง 1–65535": "Strata port must be between 1 and 65535",
+    "ระบุ Strata port (1–65535)": "Enter a Strata port (1–65535)",
+    "บันทึก backend เป็น llama-swap แล้ว — llama-swap โหลดโมเดลนี้ตามปกติ":
+      "Backend saved as llama-swap — llama-swap loads this model as usual",
     "การโหลดโมเดล (llama-server / llama-swap)": "Model loading (llama-server / llama-swap)",
     "ตั้งค่า context, GPU layers, flash attention, KV cache ฯลฯ แยกต่อโมเดล — บันทึกแล้วระบบจะ resync config ของ llama-swap ให้ทันที (มีผลเมื่อโหลดโมเดลครั้งถัดไป ถ้าโหลดอยู่ให้ Unload แล้ว Load ใหม่)":
       "Configure context, GPU layers, flash attention, KV cache etc. per model — saving resyncs the llama-swap config immediately (applies on the next load; if loaded, Unload then Load again)",
@@ -563,10 +583,10 @@
     "ตัวเลือกติดตั้ง": "Install options",
     "เริ่มติดตั้ง": "Base install",
     "ครบชุด": "Everything",
-    "component เสริมทั้งหมดเป็น optional (ปิดไว้เป็นค่าเริ่มต้น) — รัน install.sh ซ้ำด้วย flag ที่ต้องการเพื่อเพิ่มได้โดยไม่ลบข้อมูลเดิม; OpenRGB ไม่ได้ติดตั้งจะซ่อนการ์ด RGB ในหน้าเว็บ":
-      "All extra components are optional (off by default) — rerun install.sh with the flags you want to add them without deleting existing data; when OpenRGB is not installed the RGB card is hidden in the UI",
-    "ค่าที่รองรับ: --with-openwebui, --with-comfyui, --with-openrgb และ --without-* เพื่อปิด":
-      "Supported flags: --with-openwebui, --with-comfyui, --with-openrgb and --without-* to disable",
+    "component เสริมทั้งหมดเป็น optional (ปิดไว้เป็นค่าเริ่มต้น) — รัน install.sh ซ้ำด้วย flag ที่ต้องการเพื่อเพิ่มได้โดยไม่ลบข้อมูลเดิม; OpenRGB ไม่ได้ติดตั้งจะซ่อนการ์ด RGB ในหน้าเว็บ และ Strata ใช้พอร์ตแยก (ค่าเริ่มต้น 8080) โดยไม่โหลดโมเดลอัตโนมัติ":
+      "All extra components are optional (off by default) — rerun install.sh with the flags you want to add them without deleting existing data; when OpenRGB is not installed the RGB card is hidden in the UI, and Strata uses a separate port (default 8080) without loading models automatically",
+    "ค่าที่รองรับ: --with-openwebui, --with-comfyui, --with-openrgb, --with-strata และ --without-* เพื่อปิด":
+      "Supported flags: --with-openwebui, --with-comfyui, --with-openrgb, --with-strata and --without-* to disable",
     "ยังตั้งค่าไม่ครบ": "Setup incomplete",
     "ตั้งค่าครบแล้ว": "Setup complete",
     "ต้องทำ": "To do",
@@ -592,6 +612,10 @@
     "optional — ติดตั้งด้วย --with-openwebui": "optional — install with --with-openwebui",
     "optional — ติดตั้งด้วย --with-comfyui": "optional — install with --with-comfyui",
     "optional — ติดตั้งด้วย --with-openrgb (ซ่อนการ์ด RGB)": "optional — install with --with-openrgb (RGB card hidden)",
+    "optional — ติดตั้งด้วย --with-strata": "optional — install with --with-strata",
+    "ติดตั้งแล้ว (ทำงานอยู่)": "Installed (running)",
+    "ติดตั้งแล้ว (หยุดอยู่)": "Installed (stopped)",
+    "สถานะ Strata อ่านไม่ได้": "Could not read Strata status",
     "กำลังทำงาน": "Running",
     "อุปกรณ์": "device(s)",
     "ตรวจพบ": "Detected",
@@ -871,12 +895,37 @@
     [/^โหลดข้อมูลการใช้ไฟไม่สำเร็จ: (.+)$/, function (m) { return "Cannot load power usage: " + m[1]; }],
 
     /* --- optional components --- */
-    [/^(\d+)\/4 ติดตั้งแล้ว$/, function (m) { return m[1] + "/4 installed"; }],
+    [/^(\d+)\/(\d+) ติดตั้งแล้ว$/, function (m) { return m[1] + "/" + m[2] + " installed"; }],
+    [/^(?:(.+?) · )?port (\d+) · (ทำงานอยู่|หยุดอยู่)$/, function (m) {
+      return (m[1] ? m[1] + " · " : "") + "port " + m[2] + " · " + (m[3] === "ทำงานอยู่" ? "running" : "stopped");
+    }],
     [/^ติดตั้ง (.+)\?$/, function (m) { return "Install " + m[1] + "?"; }],
     [/^เริ่มติดตั้ง (.+?)( \(dry-run\))?…$/, function (m) { return "Starting install of " + m[1] + (m[2] || "") + "…"; }],
     [/^ติดตั้ง (.+?) เสร็จ( \(dry-run\))?$/, function (m) { return m[1] + " installed" + (m[2] || ""); }],
     [/^ติดตั้ง (.+?) ไม่สำเร็จ$/, function (m) { return m[1] + " install failed"; }],
     [/^เริ่มติดตั้งไม่สำเร็จ: (.+)$/, function (m) { return "Cannot start install: " + m[1]; }],
+    [/^อัปเดต (.+?)\?$/, function (m) { return "Update " + m[1] + "?"; }],
+    [/^เริ่มอัปเดต (.+?)( \(dry-run\))?…$/, function (m) { return "Starting update of " + m[1] + (m[2] || "") + "…"; }],
+    [/^อัปเดต (.+?) เสร็จ( \(dry-run\))?$/, function (m) { return m[1] + " updated" + (m[2] || ""); }],
+    [/^อัปเดต (.+?) ไม่สำเร็จ$/, function (m) { return m[1] + " update failed"; }],
+    [/^เริ่มอัปเดตไม่สำเร็จ: (.+)$/, function (m) { return "Cannot start update: " + m[1]; }],
+
+    /* --- Strata backend --- */
+    [/^สถาปัตยกรรม: (.+?) · Strata (รองรับ|ไม่รองรับ) \((.+)\)$/,
+      function (m) { return "Architecture: " + m[1] + " · Strata " + (m[2] === "รองรับ" ? "supported" : "unsupported") + " (" + m[3] + ")"; }],
+    [/^Strata ยังไม่ทำงานที่ (.+?) — เริ่มด้วยคำสั่งด้านล่าง \(แยกพอร์ตจาก llama-swap\)$/,
+      function (m) { return "Strata is not running at " + m[1] + " — start it with the command below (separate port from llama-swap)"; }],
+    [/^Strata ทำงานอยู่ที่ (.+?) — แชทของโมเดลนี้จะส่งไป Strata โดยไม่โหลดผ่าน llama-swap$/,
+      function (m) { return "Strata is running at " + m[1] + " — chat for this model goes to Strata without loading via llama-swap"; }],
+    [/^Strata พร้อมใช้งาน \(พอร์ตแยก (.+?)\) — เลือก Strata เพื่อใช้ backend นี้$/,
+      function (m) { return "Strata is available (separate port " + m[1] + ") — select Strata to use this backend"; }],
+    [/^Strata · แยกพอร์ต (.+?) · (ทำงานอยู่|หยุดอยู่|ยังไม่ได้ติดตั้ง)$/,
+      function (m) {
+        var st = m[2] === "ทำงานอยู่" ? "running" : (m[2] === "หยุดอยู่" ? "stopped" : "not installed");
+        return "Strata · separate port " + m[1] + " · " + st;
+      }],
+    [/^บันทึก backend เป็น Strata \(พอร์ต (.+?)\) แล้ว — แชทของโมเดลนี้จะส่งไป Strata โดยไม่โหลดผ่าน llama-swap$/,
+      function (m) { return "Backend saved as Strata (port " + m[1] + ") — chat for this model goes to Strata without loading via llama-swap"; }],
 
     /* --- health monitor --- */
     [/^บริการ (.+?) · (.+?) · ตรวจทุก (.+?) วิ · เกณฑ์ (.+?) ครั้ง · cooldown (.+?) วิ$/,

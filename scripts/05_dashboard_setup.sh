@@ -35,6 +35,13 @@ fi
 env_set DASHBOARD_BIND "${DASHBOARD_BIND:-0.0.0.0}"
 env_set DASHBOARD_PORT "$PORT"
 env_set COOKIE_SECURE "${COOKIE_SECURE:-false}"
+if [ -n "${STRATA_PORT:-}" ]; then
+  env_set STRATA_PORT "$STRATA_PORT"
+elif ! grep -qE '^[[:space:]]*STRATA_PORT=' "$ENV_FILE" 2>/dev/null; then
+  env_set STRATA_PORT 8080
+fi
+if [ -n "${STRATA_BIN:-}" ]; then env_set STRATA_BIN "$STRATA_BIN"; fi
+if [ -n "${STRATA_URL:-}" ]; then env_set STRATA_URL "$STRATA_URL"; fi
 # Secrets — generated once, preserved on re-runs.
 env_ensure DASHBOARD_SESSION_SECRET random
 env_ensure JWT_SECRET random
