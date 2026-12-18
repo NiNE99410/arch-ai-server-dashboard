@@ -74,6 +74,7 @@
     systemOps: { busy: false, data: null },
     resetAi: { challenge: null, preview: null, busy: false, timer: null },
     deleteAi: { plan: null, busy: false },
+    components: { loaded: false, busy: false, data: null, error: null, job: null, poll: null },
     apiBusy: false,
     usageBusy: false,
     estimateSeq: 0,
@@ -2731,12 +2732,18 @@
     let hide = false;
     try { hide = localStorage.getItem("lmstudio.hideOpenwebui") === "1"; } catch {}
     if (chk) chk.checked = hide;
+    const installed = !state.components.loaded || componentInstalled("openwebui");
+    const hidden = hide || !installed;
     for (const id of ["openWebuiBtn", "heroOpenWebui"]) {
       const el = $(id);
-      if (el) el.classList.toggle("hidden", hide);
+      if (el) el.classList.toggle("hidden", hidden);
     }
     const panel = $("owuiPanel");
-    if (panel) panel.classList.toggle("hidden", hide);
+    if (panel) panel.classList.toggle("hidden", hidden);
+    const sync = $("imgSync");
+    if (sync) sync.classList.toggle("hidden", hidden);
+    const toggle = chk ? chk.closest("label") : null;
+    if (toggle) toggle.classList.toggle("hidden", !installed);
   }
 
   function initChatHistory() {
@@ -5798,6 +5805,84 @@
     }
   }
 
+  // ------------------------------------------------------- optional components
+  function componentInfo(id) {
+    return (state.components.data && state.components.data[id]) || null;
+  }
+
+  function componentInstalled(id) {
+    const info = componentInfo(id);
+    return !!(info && info.installed);
+  }
+
+  function setHiddenById(id, hidden) {
+    const el = $(id);
+    if (el) el.classList.toggle("hidden", !!hidden);
+  }
+
+  function applyComponentsVisibility() {
+    if (!state.components.loaded) return;
+    const ollama = componentInstalled("ollama");
+    const comfyui = componentInstalled("comfyui");
+    const openrgb = componentInstalled("openrgb");
+
+    const ollamaBtn = document.querySelector('#serviceSwitch [data-service="ollama"]');
+    if (ollamaBtn) ollamaBtn.classList.toggle("hidden", !ollama);
+    const comfyBtn = document.querySelector('#serviceSwitch [data-service="comfyui"]');
+    if (comfyBtn) comfyBtn.classList.toggle("hidden", !comfyui);
+
+    setHiddenById("comfyStatusBlock", !comfyui);
+    for (const id of ["comfyStartBtn", "comfyStopBtn", "restartComfyBtn", "comfyFreeBtn", "imgComfyStartBtn", "imgComfyStopBtn"]) {
+      setHiddenById(id, !comfyui);
+    }
+
+    const seg = $("serviceSwitch");
+    if (seg) {
+      const avail = [...seg.querySelectorAll("[data-service]")]
+        .filter((b) => !b.classList.contains("hidden"))
+        .map((b) => b.dataset.service);
+      if (!avail.length) {
+        seg.classList.add("hidden");
+        const body = $("serviceBody");
+        if (body) body.innerHTML = '<p class="muted">ยังไม่ได้ติดตั้ง Ollama หรือ ComfyUI</p>';
+        setBadge($("serviceStatus"), "ไม่มี service", "warn");
+      } else {
+        seg.classList.remove("hidden");
+        if (!avail.includes(state.service)) {
+          state.service = avail[0];
+          try { localStorage.setItem("lmstudio.service", state.service); } catch {}
+          state.signatures.service = "";
+          renderService();
+        }
+      }
+    }
+
+    if (openrgb) {
+      // let the RGB device check decide (installed but no devices = hide)
+    } else {
+      setHiddenById("rgbPanel", true);
+    }
+    applyOpenWebuiVisibility();
+  }
+
+  async function loadComponents(force = false) {
+    if (state.components.busy && !force) return state.components.data;
+    state.components.busy = true;
+    try {
+      const res = await api(`/api/components/status${force ? "?refresh=1" : ""}`);
+      state.components.data = res.components || {};
+      state.components.loaded = true;
+      state.components.error = null;
+      applyComponentsVisibility();
+      return res;
+    } catch (e) {
+      state.components.error = e.message;
+      return null;
+    } finally {
+      state.components.busy = false;
+    }
+  }
+
   function renderListBadges(box, rows) {
     if (!box) return;
     box.textContent = "";
@@ -7567,6 +7652,7 @@
       loadAuthInfo(),
       loadSetupStatus(),
       loadInstallStatus(),
+      loadComponents(),
       loadLogsMeta(),
       loadPower(),
       loadHealth(),
