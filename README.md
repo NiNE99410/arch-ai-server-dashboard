@@ -111,6 +111,10 @@ cd ~/local-ai-headless
 ./install.sh --skip-llama-cpp     # ใช้ llama-server ที่มีอยู่ ไม่ build ใหม่
 ./install.sh --yes                # ไม่ถามยืนยัน
 ./install.sh --stages=01,02       # รันเฉพาะบาง stage (ทำซ้ำได้)
+# คอมโพเนนต์เสริมเป็นตัวเลือก (ค่าเริ่มต้น = ไม่ติดตั้ง):
+./install.sh --with-openwebui     # เปิดใช้ Open WebUI container (stage 03)
+./install.sh --with-comfyui       # ติดตั้ง ComfyUI (clone + venv/pip, ยังไม่ enable)
+./install.sh --without-openwebui --without-comfyui   # ปิดชัดเจน (default)
 ```
 
 ### environment ที่ตัวติดตั้งอ่าน
@@ -124,6 +128,9 @@ DASHBOARD_PORT=3001
 INSTALL_DIR=~/local-ai-headless
 REPO_URL=git@github.com:NiNE99410/arch-ai-server-dashboard.git
 SKIP_LLAMA_CPP=1
+INSTALL_OPENWEBUI=0           # 1 = ติดตั้ง Open WebUI (optional, default 0)
+INSTALL_COMFYUI=0             # 1 = ติดตั้ง ComfyUI (optional, default 0)
+COMFYUI_DIR=                  # default: ~/model local ai/ComfyUI
 ```
 
 ### หลังติดตั้ง
@@ -256,7 +263,33 @@ chmod 600 dashboard/.env
 | `MOCK_GPU_TYPE` | *(ว่าง)* | `NVIDIA` / `AMD` / `CPU` |
 | `OPENWEBUI_PORT` | `3000` | พอร์ต Open WebUI |
 | `OPENWEBUI_IMAGE` | `ghcr.io/open-webui/open-webui:main` | image |
+| `INSTALL_OPENWEBUI` | `0` | ตัวเลือกติดตั้ง Open WebUI (0 = ไม่ติดตั้ง) |
+| `INSTALL_COMFYUI` | `0` | ตัวเลือกติดตั้ง ComfyUI (0 = ไม่ติดตั้ง) |
+| `COMFYUI_DIR` | `~/model local ai/ComfyUI` | ที่ clone/ติดตั้ง ComfyUI |
 | `JWT_SECRET` | *(สุ่มให้)* | ใช้เป็น `WEBUI_SECRET_KEY` ของ Open WebUI |
+| `DASHBOARD_LOG_DIR` | `<base>/logs` | โฟลเดอร์ log แยกหมวด + rotation |
+| `DASHBOARD_LOG_MAX_BYTES` | `5242880` | ขนาดสูงสุดต่อไฟล์ log ก่อนหมุน (ขั้นต่ำ 64 KiB) |
+| `DASHBOARD_LOG_MAX_AGE_DAYS` | `14` | ลบ log เก่ากว่ากี่วัน |
+| `DASHBOARD_LOG_BACKUPS` | `5` | จำนวนไฟล์หมุนที่เก็บไว้ |
+| `DASHBOARD_POWER_DB` | `<state>/power.db` | SQLite เก็บ sample กำลังไฟ (ไม่เก็บใน RAM) |
+| `DASHBOARD_POWER_SAMPLE_SEC` | `15` | คาบเก็บ sample กำลังไฟ (ขั้นต่ำ 2 วิ) |
+| `DASHBOARD_POWER_RETENTION_DAYS` | `400` | ระยะเก็บ sample (ขั้นต่ำ 7 วัน) |
+| `DASHBOARD_POWER_CPU_IDLE_W` / `CPU_MAX_W` / `BASE_W` | `10` / `58` / `35` | ค่าประมาณ CPU และ base ของเครื่อง |
+| `DASHBOARD_DOWNLOAD_MAX_RETRIES` | `5` | จำนวน retry สูงสุดเมื่อเน็ตหลุด |
+| `DASHBOARD_DOWNLOAD_RETRY_BASE_SEC` / `MAX_SEC` | `1.5` / `30` | backoff แบบทวีคูณ |
+| `DASHBOARD_DOWNLOAD_SPACE_MARGIN_MB` | `256` | พื้นที่ว่างสำรองก่อนเริ่มดาวน์โหลด (ขั้นต่ำ 16 MiB) |
+| `DASHBOARD_HEALTH_INTERVAL_SEC` | `30` | คาบตรวจสุขภาพ llama-swap |
+| `DASHBOARD_HEALTH_FAIL_THRESHOLD` | `3` | จำนวน fail ติดกันก่อนแจ้งเตือน/รีสตาร์ท |
+| `DASHBOARD_HEALTH_AUTO_RESTART` | `true` | auto-restart เมื่อตรวจพบว่าค้าง/ล่ม |
+| `DASHBOARD_HEALTH_CHECK_TIMEOUT_SEC` | `5` | timeout ต่อ probe (จับกรณีค้าง) |
+| `DASHBOARD_HEALTH_RESTART_COOLDOWN_SEC` | `180` | เว้นระยะก่อนรีสตาร์ทซ้ำ |
+| `DASHBOARD_REPO_DIR` | `$LLAMA_SWAP_BASE` | git checkout ที่ใช้ update/rollback |
+| `DASHBOARD_RESTART_ENABLED` | `true` | `false` = ปิด restart hook ทั้งหมด (สำหรับ test) |
+| `DASHBOARD_CHALLENGE_TTL_SEC` | `120` | อายุ challenge token ของ reset/delete-AI |
+| `DASHBOARD_MCP_ENABLED` | `true` | เปิดรับ `X-MCP-Token` สำหรับ MCP แบบอ่านอย่างเดียว |
+| `DASHBOARD_MCP_ALLOW_TAILSCALE` | `true` | อนุญาต Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) |
+| `MCP_TOKEN` / `MCP_TOKEN_FILE` | *(สุ่มที่ `<state>/mcp-token` 0600)* | token สำหรับ MCP |
+| `MCP_DASHBOARD_URL` / `MCP_HTTP_TIMEOUT_SEC` | `http://127.0.0.1:3001` / `20` | ค่าฝั่ง `mcp_server.py` |
 
 ---
 
@@ -268,7 +301,7 @@ chmod 600 dashboard/.env
 |---|---|---|
 | 01 | `scripts/01_preflight.sh` | ตรวจ OS/kernel/bootloader/cmdline, CPU/RAM/ดิสก์, GPU (`DETECTED_GPU="${MOCK_GPU_TYPE:-$(lspci ...)}"`), บริการเดิม, พอร์ต, เครือข่าย — เขียนผลลง `.install-state` |
 | 02 | `scripts/02_system_deps.sh` | ติดตั้ง base tools, AUR helper (`yay`/`paru`), ไดรเวอร์ตาม vendor (NVIDIA `nvidia-dkms`+`cuda`+`nvidia-container-toolkit`, AMD `mesa`/`vulkan-radeon`, Intel, CPU), docker — โหลด nvidia module และ `nvidia-ctk` (ข้ามใน mock) |
-| 03 | `scripts/03_ai_backends.sh` | build llama.cpp (`GGML_CUDA`/`HIP`/CPU), ดาวน์โหลด llama-swap release, รัน `install-llama-swap-root.sh`, เปิด Open WebUI container (อ่าน `JWT_SECRET` จาก `.env`) |
+| 03 | `scripts/03_ai_backends.sh` | build llama.cpp (`GGML_CUDA`/`HIP`/CPU), ดาวน์โหลด llama-swap release, รัน `install-llama-swap-root.sh`; Open WebUI + ComfyUI เป็น **optional** (ข้ามโดย default เว้นแต่สั่ง `--with-openwebui` / `--with-comfyui`) |
 | 04 | `scripts/04_network_headless.sh` | เปิด `sshd` + `tailscaled`, `tailscale up` ด้วย `TAILSCALE_AUTHKEY`, ปิด display manager, `set-default multi-user.target` (จำค่าเดิม), เปิดพอร์ต firewalld ถ้ามี |
 | 05 | `scripts/05_dashboard_setup.sh` | สร้าง/รวม `.env` + สุ่ม secrets, สร้าง state dir `0700`, เขียน user unit, `enable --now`, ติดตั้ง sudoers (จำกัดคำสั่ง) + polkit rule, ตรวจ health |
 
@@ -289,6 +322,7 @@ sudo bash scripts/05_dashboard_setup.sh
 /usr/bin/systemctl poweroff
 /usr/bin/systemctl restart llama-swap.service
 /usr/local/bin/llama-swap-sync
+/usr/local/bin/ai-stack-uninstall
 /usr/bin/nvidia-smi
 /usr/bin/cpupower
 /usr/bin/renice
@@ -376,10 +410,13 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 - เปิด/ปิด ComfyUI จากเว็บ, สร้าง SDXL/FLUX.3, gallery, img2img
 - ดาวน์โหลด/อัปโหลดคอมโพเนนต์ (checkpoint/unet/text_encoder/vae/lora) จาก URL ได้
 - ต้องมี `COMFYUI_CHECKPOINTS` ชี้โฟลเดอร์โมเดลของ ComfyUI
+- **ตรวจ VRAM/RAM ก่อนสร้างรูป**: ประเมินจากไฟล์คอมโพเนนต์ที่เลือก (รวม lora และจำนวนรูป `n`) เทียบกับ VRAM/RAM จริง — ถ้า VRAM ไม่พอแต่มีโมเดลแชตโหลดอยู่จะตอบ `409 need_swap` (ส่ง `auto_unload=true` เพื่อสลับโหลดอัตโนมัติ) หรือ `507` ถ้าไม่พอจริง ๆ
+- รูปเก็บเป็นไฟล์บนดิสก์ (`state/images/`) + index `state/images.json` (ไม่เก็บ Base64 ใน RAM) — เรียกดูผ่าน `GET /api/images/library` และ `/api/images/library/stats`
 
 ### ดาวน์โหลด (Downloads)
 - ค้นหาโมเดล GGUF จาก Hugging Face พร้อมประเมินว่า fit กับ VRAM
 - ดาวน์โหลด/หยุด/ทำต่อ, เก็บงานไว้ใน `state/hf-jobs.json`
+- **ตรวจพื้นที่ว่างก่อนดาวน์โหลด** (margin + ขนาดจริงจาก `Content-Length`/`Content-Range`), **resume ด้วย HTTP Range** เมื่อเน็ตหลุด, retry แบบ backoff และรายงาน `progress_pct` / `attempts` / `retries` / `resumed`
 
 ### API & Usage
 - เปิด/ปิด gateway และการบังคับ API key
@@ -389,7 +426,8 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 - internal load/health probe ถูกบันทึกเป็น `internal: true` แต่ไม่นับในสถิติ
 
 ### Log
-- ดึง log จาก `/logs` ของ llama-swap แบบ tail
+- log แยกหมวดบนดิสก์: `system`, `service`, `model`, `api`, `error` (ERROR ถูก mirror ไป `error.log`) พร้อมหมุนไฟล์ตามขนาด/อายุ (`DASHBOARD_LOG_*`)
+- ดูย้อนหลังผ่าน `GET /api/logs/stream?category=...&lines=...&level=...&q=...` หรือ `/api/logs/categories`; แท็บ Log เดิมยังดู log ของ llama-swap ได้
 
 ### Terminal
 - PTY/WebSocket เป็น shell ของ user จริง เปิดได้สูงสุด 3 tab (ต้อง login แล้วเท่านั้น)
@@ -399,6 +437,8 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 - Rescan/Resync โมเดล, Restart llama-swap
 - **Power**: Reboot / Shutdown — ต้องพิมพ์ `REBOOT` หรือ `SHUTDOWN` ให้ตรง + ติ๊กยืนยัน แล้วยืนยันซ้ำใน **confirmation modal** (กล่องยืนยันกลางจอ) อีกครั้ง
 - ตั้งค่า idle auto-unload, backup/restore (ไม่รวม secrets)
+- **Health monitor**: ตรวจ `/health` ของ llama-swap ทุก 30 วิ (timeout จับกรณีค้าง), แจ้งเตือนใน log `service`/`error` และ auto-restart เมื่อล้มติดกันครบ threshold
+- **Update / Rollback / Reset / Delete AI**: อัปเดตจาก git พร้อม backup tag + snapshot ก่อนเสมอ; rollback ย้อนกลับได้; reset คืนค่า preset/idle/benchmark/model config เป็นค่าเริ่มต้น; ลบ AI stack ต้องยืนยันรหัส/ข้อความและ challenge token (ดูข้อ 10.1)
 
 ### ธีม
 - **Minimal** (ค่าเริ่มต้น): เทาถ่าน เส้นบาง เงาน้อย ตัวเลข monospace
@@ -469,6 +509,90 @@ curl -s -X POST http://127.0.0.1:3001/api/system/shutdown \
 sudo /usr/local/bin/llama-swap-sync        # scan GGUF + refresh /etc/llama-swap/* + restart
 sudo systemctl restart llama-swap.service
 journalctl -u llama-swap.service -f
+```
+
+### 10.1 API ระบบ/แบ็กเอนด์ที่เพิ่ม (ต้อง login ด้วย cookie ยกเว้น MCP token)
+
+```bash
+# ---- Logs แยกหมวด ----
+curl -s -b cookie.txt 'http://127.0.0.1:3001/api/logs/categories'
+curl -s -b cookie.txt 'http://127.0.0.1:3001/api/logs/stream?category=error&lines=100&level=ERROR&q=health'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/logs/prune -H 'Content-Type: application/json' -d '{}'
+
+# ---- Power (SQLite, ไม่เก็บประวัติใน RAM) ----
+curl -s -b cookie.txt 'http://127.0.0.1:3001/api/power/summary?period=day'   # now|hour|day|week|month|year
+curl -s -b cookie.txt 'http://127.0.0.1:3001/api/power/samples?seconds=3600&limit=50'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/power/sample -H 'Content-Type: application/json' -d '{}'
+
+# ---- System update / rollback (ต้อง confirm + phrase + backup อัตโนมัติ) ----
+curl -s -b cookie.txt 'http://127.0.0.1:3001/api/system/update/status?fetch=1'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/system/update -H 'Content-Type: application/json' \
+  -d '{"confirm":true,"phrase":"UPDATE","restart":true}'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/system/rollback -H 'Content-Type: application/json' \
+  -d '{"confirm":true,"phrase":"ROLLBACK","target":"backup-before-update-<ts>","restart":true}'
+
+# ---- Reset AI defaults (สองขั้นตอน: confirm -> challenge -> reset) ----
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/system/reset/confirm -H 'Content-Type: application/json' -d '{}'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/system/reset -H 'Content-Type: application/json' \
+  -d '{"confirm":true,"phrase":"RESET AI","challenge":"<token>"}'
+
+# ---- ลบ AI stack ออกจากเครื่อง (สองขั้นตอน + challenge, รันแบบ async) ----
+curl -s -b cookie.txt http://127.0.0.1:3001/api/system/delete-ai/plan
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/system/delete-ai/confirm -H 'Content-Type: application/json' -d '{}'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/system/delete-ai -H 'Content-Type: application/json' \
+  -d '{"confirm":true,"phrase":"DELETE AI","challenge":"<token>","flags":["--keep-dashboard"]}'
+# flags ที่อนุญาต: --purge-models --purge-repo --keep-dashboard --purge-comfyui
+# script จริง: sudo bash scripts/uninstall_ai_stack.sh --yes   (ติดตั้งเป็น /usr/local/bin/ai-stack-uninstall)
+
+# ---- Health monitor ----
+curl -s -b cookie.txt http://127.0.0.1:3001/api/health/status
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/health/check -H 'Content-Type: application/json' -d '{}'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/health/config -H 'Content-Type: application/json' \
+  -d '{"auto_restart":true,"fail_threshold":3,"interval_sec":30}'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/health/restart -H 'Content-Type: application/json' -d '{}'
+
+# ---- รูปภาพ: memory guard + library ----
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/images/generate -H 'Content-Type: application/json' \
+  -d '{"arch":"sdxl","model":"model.safetensors","prompt":"a cat","width":1024,"height":1024,"auto_unload":true}'
+curl -s -b cookie.txt 'http://127.0.0.1:3001/api/images/library?limit=24&offset=0&q=cat&model=model.safetensors'
+curl -s -b cookie.txt 'http://127.0.0.1:3001/api/images/library/stats'
+```
+
+### 10.2 MCP server (read-only, stdio)
+
+- ไฟล์ `dashboard/mcp_server.py` (stdlib ล้วน) คุยกับ HTTP API เดิมด้วย token แยก (`X-MCP-Token`)
+- token อยู่ที่ `<state>/mcp-token` (`0600`, สร้างอัตโนมัติเมื่อ start) หรือกำหนดผ่าน `MCP_TOKEN`
+- รับ token **เฉพาะจาก localhost และ Tailscale** (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) และ **เฉพาะ GET ที่อยู่ใน whitelist อ่านอย่างเดียว**:
+  `/api/status`, `/api/models`, `/api/power/summary`, `/api/power/samples`, `/api/health/status`, `/api/settings/system`, `/api/logs/stream`, `/api/logs/categories`
+- endpoint อื่น (รวมทุก POST/update/reset/delete) ยังต้องใช้ session cookie ของ browser เหมือนเดิม — token นี้เขียนอะไรไม่ได้
+- tools: `get_system_stats`, `get_power_usage`, `get_service_status`, `get_recent_logs`, `list_models`
+
+```bash
+# ทดสอบ token ตรง ๆ (เครื่องเดียวกัน)
+curl -s http://127.0.0.1:3001/api/power/summary?period=day \
+  -H "X-MCP-Token: $(cat ~/local-ai-headless/dashboard/state/mcp-token)"
+
+# รัน MCP server (stdio JSON-RPC 2.0) — ตั้งค่าใน MCP client
+MCP_DASHBOARD_URL=http://127.0.0.1:3001 \
+MCP_TOKEN_FILE=~/local-ai-headless/dashboard/state/mcp-token \
+python3 ~/local-ai-headless/dashboard/mcp_server.py
+```
+
+ตัวอย่าง config ของ MCP client (stdio):
+
+```json
+{
+  "mcpServers": {
+    "arch-ai-dashboard": {
+      "command": "python3",
+      "args": ["/home/<user>/local-ai-headless/dashboard/mcp_server.py"],
+      "env": {
+        "MCP_DASHBOARD_URL": "http://127.0.0.1:3001",
+        "MCP_TOKEN_FILE": "/home/<user>/local-ai-headless/dashboard/state/mcp-token"
+      }
+    }
+  }
+}
 ```
 
 ---
@@ -639,7 +763,11 @@ tailscale status
 - **Rate limit**: แยกตัวนับรหัสผ่านและ TOTP ตาม IP (ดูข้อ 5)
 - **First-run gate**: ยังไม่มี admin → ทุก path ถูกบังคับ `/setup`; `/api/*` ตอบ 409, gateway `/v1/*` ใช้ API key ของตัวเอง
 - **Secrets ไม่ขึ้น git**: `.gitignore` บล็อก `.env*` (ยกเว้น `.env.example`), `state/`, `*.db`, `*.sqlite*`, `admin.json`, `totp.json`, `session-secret`, `api-keys.json`, โมเดล (`*.gguf`, `*.safetensors`, …), `venv/`, `node_modules/`, `logs/`, `backups/`, `.install-state`
-- **Sudoers แบบจำกัด** (ไม่ให้ sudo ทั้งหมด) + polkit เฉพาะ reboot/power-off
+- **Sudoers แบบจำกัด** (ไม่ให้ sudo ทั้งหมด) + polkit เฉพาะ reboot/power-off; `ai-stack-uninstall` เป็น helper เดียวที่ลบ stack และตรวจสิทธิ์ root/ยืนยันก่อนทำงาน
+- **คำสั่งระบบผ่าน whitelist**: ไม่มี command injection — path/ref ถูก validate, uninstall flags ถูก allowlist, TLS/ซิงก์ใช้ argument array
+- **MCP token แยกจาก login**: สร้าง `state/mcp-token` (`0600`) ใช้ได้เฉพาะ GET whitelist จาก localhost/Tailscale และไม่ bypass session ของ browser
+- **ข้อมูลหนักอยู่บนดิสก์**: log แยกไฟล์, power อยู่ใน SQLite (`state/power.db`), รูปภาพเป็นไฟล์ใน `state/images/` — ไม่เก็บ Base64/ประวัติยาวใน RAM
+- **Update/Reset/Delete คุ้มครองด้วยการยืนยันซ้ำ**: `UPDATE` / `ROLLBACK` / `RESET AI` / `DELETE AI` + `confirm:true` (+ challenge token สำหรับ reset/delete) และ backup tag/snapshot ก่อนแก้ไขเสมอ; ตัวติดตั้งปล่อย Open WebUI/ComfyUI เป็น optional
 - **llama-swap ไม่มี auth** — ใช้เฉพาะ LAN/Tailscale
 - **Backup JSON** ที่ export จากเว็บไม่มี secrets (`secrets_included: false`)
 
@@ -658,13 +786,18 @@ arch-ai-server-dashboard/
 │   ├── 04_network_headless.sh    # sshd + tailscale + ปิด DM
 │   ├── 05_dashboard_setup.sh     # .env/secrets + service + sudoers/polkit
 │   ├── setup_mock_gpu.sh         # nvidia-smi ปลอมสำหรับ VM
-│   └── reset_2fa.sh              # รีเซ็ตรหัส/ล้าง 2FA
+│   ├── reset_2fa.sh              # รีเซ็ตรหัส/ล้าง 2FA
+│   └── uninstall_ai_stack.sh     # ลบ AI stack (ติดตั้งเป็น /usr/local/bin/ai-stack-uninstall)
 ├── dashboard/
 │   ├── server.py                 # backend ทั้งหมด (stdlib ล้วน)
+│   ├── backend_core.py           # core services แยกส่วน (logs/power/downloads/health/systemops/library)
+│   ├── mcp_server.py             # MCP read-only stdio server (ใช้ HTTP API + X-MCP-Token)
 │   ├── .env.example              # เทมเพลตค่า environment (commit ได้)
 │   ├── .env                      # ค่าจริง + secrets (0600, ห้าม commit)
 │   ├── state/                    # admin.json, totp.json, session-secret, api-keys.json,
-│   │                             # usage.jsonl, presets.json, model-configs/, images/
+│   │                             # usage.jsonl, presets.json, model-configs/, images/,
+│   │                             # power.db, mcp-token (0600), health.json, updates.json, backups/
+│   ├── logs/                     # (ถ้าตั้ง DASHBOARD_LOG_DIR) log แยกหมวด + ไฟล์หมุน
 │   └── static/                   # index.html, login.html, setup.html, app.js, style.css
 ├── install-llama-swap-root.sh    # ติดตั้ง llama-swap system service + sudoers (ต้อง sudo)
 ├── install-root.sh / revert-root.sh   # ตั้ง/ย้อน boot target (legacy, installer ทำแทนแล้ว)
@@ -680,14 +813,15 @@ arch-ai-server-dashboard/
 ```
 
 ไฟล์ที่ตัวติดตั้งสร้างนอก repo:
-`/usr/local/bin/{llama-swap,llama-swap-scan,llama-swap-sync,llama-server}`,
-`/etc/llama-swap/{config.yaml,models.json}`,
+`/usr/local/bin/{llama-swap,llama-swap-scan,llama-swap-sync,llama-server,ai-stack-uninstall}`,
+`/etc/llama-swap/{config.yaml,models.json,install-path}`,
 `/etc/systemd/system/llama-swap.service`,
 `/etc/sudoers.d/local-ai-headless`,
 `/etc/polkit-1/rules.d/50-local-ai-headless.rules`,
 `~/.config/systemd/user/lmstudio-dashboard.service`
 
 ไม่มีไฟล์โมเดลหรือข้อมูลผู้ใช้เดิมถูกลบ — การติดตั้งเขียนทับเฉพาะไฟล์ที่สคริปต์สร้างเอง
+(และ Open WebUI / ComfyUI จะถูกติดตั้งเฉพาะเมื่อสั่ง `--with-openwebui` / `--with-comfyui`)
 
 ---
 
