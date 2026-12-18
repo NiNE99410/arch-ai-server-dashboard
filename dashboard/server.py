@@ -35,6 +35,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
+import backend_core as core
+
 # --------------------------------------------------------------------------
 # .env configuration layer
 # --------------------------------------------------------------------------
@@ -91,6 +93,13 @@ def env_int(name: str, default: int) -> int:
         return default
 
 
+def env_float(name: str, default: float) -> float:
+    try:
+        return float(str(env(name, default)).strip())
+    except Exception:
+        return default
+
+
 HOME = os.path.expanduser(str(env("DASHBOARD_HOME") or "~"))
 LLAMA_SWAP = str(
     env("LLAMA_SWAP_URL", env("LMSTUDIO_URL", "http://127.0.0.1:1234"))
@@ -137,6 +146,40 @@ COMFY_CHECKPOINTS = str(
 )
 IMAGE_DIR = os.path.join(STATE_DIR, "images")
 OPENRGB = str(env("OPENRGB_BIN", "/usr/bin/openrgb"))
+
+# ---- categorized log store (on disk, size + age rotation) -------------------
+LOG_DIR = str(env("DASHBOARD_LOG_DIR", os.path.join(LLAMA_SWAP_BASE, "logs")))
+LOG_MAX_BYTES = max(64 * 1024, env_int("DASHBOARD_LOG_MAX_BYTES", 5 * 1024 * 1024))
+LOG_MAX_AGE_DAYS = max(1.0, env_float("DASHBOARD_LOG_MAX_AGE_DAYS", 14.0))
+LOG_BACKUPS = max(1, min(20, env_int("DASHBOARD_LOG_BACKUPS", 5)))
+LOG_STORE = core.LogStore(LOG_DIR, LOG_MAX_BYTES, LOG_MAX_AGE_DAYS, LOG_BACKUPS)
+
+
+def log_event(category: str, message: str, level: str = "INFO") -> None:
+    """Best-effort categorized log write; never breaks request handling."""
+    try:
+        LOG_STORE.log(category, message, level)
+    except Exception:
+        pass
+
+
+_API_LOG_SKIP = {
+    "/api/status",
+    "/api/auth/status",
+    "/api/setup/status",
+    "/api/hf/jobs",
+    "/api/logs",
+    "/api/logs/stream",
+    "/api/logs/categories",
+    "/api/power/summary",
+    "/api/power/samples",
+    "/api/health/status",
+}
+
+
+def api_log_request(method: str, path: str) -> None:
+    if path.startswith("/api/") and path not in _API_LOG_SKIP:
+        log_event("api", f"{method} {path}")
 
 # ---- new feature state files -------------------------------------------------
 PRESETS_FILE = os.path.join(STATE_DIR, "presets.json")
@@ -1152,6 +1195,13 @@ def unload_all_models():
         else:
             error = str(data or f"HTTP {code}")
         errors.append(error[:300])
+    log_event(
+        "model",
+        f"unload-all method={method} status={code} "
+        f"unloaded={count if ok else 0} remaining={len([r for r in after if isinstance(r, dict)])}"
+        + (f" error={error[:200]}" if error else ""),
+        "INFO" if ok else "ERROR",
+    )
     return {
         "ok": ok,
         "unloaded": count if ok else 0,
@@ -1369,11 +1419,9 @@ def _is_moe_model(reg_m: dict) -> bool:
 
 def _system_ram_gib():
     try:
-        with open("/proc/meminfo", "r", encoding="utf-8") as f:
-            for line in f:
-                if line.startswith("MemTotal:"):
-                    kb = float(line.split()[1])
-                    return round(kb / (1024 * 1024), 2)
+        snap = core.meminfo_snapshot()
+        if snap.get("total"):
+            return round(snap["total"] / (1024 ** 3), 2)
     except Exception:
         pass
     return None
@@ -1530,7 +1578,9 @@ def estimate_model_vram(model: str, context: int, params: dict | None = None):
 
     gpu = gpu_info()
     gpu_total_mib = float((gpu[0].get("mem_total") if gpu else 0) or 0)
+    gpu_free_mib = float((gpu[0].get("mem_free") if gpu else 0) or 0)
     gpu_total_gib = round(gpu_total_mib / 1024, 2) if gpu_total_mib else None
+    gpu_free_gib = round(gpu_free_mib / 1024, 2) if gpu_total_mib else None
     system_ram_gib = _system_ram_gib()
     data = {
         "model": model,
@@ -1541,6 +1591,7 @@ def estimate_model_vram(model: str, context: int, params: dict | None = None):
         "estimated_ram_gib": None,
         "total_gib": None,
         "gpu_total_gib": gpu_total_gib,
+        "gpu_free_gib": gpu_free_gib,
         "system_ram_gib": system_ram_gib,
         "source": "heuristic",
         "gpu_layers": gpu_layers,
@@ -2013,9 +2064,32 @@ def _hf_quant(path: str) -> str:
     return m.group(1).upper() if m else ""
 
 
-def hf_fit(size_bytes: int):
+def hf_fit(size_bytes: int, gpu: dict | None = None):
+    """Fit label based on the real GPU's total/free VRAM (nvidia-smi)."""
     gb = (size_bytes or 0) / (1024 ** 3)
-    # 12 GiB card; leave headroom for KV cache / context
+    if gpu is None:
+        gl = gpu_info()
+        gpu = gl[0] if gl else {}
+    total_mib = float(gpu.get("mem_total") or 0)
+    free_mib = float(gpu.get("mem_free") or 0)
+    if not free_mib and total_mib:
+        free_mib = max(0.0, total_mib - float(gpu.get("mem_used") or 0))
+    if total_mib > 0:
+        total_gib = total_mib / 1024.0
+        free_gib = free_mib / 1024.0
+        headroom = 1.5  # KV cache / context / display headroom
+        if gb <= max(0.0, free_gib - headroom):
+            return "vram", f"พอดี VRAM (ว่าง {free_gib:.1f} GB)", "good"
+        ram_gib = _system_ram_gib() or 0.0
+        hybrid_max = total_gib + max(0.0, ram_gib - 4.0)
+        if gb <= hybrid_max:
+            return (
+                "hybrid",
+                f"ใช้ RAM ช่วย (VRAM ว่าง {free_gib:.1f}/{total_gib:.1f} GB)",
+                "warn",
+            )
+        return "too_large", f"ใหญ่เกิน {total_gib:.1f} GB", "bad"
+    # No GPU telemetry: conservative fallback (12 GB reference card)
     if gb <= 10.5:
         return "vram", "พอดี VRAM", "good"
     if gb <= 22:
@@ -2074,6 +2148,8 @@ def hf_repo_files(repo: str, kind: str = "model"):
     if code != 200 or not isinstance(data, list):
         raise RuntimeError((data or {}).get("error") or f"HF HTTP {code}")
     files = []
+    gpu_list = gpu_info()
+    gpu = gpu_list[0] if gpu_list else {}
     for item in data:
         if not isinstance(item, dict) or item.get("type") != "file":
             continue
@@ -2092,13 +2168,13 @@ def hf_repo_files(repo: str, kind: str = "model"):
             quant = "fp32" if "fp32" in name.lower() else (
                 "fp8" if "fp8" in name.lower() else "fp16"
             )
-            fit, fit_label, fit_class = hf_fit(size)
+            fit, fit_label, fit_class = hf_fit(size, gpu)
             recommended = size <= 8 * 1024 ** 3
             split = False
         else:
             if not path.lower().endswith(".gguf"):
                 continue
-            fit, fit_label, fit_class = hf_fit(size)
+            fit, fit_label, fit_class = hf_fit(size, gpu)
             split = bool(re.search(r"-\d{5}-of-\d{5}\.gguf$", name, re.I))
             quant = _hf_quant(path)
             recommended = quant == "Q4_K_M"
@@ -2121,8 +2197,14 @@ def hf_repo_files(repo: str, kind: str = "model"):
         "repo": repo,
         "url": f"{HF_HOST}/{repo}",
         "files": files,
-        "gpu_total_gib": round(
-            float((gpu_info() or [{}])[0].get("mem_total") or 0) / 1024, 2
+        "gpu_total_gib": round(float(gpu.get("mem_total") or 0) / 1024, 2),
+        "gpu_free_gib": round(
+            float(
+                gpu.get("mem_free")
+                if gpu.get("mem_free") is not None
+                else max(0.0, float(gpu.get("mem_total") or 0) - float(gpu.get("mem_used") or 0))
+            ) / 1024,
+            2,
         ),
     }
 
@@ -3378,25 +3460,26 @@ def disk_info():
 
 
 def mem_info():
-    info = {}
-    try:
-        with open("/proc/meminfo", "r", encoding="utf-8") as f:
-            for line in f:
-                key, _, rest = line.partition(":")
-                info[key] = int(rest.strip().split()[0]) * 1024
-    except Exception:
+    """Accurate RAM from /proc/meminfo (same numbers as `free -b`).
+
+    Extra bytes/GiB fields are additive so older UI code keeps working.
+    """
+    snap = core.meminfo_snapshot()
+    if not snap.get("total"):
         return {}
-    total = info.get("MemTotal", 0)
-    avail = info.get("MemAvailable", 0)
-    swap_total = info.get("SwapTotal", 0)
-    swap_free = info.get("SwapFree", 0)
+    total = snap["total"]
+    avail = snap["available"]
+    swap_total = snap["swap_total"]
+    swap_free = snap["swap_free"]
     return {
-        "total": total,
-        "used": total - avail,
-        "available": avail,
-        "percent": round((total - avail) / total * 100, 1) if total else 0,
-        "swap_total": swap_total,
-        "swap_used": swap_total - swap_free,
+        **snap,
+        "total_gib": round(total / (1024 ** 3), 2),
+        "used_gib": round(max(0, total - avail) / (1024 ** 3), 2),
+        "available_gib": round(avail / (1024 ** 3), 2),
+        "free_gib": round(snap["free"] / (1024 ** 3), 2),
+        "swap_total_gib": round(swap_total / (1024 ** 3), 2),
+        "swap_used_gib": round(snap["swap_used"] / (1024 ** 3), 2),
+        "swap_free_gib": round(swap_free / (1024 ** 3), 2),
     }
 
 
@@ -3435,6 +3518,7 @@ def gpu_info():
         "utilization.gpu",
         "memory.used",
         "memory.total",
+        "memory.free",
         "temperature.gpu",
         "power.draw",
         "power.limit",
@@ -3463,17 +3547,26 @@ def gpu_info():
             except Exception:
                 return None
 
+        mem_used = num(parts[3])
+        mem_total = num(parts[4])
+        mem_free = num(parts[5])
+        if mem_free is None and mem_used is not None and mem_total is not None:
+            mem_free = max(0.0, mem_total - mem_used)
         gpus.append(
             {
                 "index": int(num(parts[0]) or 0),
                 "name": parts[1],
                 "util": num(parts[2]),
-                "mem_used": num(parts[3]),
-                "mem_total": num(parts[4]),
-                "temp": num(parts[5]),
-                "power": num(parts[6]),
-                "power_limit": num(parts[7]),
-                "fan": num(parts[8]),
+                "mem_used": mem_used,
+                "mem_total": mem_total,
+                "mem_free": mem_free,
+                "mem_used_gib": round(mem_used / 1024, 2) if mem_used is not None else None,
+                "mem_total_gib": round(mem_total / 1024, 2) if mem_total is not None else None,
+                "mem_free_gib": round(mem_free / 1024, 2) if mem_free is not None else None,
+                "temp": num(parts[6]),
+                "power": num(parts[7]),
+                "power_limit": num(parts[8]),
+                "fan": num(parts[9]),
             }
         )
     return gpus
@@ -3503,6 +3596,24 @@ def tail_logs(lines: int = 200):
         "lines": all_lines,
         "source": "llama-swap",
     }
+
+
+def log_store_query(qs: dict) -> dict:
+    """Shared query parser for /api/logs/stream, /api/logs?category=..."""
+    cat = str((qs.get("category", ["system"])[0] or "system")).strip().lower()
+    if cat != "all" and cat not in core.LOG_CATEGORIES:
+        cat = "system"
+    try:
+        lines = int(qs.get("lines", ["200"])[0])
+    except Exception:
+        lines = 200
+    lines = max(1, min(2000, lines))
+    level = str(qs.get("level", [""])[0] or "").strip().upper()[:16] or None
+    q = str(qs.get("q", [""])[0] or "").strip()[:200] or None
+    out = LOG_STORE.tail(cat, lines, level, q)
+    out["source"] = "dashboard-log-store"
+    out["categories"] = list(core.LOG_CATEGORIES)
+    return out
 
 
 def build_status():
@@ -5794,6 +5905,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
+        api_log_request("GET", path)
 
         # ---- first-run / incomplete-setup gate --------------------------
         if setup_required():
@@ -6108,7 +6220,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(500, {"ok": False, "error": str(e)})
         elif path == "/api/settings/system":
             self.send_json(200, system_settings())
+        elif path == "/api/logs/categories":
+            self.send_json(200, {**LOG_STORE.stats(), "categories_list": list(core.LOG_CATEGORIES)})
+        elif path in ("/api/logs/stream", "/api/logs/tail"):
+            self.send_json(200, log_store_query(qs))
         elif path == "/api/logs":
+            if "category" in qs:
+                self.send_json(200, log_store_query(qs))
+                return
             try:
                 lines = int(qs.get("lines", ["200"])[0])
             except ValueError:
@@ -6183,6 +6302,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
+        api_log_request("POST", path)
 
         if path == "/api/setup/status":
             self.handle_setup_status()
@@ -6419,6 +6539,10 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif path == "/api/images/sync-openwebui":
             self.handle_sync_openwebui_images()
+        elif path == "/api/logs/prune":
+            res = LOG_STORE.prune()
+            log_event("system", f"logs pruned: removed={res.get('removed', 0)}")
+            self.send_json(200, {"ok": True, **res, **LOG_STORE.stats()})
         elif path == "/api/rgb":
             self.handle_rgb(body)
         elif path == "/api/keys":
@@ -6653,6 +6777,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif data.get("raw"):
                     err = str(data.get("raw"))[:500]
             err = (err or f"llama-swap HTTP {code}")[:500]
+            log_event("model", f"load failed model={model} status={code} error={err[:200]}", "ERROR")
             self.send_json(
                 502,
                 {
@@ -6667,6 +6792,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         _rcode, running, _raw = llama_running(timeout=5)
         invalidate_status_cache()
+        log_event("model", f"loaded model={model} elapsed={elapsed}s")
         # Record the automatic load probe with internal=true; aggregate_usage
         # excludes it from Requests/Tokens/tok-s/Usage UI.
         try:
@@ -7442,10 +7568,12 @@ def main():
     load_gateway_state()
     load_presets()
     _hf_load_jobs()
+    log_event("system", f"dashboard starting on {BIND}:{PORT} (log_dir={LOG_DIR})")
     threading.Thread(target=idle_watchdog, daemon=True).start()
     os.chdir(STATIC)
     httpd = ThreadingHTTPServer((BIND, PORT), Handler)
     httpd.daemon_threads = True
+    log_event("system", f"dashboard listening on http://{BIND}:{PORT}")
     print(f"Local AI Dashboard (llama-swap) on http://{BIND}:{PORT}", flush=True)
     try:
         httpd.serve_forever()
