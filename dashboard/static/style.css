@@ -1238,3 +1238,28 @@ textarea.mono, input.mono { font-family: var(--mono); font-size: 12px; }
   .power-stats, .health-stats, .sysops-stats, .delete-ai-stats { grid-template-columns: 1fr 1fr; }
   #deleteAiOptions.adv-checks { grid-template-columns: 1fr; }
 }
+
+/* ---------- optional components (settings) ---------- */
+.components-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px; margin-top: 6px;
+}
+.component-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px;
+  background: rgba(255, 255, 255, .02); min-width: 0;
+}
+.component-head { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 8px; }
+.component-head b { font-size: 13px; }
+.component-card small { font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.component-card .btn { margin-top: 2px; }
+.component-job {
+  margin-top: 12px; border: 1px solid var(--line); border-radius: 12px;
+  padding: 10px 12px; background: rgba(0, 0, 0, .18);
+}
+.component-job-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; }
+.component-job-head b { font-family: var(--mono); }
+.component-job pre { max-height: 260px; overflow: auto; margin: 0; }
+@media (max-width: 820px) {
+  .components-grid { grid-template-columns: 1fr; }
+}

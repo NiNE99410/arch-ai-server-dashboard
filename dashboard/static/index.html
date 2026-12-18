@@ -1356,6 +1356,46 @@
       <p class="hint" id="diskCacheHint"></p>
     </div>
 
+    <div class="panel" id="componentsPanel">
+      <div class="panel-head wrap">
+        <h2>คอมโพเนนต์เสริม <span id="componentsStatusBadge" class="badge">…</span></h2>
+        <div class="toolbar">
+          <label class="check"><input id="componentsDryRun" type="checkbox"> dry-run (ไม่ติดตั้งจริง)</label>
+          <button id="componentsRefreshBtn" class="btn ghost small" type="button">รีเช็คสถานะ</button>
+        </div>
+      </div>
+      <div id="componentsGrid" class="components-grid">
+        <div class="component-card" data-component="ollama">
+          <div class="component-head"><b>Ollama</b><span id="componentBadge-ollama" class="badge">…</span></div>
+          <small id="componentMeta-ollama" class="muted">—</small>
+          <button id="componentInstall-ollama" class="btn small" data-component-install="ollama" type="button">ติดตั้ง</button>
+        </div>
+        <div class="component-card" data-component="openwebui">
+          <div class="component-head"><b>Open WebUI</b><span id="componentBadge-openwebui" class="badge">…</span></div>
+          <small id="componentMeta-openwebui" class="muted">—</small>
+          <button id="componentInstall-openwebui" class="btn small" data-component-install="openwebui" type="button">ติดตั้ง</button>
+        </div>
+        <div class="component-card" data-component="comfyui">
+          <div class="component-head"><b>ComfyUI</b><span id="componentBadge-comfyui" class="badge">…</span></div>
+          <small id="componentMeta-comfyui" class="muted">—</small>
+          <button id="componentInstall-comfyui" class="btn small" data-component-install="comfyui" type="button">ติดตั้ง</button>
+        </div>
+        <div class="component-card" data-component="openrgb">
+          <div class="component-head"><b>OpenRGB</b><span id="componentBadge-openrgb" class="badge">…</span></div>
+          <small id="componentMeta-openrgb" class="muted">—</small>
+          <button id="componentInstall-openrgb" class="btn small" data-component-install="openrgb" type="button">ติดตั้ง</button>
+        </div>
+      </div>
+      <div id="componentsJobBox" class="component-job hidden">
+        <div class="component-job-head">
+          <span>งานติดตั้ง: <b id="componentsJobName">—</b></span>
+          <span id="componentsJobStatus" class="badge">…</span>
+          <button id="componentsJobHide" class="btn ghost small" type="button">ซ่อน</button>
+        </div>
+        <pre id="componentsJobLog" class="logbox small"></pre>
+      </div>
+    </div>
+
     <div class="panel" id="owuiPanel">
       <div class="panel-head wrap">
         <h2>Open WebUI — สร้างรูปภาพ</h2>

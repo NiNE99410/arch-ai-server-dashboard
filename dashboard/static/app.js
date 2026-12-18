@@ -341,6 +341,7 @@
       loadSettings();
       loadSecurity();
       checkOpenRgb();
+      loadComponents();
       loadHealth();
       loadSystemOps(true);
       loadDeleteAiPlan();
@@ -5874,12 +5875,116 @@
       state.components.loaded = true;
       state.components.error = null;
       applyComponentsVisibility();
+      renderComponentsPanel();
       return res;
     } catch (e) {
       state.components.error = e.message;
       return null;
     } finally {
       state.components.busy = false;
+    }
+  }
+
+  const COMPONENT_IDS = ["ollama", "openwebui", "comfyui", "openrgb"];
+
+  function renderComponentsPanel() {
+    if (!state.components.loaded) return;
+    const data = state.components.data || {};
+    const job = state.components.job;
+    let installedCount = 0;
+    for (const cid of COMPONENT_IDS) {
+      const info = data[cid] || {};
+      const badge = $(`componentBadge-${cid}`);
+      const meta = $(`componentMeta-${cid}`);
+      const btn = $(`componentInstall-${cid}`);
+      const installing = !!job && job.component === cid && ["queued", "running"].includes(job.status);
+      const failed = !!job && job.component === cid && job.status === "error";
+      if (info.installed) installedCount++;
+      if (installing) setBadge(badge, "Installing…", "warn");
+      else if (failed && !info.installed) setBadge(badge, "Error", "down");
+      else setBadge(badge, info.installed ? "Installed" : "Not Installed", info.installed ? "up" : "warn");
+      if (meta) {
+        const bits = [];
+        if (info.version) bits.push(String(info.version));
+        if (info.installed) bits.push(info.running ? "ทำงานอยู่" : "หยุดอยู่");
+        else bits.push("ยังไม่ได้ติดตั้ง");
+        meta.textContent = bits.join(" · ");
+      }
+      if (btn) {
+        btn.classList.toggle("hidden", !!info.installed || installing);
+        btn.disabled = installing;
+      }
+    }
+    setBadge($("componentsStatusBadge"), `${installedCount}/4 ติดตั้งแล้ว`, installedCount === 4 ? "up" : "warn");
+  }
+
+  function renderComponentsJob(job) {
+    const box = $("componentsJobBox");
+    if (!box || !job) return;
+    box.classList.remove("hidden");
+    $("componentsJobName").textContent = job.name || job.component || "—";
+    const cls = job.status === "done" ? "up" : job.status === "error" ? "down" : "warn";
+    setBadge($("componentsJobStatus"), `${job.status}${job.dry_run ? " · dry-run" : ""}`, cls);
+    const pre = $("componentsJobLog");
+    if (pre) {
+      pre.textContent = (job.output || []).join("\n") || "…";
+      pre.scrollTop = pre.scrollHeight;
+    }
+  }
+
+  async function pollComponentJob(id) {
+    if (state.components.poll) clearTimeout(state.components.poll);
+    const tick = async () => {
+      try {
+        const res = await api(`/api/components/install/status?id=${encodeURIComponent(id)}`);
+        const job = res.job;
+        state.components.job = job;
+        renderComponentsJob(job);
+        renderComponentsPanel();
+        if (["queued", "running"].includes(job.status)) {
+          state.components.poll = setTimeout(tick, 1500);
+          return;
+        }
+        await loadComponents(true);
+        toast(
+          job.status === "done"
+            ? `ติดตั้ง ${job.name} เสร็จ${job.dry_run ? " (dry-run)" : ""}`
+            : `ติดตั้ง ${job.name} ไม่สำเร็จ`,
+          job.status !== "done",
+        );
+      } catch (e) {
+        state.components.poll = setTimeout(tick, 3000);
+      }
+    };
+    tick();
+  }
+
+  async function startComponentInstall(cid) {
+    const info = componentInfo(cid) || {};
+    const label = info.name || cid;
+    const dry = !!($("componentsDryRun") && $("componentsDryRun").checked);
+    const ok = await uiConfirm({
+      title: `ติดตั้ง ${label}?`,
+      message: dry
+        ? "โหมด dry-run: ระบบจะรันสคริปต์ติดตั้งและแสดงคำสั่ง โดยไม่เปลี่ยนเครื่อง"
+        : "ระบบจะรันสคริปต์ติดตั้งเดิม (scripts/03_ai_backends.sh) เฉพาะคอมโพเนนต์นี้",
+      detail: dry ? undefined : "ต้องมีสิทธิ์ root (sudo แบบไม่ถามรหัสผ่าน) — ถ้าไม่มีให้เปิด dry-run เพื่อตรวจก่อน",
+      confirmText: dry ? "เริ่ม dry-run" : "ติดตั้ง",
+      danger: false,
+    });
+    if (!ok) return;
+    try {
+      const res = await api("/api/components/install", {
+        method: "POST",
+        body: JSON.stringify({ component: cid, confirm: true, dry_run: dry }),
+      });
+      state.components.job = res.job;
+      renderComponentsJob(res.job);
+      renderComponentsPanel();
+      pollComponentJob(res.job.id);
+      toast(`เริ่มติดตั้ง ${label}${dry ? " (dry-run)" : ""}…`);
+    } catch (e) {
+      toast(`เริ่มติดตั้งไม่สำเร็จ: ${e.message}`, true);
     }
   }
 
@@ -7582,6 +7687,15 @@
     });
     $("diskRefreshBtn")?.addEventListener("click", loadDiskOverview);
     $("clearCacheBtn")?.addEventListener("click", clearCacheTemp);
+    $("componentsRefreshBtn")?.addEventListener("click", async () => {
+      await loadComponents(true);
+      toast("อัปเดตสถานะคอมโพเนนต์แล้ว");
+    });
+    $("componentsGrid")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-component-install]");
+      if (btn) startComponentInstall(btn.dataset.componentInstall);
+    });
+    $("componentsJobHide")?.addEventListener("click", () => $("componentsJobBox")?.classList.add("hidden"));
     $("saveOwImages").addEventListener("click", saveOwImageSettings);
     $("syncOwImages").addEventListener("click", async () => { await syncOpenWebUI(); loadOwImageSettings(); loadComfySettings(); });
     $("restartOwuiBtn").addEventListener("click", () => restartService("open-webui"));

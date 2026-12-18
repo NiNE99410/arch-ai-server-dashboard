@@ -286,6 +286,25 @@
     "เลือกสี": "Pick a color",
     "ปิดไฟอัตโนมัติตอนบูต: เปิด": "Turn off lights at boot: on",
 
+    /* --- settings: optional components --- */
+    "คอมโพเนนต์เสริม": "Optional components",
+    "dry-run (ไม่ติดตั้งจริง)": "dry-run (no real install)",
+    "รีเช็คสถานะ": "Recheck status",
+    "ติดตั้ง": "Install",
+    "ซ่อน": "Hide",
+    "ทำงานอยู่": "running",
+    "หยุดอยู่": "stopped",
+    "ยังไม่ได้ติดตั้ง": "not installed",
+    "งานติดตั้ง:": "Install job:",
+    "อัปเดตสถานะคอมโพเนนต์แล้ว": "Component status refreshed",
+    "ระบบจะรันสคริปต์ติดตั้งเดิม (scripts/03_ai_backends.sh) เฉพาะคอมโพเนนต์นี้":
+      "Runs the existing installer stage (scripts/03_ai_backends.sh) for this component only",
+    "ต้องมีสิทธิ์ root (sudo แบบไม่ถามรหัสผ่าน) — ถ้าไม่มีให้เปิด dry-run เพื่อตรวจก่อน":
+      "Requires root (passwordless sudo) — enable dry-run to inspect first if unavailable",
+    "โหมด dry-run: ระบบจะรันสคริปต์ติดตั้งและแสดงคำสั่ง โดยไม่เปลี่ยนเครื่อง":
+      "dry-run mode: runs the installer script and shows the commands without changing the machine",
+    "เริ่ม dry-run": "Start dry-run",
+
     /* --- settings: power --- */
     "ปิด/รีบูตเครื่องนี้อย่างปลอดภัย — ต้องพิมพ์คำยืนยันและติ๊กยืนยัน แล้วยืนยันในหน้าต่าง (modal) อีกครั้ง • ต้องติดตั้ง sudoers จำกัดคำสั่งจาก installer ก่อน":
       "Reboot or power off this machine safely — type the confirmation word, tick the box, then confirm in the dialog. Requires the limited sudoers rules installed by the installer.",
@@ -854,6 +873,14 @@
       function (m) { return m[1] + " · updated " + m[2] + " · samples every " + m[3] + "s · retention " + m[4] + " days" + (m[5] ? " · window " + m[5] + " min" : ""); }],
     [/^(.+) · ไม่มีข้อมูล$/, function (m) { return m[1] + " · no data"; }],
     [/^โหลดข้อมูลการใช้ไฟไม่สำเร็จ: (.+)$/, function (m) { return "Cannot load power usage: " + m[1]; }],
+
+    /* --- optional components --- */
+    [/^(\d+)\/4 ติดตั้งแล้ว$/, function (m) { return m[1] + "/4 installed"; }],
+    [/^ติดตั้ง (.+)\?$/, function (m) { return "Install " + m[1] + "?"; }],
+    [/^เริ่มติดตั้ง (.+?)( \(dry-run\))?…$/, function (m) { return "Starting install of " + m[1] + (m[2] || "") + "…"; }],
+    [/^ติดตั้ง (.+?) เสร็จ( \(dry-run\))?$/, function (m) { return m[1] + " installed" + (m[2] || ""); }],
+    [/^ติดตั้ง (.+?) ไม่สำเร็จ$/, function (m) { return m[1] + " install failed"; }],
+    [/^เริ่มติดตั้งไม่สำเร็จ: (.+)$/, function (m) { return "Cannot start install: " + m[1]; }],
 
     /* --- health monitor --- */
     [/^บริการ (.+?) · (.+?) · ตรวจทุก (.+?) วิ · เกณฑ์ (.+?) ครั้ง · cooldown (.+?) วิ$/,
