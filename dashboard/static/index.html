@@ -1704,6 +1704,10 @@
     <form id="loadForm">
       <input id="loadModelKey" type="hidden">
       <div id="loadInfo" class="loaded-list"><p class="muted">…</p></div>
+      <div id="loadStatusBanner" class="status-banner hidden" role="status" aria-live="polite">
+        <span id="loadStatusBadge" class="badge">—</span>
+        <span id="loadStatusText" class="status-banner-text"></span>
+      </div>
 
       <h3>ตั้งค่าการโหลดโมเดลนี้</h3>
       <p class="hint">ค่าที่บันทึกไว้จะถูกเก็บแยกต่อโมเดลและเขียนลง config ของ llama-swap ก่อนโหลด (context/flags ใช้กับทุกช่องทาง รวมถึง Open WebUI/API ด้วย) — เปิดหน้าตั้งค่าโมเดลเพื่อแก้ค่าขั้นสูงทั้งหมดได้</p>

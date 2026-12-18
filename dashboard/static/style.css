@@ -789,6 +789,20 @@ body.chat-active main { display: flex; flex-direction: column; flex: 1; min-heig
   font-family: var(--mono); font-size: 11px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
 }
 .logbox.small { max-height: 260px; }
+.logbox .load-log-line { white-space: pre-wrap; word-break: break-word; }
+.status-banner {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin: 10px 0 0; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 12px;
+  background: rgba(255,255,255,.035);
+  font-size: 12px; line-height: 1.45;
+}
+.status-banner .badge { flex: 0 0 auto; }
+.status-banner-text { min-width: 0; flex: 1 1 200px; color: var(--text); word-break: break-word; }
+.status-banner.starting, .status-banner.stopping { border-color: rgba(251, 191, 36, .38); background: rgba(251, 191, 36, .07); }
+.status-banner.running { border-color: rgba(52, 211, 153, .38); background: rgba(52, 211, 153, .07); }
+.status-banner.stopped { border-color: var(--line-strong); background: rgba(255,255,255,.03); }
+.status-banner.error { border-color: rgba(251, 113, 133, .42); background: rgba(251, 113, 133, .08); }
 
 /* ---------- settings ---------- */
 .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }

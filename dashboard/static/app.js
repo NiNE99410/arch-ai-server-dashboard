@@ -787,9 +787,14 @@
   // ------------------------------------------------------------------ unload / abort
   async function unloadAllModels(skipConfirm = false) {
     const loadedCount = (state.status?.llama_swap?.loaded || []).length;
-    if (!skipConfirm && loadedCount && !(await uiConfirm({
-      title: `Unload ${loadedCount} model${loadedCount === 1 ? "" : "s"}?`,
-      message: "โมเดลที่โหลดอยู่จะถูก unload และคืน VRAM ให้ระบบ",
+    const strataRunning = !!(state.status?.strata?.running || state.models.some((m) => m.strata_running));
+    if (!skipConfirm && (loadedCount || strataRunning) && !(await uiConfirm({
+      title: strataRunning
+        ? `Unload ${loadedCount} model${loadedCount === 1 ? "" : "s"} and stop Strata?`
+        : `Unload ${loadedCount} model${loadedCount === 1 ? "" : "s"}?`,
+      message: strataRunning
+        ? "โมเดลที่โหลดอยู่จะถูก unload และคืน VRAM ให้ระบบ — รวมถึงหยุด Strata ที่ Dashboard ดูแลอยู่ (Strata ภายนอกจะไม่ถูกหยุด)"
+        : "โมเดลที่โหลดอยู่จะถูก unload และคืน VRAM ให้ระบบ",
       confirmText: "Unload",
       danger: false,
     }))) return;
@@ -797,7 +802,10 @@
     try {
       const res = await api("/api/unload-all", { method: "POST", body: "{}" });
       const vr = res.gpu?.[0]?.mem_used;
-      toast(res.ok ? `คืน VRAM แล้ว · unload ${res.unloaded} โมเดล${vr != null ? ` · GPU ${Number(vr).toFixed(0)} MiB` : ""}` : `Unload ไม่สำเร็จ: ${(res.errors || []).join(", ") || res.error || ""}`, !res.ok);
+      const strataStopped = !!(res.strata?.stopped || res.strata_stopped);
+      toast(res.ok
+        ? `คืน VRAM แล้ว · unload ${res.unloaded} โมเดล${strataStopped ? " · หยุด Strata แล้ว" : ""}${vr != null ? ` · GPU ${Number(vr).toFixed(0)} MiB` : ""}`
+        : `Unload ไม่สำเร็จ: ${(res.errors || []).join(", ") || res.error || ""}`, !res.ok);
       state.signatures.loaded = "";
       await Promise.all([refreshStatus(), refreshModels()]);
     } catch (e) {
@@ -880,14 +888,18 @@
     $("chatSystem").value = p.system_prompt || "";
     if (p.reasoning) $("chatReasoning").value = p.reasoning;
     state.chat.lastResponseId = null;
-    toast(`กำลังโหลด ${p.model} ผ่าน llama-swap…`);
+    const pm = modelByKey(p.model) || {};
+    toast(pm.backend === "strata"
+      ? `กำลังเริ่ม Strata สำหรับ ${p.model} — หยุดโมเดลใน llama-swap ก่อนแล้วเริ่มเซิร์ฟเวอร์แยกพอร์ต`
+      : `กำลังโหลด ${p.model} ผ่าน llama-swap…`);
     try {
       const res = await api("/api/load", {
         method: "POST",
         body: JSON.stringify({ model: p.model }),
       });
       const secs = res.elapsed_seconds ?? res.load_time_seconds;
-      toast(`โหลด ${p.model} แล้ว${secs != null ? ` · ${Number(secs).toFixed(1)} s` : ""}`);
+      const portBits = res.backend === "strata" && res.port != null ? ` · Strata port ${res.port}` : "";
+      toast(`โหลด ${p.model} แล้ว${secs != null ? ` · ${Number(secs).toFixed(1)} s` : ""}${portBits}`);
       try { localStorage.setItem("lmstudio.model", p.model); } catch {}
       state.signatures.loaded = "";
       await Promise.all([refreshStatus(), refreshModels()]);
@@ -1116,7 +1128,16 @@
       nm.textContent = m.display_name || m.key;
       const sub = document.createElement("div");
       sub.className = "model-sub";
-      sub.textContent = `${m.key}${m.backend === "strata" ? ` · Strata backend · port ${m.strata_port ?? "—"}` : ""}`;
+      const subBits = [m.key];
+      if (m.backend === "strata") {
+        subBits.push("Strata backend");
+        subBits.push(`port ${m.strata_effective_port ?? m.strata_port ?? "—"}`);
+        if (m.strata_pid != null) subBits.push(`PID ${m.strata_pid}`);
+        if (m.strata_external) subBits.push("external");
+        else if (m.strata_managed) subBits.push("managed");
+        if (m.strata_fallback_port != null) subBits.push(`fallback ${m.strata_fallback_port}`);
+      }
+      sub.textContent = subBits.join(" · ");
       tdName.append(nm, sub);
 
       const tdType = document.createElement("td");
@@ -1144,24 +1165,61 @@
 
       const tdState = document.createElement("td");
       if (loaded) {
-        const cfg = m.loaded_instances[0].config || {};
+        const inst = m.loaded_instances[0] || {};
+        const cfg = inst.config || {};
+        const isStrataLoaded = cfg.backend === "strata" || !!cfg.strata;
         const pill = document.createElement("span");
         pill.className = "pill loaded";
-        pill.textContent = "loaded";
+        pill.textContent = isStrataLoaded ? "Strata" : "loaded";
         const detail = document.createElement("div");
         detail.className = "ctx";
-        detail.textContent = `ctx ${fmtNum(cfg.context_length)} · ${cfg.flags || "llama-swap"}`;
+        if (isStrataLoaded) {
+          const sPort = cfg.port ?? m.strata_effective_port ?? m.strata_port ?? "—";
+          const sPid = cfg.pid ?? m.strata_pid;
+          const parts = [
+            `ctx ${fmtNum(cfg.context_length ?? m.strata_context_length)}`,
+            `Strata port ${sPort}`,
+          ];
+          if (sPid != null) parts.push(`PID ${sPid}`);
+          if (m.strata_external) parts.push("external");
+          else if (m.strata_managed) parts.push("managed");
+          if (m.strata_fallback_port != null) parts.push(`fallback ${m.strata_fallback_port}`);
+          if (m.loaded_instances.length > 1) parts.push("llama-swap");
+          detail.textContent = parts.join(" · ");
+        } else {
+          detail.textContent = `ctx ${fmtNum(cfg.context_length)} · ${cfg.flags || "llama-swap"}`;
+        }
         tdState.append(pill, detail);
       } else {
         const pill = document.createElement("span");
         pill.className = "pill";
-        pill.textContent = "not loaded";
+        if (m.backend === "strata") {
+          const st = strataStateLabel(m);
+          const cls = st === "ผิดพลาด" ? "down" : (st === "กำลังทำงาน" ? "up" : "warn");
+          pill.textContent = st;
+          pill.classList.add(cls);
+        } else {
+          pill.textContent = "not loaded";
+        }
         tdState.appendChild(pill);
-        if (m.load_customized) {
+        const detailBits = [];
+        if (m.load_customized) detailBits.push(`ctx ${fmtNum(m.context_length)} · custom`);
+        if (m.backend === "strata") {
+          const p = m.strata_effective_port ?? m.strata_port;
+          if (p != null) detailBits.push(`port ${p}`);
+          if (m.strata_fallback_port != null) detailBits.push(`fallback ${m.strata_fallback_port}`);
+        }
+        if (detailBits.length) {
           const detail = document.createElement("div");
           detail.className = "ctx";
-          detail.textContent = `ctx ${fmtNum(m.context_length)} · custom`;
+          detail.textContent = detailBits.join(" · ");
           tdState.appendChild(detail);
+        }
+        if (m.backend === "strata" && m.strata_error) {
+          const err = document.createElement("div");
+          err.className = "ctx error-text";
+          err.textContent = String(m.strata_error);
+          tdState.appendChild(err);
         }
       }
 
@@ -1252,8 +1310,20 @@
 
   async function unloadModel(instanceId) {
     try {
-      await api("/api/unload", { method: "POST", body: JSON.stringify({ instance_id: instanceId }) });
-      toast(`Unloaded ${instanceId}`);
+      const res = await api("/api/unload", { method: "POST", body: JSON.stringify({ instance_id: instanceId }) });
+      if (res && res.backend === "strata") {
+        const portBits = res.port != null ? ` · port ${res.port}` : "";
+        const msg = res.stopped
+          ? `หยุด Strata แล้ว · ${res.model || instanceId}${portBits}`
+          : (res.note || (res.external
+              ? "Strata ที่รันอยู่เป็นโปรเซสภายนอก — Dashboard จะไม่หยุดให้"
+              : (res.already_stopped || res.skipped ? "Strata หยุดอยู่แล้ว" : "ข้ามการหยุด Strata")));
+        toast(msg, !res.ok);
+      } else if (res && res.strata_stop && res.strata_stop.stopped) {
+        toast(`Unloaded ${instanceId} · หยุด Strata แล้ว`);
+      } else {
+        toast(`Unloaded ${instanceId}`);
+      }
       state.signatures.loaded = "";
       await Promise.all([refreshModels(), refreshStatus()]);
     } catch (e) {
@@ -1608,10 +1678,96 @@
     });
   }
 
+  function setLoadBanner(stateName, text, badgeText) {
+    const box = $("loadStatusBanner");
+    const badge = $("loadStatusBadge");
+    const txt = $("loadStatusText");
+    if (!box || !badge || !txt) return;
+    const table = {
+      starting: { label: "กำลังเริ่ม...", cls: "warn" },
+      running: { label: "กำลังทำงาน", cls: "up" },
+      stopping: { label: "กำลังหยุด...", cls: "warn" },
+      stopped: { label: "หยุดแล้ว", cls: "" },
+      error: { label: "ผิดพลาด", cls: "down" },
+    };
+    const key = Object.prototype.hasOwnProperty.call(table, stateName) ? stateName : "stopped";
+    const meta = table[key];
+    box.classList.remove("hidden", "starting", "running", "stopping", "stopped", "error");
+    box.classList.add(key);
+    setBadge(badge, badgeText || meta.label, meta.cls);
+    txt.textContent = text || "";
+    box.classList.remove("hidden");
+  }
+
+  function setLoadResultLines(lines) {
+    const out = $("loadResult");
+    if (!out) return;
+    out.textContent = "";
+    const clean = (Array.isArray(lines) ? lines : [lines])
+      .map((x) => String(x == null ? "" : x))
+      .filter((x) => x.trim());
+    for (const line of clean) {
+      const row = document.createElement("div");
+      row.className = "load-log-line";
+      row.textContent = line;
+      out.appendChild(row);
+    }
+    out.classList.toggle("hidden", !clean.length);
+    out.scrollTop = out.scrollHeight;
+  }
+
+  function loadResultDetailLines(payload) {
+    const p = payload && typeof payload === "object" ? payload : {};
+    const lines = [];
+    if (p.port != null) {
+      let portLine = `Port: ${p.port}`;
+      if (p.configured_port != null && String(p.configured_port) !== String(p.port)) {
+        portLine += ` (configured ${p.configured_port})`;
+      }
+      if (p.fallback_port != null) portLine += ` · fallback ${p.fallback_port}`;
+      lines.push(portLine);
+    }
+    if (p.url) lines.push(`URL: ${p.url}`);
+    if (p.pid != null) lines.push(`PID: ${p.pid}`);
+    if (p.profile) lines.push(`Profile: ${p.profile}`);
+    if (p.context_length != null) lines.push(`Context: ${fmtNum(p.context_length)}`);
+    if (p.external) lines.push("External Strata process — not managed by Dashboard");
+    else if (p.managed) lines.push("Managed by Dashboard");
+    if (p.note) lines.push(p.note);
+    if (p.command) lines.push(`Command: ${p.command}`);
+    const logs = Array.isArray(p.log_tail) ? p.log_tail : (p.runtime && Array.isArray(p.runtime.log_tail) ? p.runtime.log_tail : []);
+    if (logs.length) {
+      lines.push("Log:");
+      for (const l of logs.slice(-20)) lines.push(String(l));
+    }
+    return lines;
+  }
+
   function resetLoadResult() {
     const out = $("loadResult");
     out.classList.add("hidden");
     out.textContent = "";
+    const box = $("loadStatusBanner");
+    if (box) {
+      box.classList.add("hidden");
+      box.classList.remove("starting", "running", "stopping", "stopped", "error");
+    }
+    const badge = $("loadStatusBadge");
+    if (badge) setBadge(badge, "—", "");
+    const txt = $("loadStatusText");
+    if (txt) txt.textContent = "";
+  }
+
+  function strataStateLabel(m) {
+    if (!m) return "หยุดอยู่";
+    if (!m.strata_installed) return "ยังไม่ได้ติดตั้ง";
+    const st = String(m.strata_state || "").toLowerCase();
+    if (st === "starting") return "กำลังเริ่ม...";
+    if (st === "stopping") return "กำลังหยุด...";
+    if (st === "error") return "ผิดพลาด";
+    if (st === "running" || m.strata_running) return "กำลังทำงาน";
+    if (st === "stopped") return "หยุดแล้ว";
+    return "หยุดอยู่";
   }
 
   function openLoadModal(model) {
@@ -1631,15 +1787,28 @@
     box.textContent = "";
     const maxCtx = Number(model.max_context_length) || Number(effective.context_length) || 0;
     const customized = Object.keys(stored).length > 0;
-    for (const [label, value] of [
+    const backendLabel = model.backend === "strata" ? "Strata" : "llama-swap";
+    const infoRows = [
       ["Model key", model.key],
+      ["Backend", backendLabel],
       ["Params / quant", [model.params_string, model.quantization?.name].filter(Boolean).join(" · ") || "—"],
       ["Size on disk", fmtBytes(model.size_bytes)],
       ["Context (ใช้ / สูงสุด)", `${fmtNum(effective.context_length)} / ${fmtNum(maxCtx || effective.context_length)}`],
       ["Flags (llama-swap)", loadFlagsPreview(effective)],
       ["สถานะค่าโหลด", customized ? "ตั้งค่าเองบางค่า (override)" : "ค่าเริ่มต้นของระบบ"],
       ["Path", model.path || model.link_path || "—"],
-    ]) {
+    ];
+    if (model.backend === "strata") {
+      const effPort = model.strata_effective_port ?? model.strata_port ?? "—";
+      infoRows.push(["Strata state", strataStateLabel(model)]);
+      infoRows.push(["Strata port", `${effPort}${model.strata_fallback_port != null ? ` (fallback ${model.strata_fallback_port})` : ""}`]);
+      if (model.strata_pid != null) infoRows.push(["Strata PID", String(model.strata_pid)]);
+      if (model.strata_url) infoRows.push(["Strata URL", String(model.strata_url)]);
+      if (model.strata_managed) infoRows.push(["Strata manager", "Dashboard"]);
+      else if (model.strata_external) infoRows.push(["Strata manager", "external"]);
+      if (model.strata_error) infoRows.push(["Strata error", String(model.strata_error)]);
+    }
+    for (const [label, value] of infoRows) {
       box.appendChild(kv(label, value));
     }
     resetLoadResult();
@@ -1842,6 +2011,15 @@
       toast(e.message, true);
       return;
     }
+    const modelMeta = modelByKey(model) || {};
+    const isStrata = modelMeta.backend === "strata";
+    resetLoadResult();
+    setLoadBanner(
+      "starting",
+      isStrata
+        ? `กำลังเริ่ม Strata สำหรับ ${model} — หยุดโมเดลใน llama-swap ก่อนแล้วเริ่มเซิร์ฟเวอร์แยกพอร์ต`
+        : `กำลังเริ่มโหลด ${model} ผ่าน llama-swap`
+    );
     $("loadSubmit").disabled = true;
     $("loadSubmit").textContent = "Saving…";
     let savedSettings = false;
@@ -1880,26 +2058,57 @@
       $("loadSubmit").textContent = "Loading…";
       const res = await api("/api/load", { method: "POST", body: JSON.stringify({ model }) });
       const secs = res.elapsed_seconds ?? res.load_time_seconds;
-      const msg = res.ok
-        ? `Loaded ${model}${secs != null ? ` in ${Number(secs).toFixed(2)} s` : ""}${savedSettings ? " · บันทึกค่าโหลดใหม่แล้ว" : ""}`
-        : `Load response: ${JSON.stringify(res).slice(0, 500)}`;
-      toast(msg, !res.ok);
-      const out = $("loadResult");
-      out.textContent = JSON.stringify(res, null, 2);
-      out.classList.remove("hidden");
+      if (res && res.ok === false) {
+        const errMsg = res.error || "เริ่ม Strata ไม่สำเร็จ";
+        setLoadBanner("error", errMsg);
+        setLoadResultLines([errMsg, ...loadResultDetailLines(res)]);
+        toast(errMsg, true);
+        state.signatures.loaded = "";
+        await Promise.all([refreshModels(), refreshStatus()]);
+        return;
+      }
+      const msg = `Loaded ${model}${secs != null ? ` in ${Number(secs).toFixed(2)} s` : ""}${savedSettings ? " · บันทึกค่าโหลดใหม่แล้ว" : ""}`;
+      const resultLines = [];
+      if (res.backend === "strata") {
+        const running = res.running !== false && res.state === "running";
+        const port = res.port ?? res.configured_port ?? "—";
+        const bits = [`Strata`, model, `port ${port}`];
+        if (res.pid != null) bits.push(`PID ${res.pid}`);
+        if (res.external) bits.push("external");
+        else if (res.managed) bits.push("managed");
+        if (res.fallback_port != null) bits.push(`fallback port ${res.fallback_port}`);
+        if (res.started === false && res.already_running) bits.push("already running");
+        const summary = bits.join(" · ");
+        setLoadBanner(running ? "running" : "error", summary);
+        resultLines.push(summary);
+        resultLines.push(...loadResultDetailLines(res));
+        if (res.context_length != null && !resultLines.some((x) => x.startsWith("Context:"))) {
+          resultLines.push(`Context: ${fmtNum(res.context_length)}`);
+        }
+      } else {
+        setLoadBanner("running", `llama-swap · ${model} · port ${res.port ?? "1234"}`);
+        resultLines.push(`Loaded ${model}${secs != null ? ` in ${Number(secs).toFixed(2)} s` : ""}`);
+        resultLines.push(`Method: ${res.method || "llama-swap-auto-load"}`);
+        if (Array.isArray(res.running) && res.running.length) {
+          resultLines.push(`Running instances: ${res.running.length}`);
+        }
+      }
+      setLoadResultLines(resultLines);
+      toast(msg, false);
       state.signatures.loaded = "";
       await Promise.all([refreshModels(), refreshStatus()]);
-      if (res.ok) {
-        try { localStorage.setItem("lmstudio.model", model); } catch {}
-        closeLoadModal();
-      }
+      try { localStorage.setItem("lmstudio.model", model); } catch {}
+      closeLoadModal();
     } catch (e) {
-      toast(`Load failed: ${e.message}`, true);
-      const out = $("loadResult");
-      if (out) {
-        out.textContent = e.message;
-        out.classList.remove("hidden");
-      }
+      const body = e && e.body && typeof e.body === "object" ? e.body : {};
+      const errMsg = body.error || e.message || "Load failed";
+      setLoadBanner("error", errMsg);
+      setLoadResultLines([errMsg, ...loadResultDetailLines(body)]);
+      toast(`Load failed: ${errMsg}`, true);
+      try {
+        state.signatures.loaded = "";
+        await Promise.all([refreshModels(), refreshStatus()]);
+      } catch {}
     } finally {
       $("loadSubmit").disabled = false;
       $("loadSubmit").textContent = "Load now";
@@ -2116,7 +2325,6 @@
     const sel = $("msBackend");
     if (!sel) return;
     const caps = (state.msBackend && state.msBackend.caps) || {};
-    const arch = caps.architecture || "";
     const supported = !!caps.strata_supported;
     const installed = !!caps.strata_installed;
     const available = !!caps.strata_available;
@@ -2128,7 +2336,7 @@
     if (archEl) {
       const archs = (caps.supported_architectures || []).join(", ") || "—";
       archEl.textContent = supported ? "Strata: Supported" : "Strata: Unsupported";
-      archEl.title = `สถาปัตยกรรม: ${arch || "ไม่ทราบ"} · รองรับ: ${archs}`;
+      archEl.title = `สถาปัตยกรรม: ${caps.architecture || "ไม่ทราบ"} · รองรับ: ${archs}`;
       archEl.classList.remove("hidden", "up", "warn");
       archEl.classList.add(supported ? "up" : "warn");
     }
@@ -2137,11 +2345,14 @@
     const portInput = $("msStrataPort");
     const portRaw = portInput ? portInput.value.trim() : "";
     const portForPlan = portRaw || String(caps.strata_default_port || caps.strata_port || 8080);
-    const baseUrl = String(caps.strata_url || "").replace(/:\d+$/, `:${portForPlan}`);
+    const effectivePort = caps.strata_effective_port ?? portForPlan;
+    const baseUrl = running && caps.strata_url
+      ? String(caps.strata_url)
+      : String(caps.strata_url || "http://127.0.0.1:8080").replace(/:\d+$/, `:${portForPlan}`);
     const plan = caps.strata_plan && typeof caps.strata_plan === "object" ? caps.strata_plan : {};
-    let cmd = plan.command || "";
+    let cmd = caps.strata_command || plan.command || "";
     if (!cmd && Array.isArray(plan.argv)) cmd = plan.argv.join(" ");
-    if (cmd && /^\d+$/.test(portForPlan)) cmd = cmd.replace(/--port\s+\d+/, `--port ${portForPlan}`);
+    if (cmd && !running && /^\d+$/.test(portForPlan)) cmd = cmd.replace(/--port\s+\d+/, `--port ${portForPlan}`);
     const hintEl = $("msBackendHint");
     if (hintEl) {
       hintEl.classList.toggle("hidden", !supported);
@@ -2150,11 +2361,18 @@
       } else if (!installed) {
         hintEl.textContent = "ยังไม่ได้ติดตั้ง Strata — ติดตั้งได้จากแผง Components หรือ ./install.sh --with-strata";
       } else if (backend === "strata" && !running) {
-        hintEl.textContent = `Strata ยังไม่ทำงานที่ ${baseUrl || "?"} — เริ่มด้วยคำสั่งด้านล่าง (แยกพอร์ตจาก llama-swap)`;
+        hintEl.textContent = caps.strata_error
+          ? String(caps.strata_error)
+          : `Strata ยังไม่ทำงานที่ ${baseUrl || "?"} — เริ่มด้วยคำสั่งด้านล่าง (แยกพอร์ตจาก llama-swap)`;
       } else if (backend === "strata") {
-        hintEl.textContent = `Strata ทำงานอยู่ที่ ${baseUrl || "?"} — แชทของโมเดลนี้จะส่งไป Strata โดยไม่โหลดผ่าน llama-swap`;
+        const meta = [];
+        if (caps.strata_external) meta.push("external");
+        else if (caps.strata_managed) meta.push("managed");
+        if (caps.strata_pid != null) meta.push(`PID ${caps.strata_pid}`);
+        if (caps.strata_fallback_port != null) meta.push(`fallback port ${caps.strata_fallback_port}`);
+        hintEl.textContent = `Strata ทำงานอยู่ที่ ${baseUrl || "?"} — แชทของโมเดลนี้จะส่งไป Strata โดยไม่โหลดผ่าน llama-swap${meta.length ? ` · ${meta.join(" · ")}` : ""}`;
       } else {
-        hintEl.textContent = `Strata พร้อมใช้งาน (พอร์ตแยก ${portForPlan}) — เลือก Strata เพื่อใช้ backend นี้`;
+        hintEl.textContent = `Strata พร้อมใช้งาน (พอร์ตแยก ${effectivePort}) — เลือก Strata เพื่อใช้ backend นี้`;
       }
     }
     const planEl = $("msBackendPlan");
@@ -2597,10 +2815,21 @@
     const sub = $("chatBackendSub");
     const key = ($("chatModel") && $("chatModel").value) || ($("chatModelQuick") && $("chatModelQuick").value) || "";
     const m = modelByKey(key);
+    const statusStrata = (state.status && state.status.strata) || null;
     if (sub) {
       if (m && m.backend === "strata") {
-        const status = !m.strata_installed ? "ยังไม่ได้ติดตั้ง" : (m.strata_running ? "ทำงานอยู่" : "หยุดอยู่");
-        sub.textContent = `Strata · แยกพอร์ต ${m.strata_port ?? "—"} · ${status}`;
+        const installed = m.strata_installed ?? (statusStrata ? statusStrata.installed : false);
+        const running = m.strata_running ?? (statusStrata ? statusStrata.running : false);
+        const port = m.strata_effective_port ?? m.strata_port ?? (statusStrata ? statusStrata.port : null) ?? "—";
+        const stateName = m.strata_state ?? (statusStrata ? statusStrata.state : "");
+        const synthetic = { strata_installed: installed, strata_running: running, strata_state: stateName };
+        const status = strataStateLabel(synthetic);
+        const extra = [];
+        if (m.strata_pid != null) extra.push(`PID ${m.strata_pid}`);
+        if (m.strata_external) extra.push("external");
+        else if (m.strata_managed) extra.push("managed");
+        if (m.strata_fallback_port != null) extra.push(`fallback ${m.strata_fallback_port}`);
+        sub.textContent = `Strata · แยกพอร์ต ${port} · ${status}${extra.length ? ` · ${extra.join(" · ")}` : ""}`;
       } else {
         sub.textContent = "llama-swap · โหลดทีละโมเดลและคืน VRAM อัตโนมัติ";
       }
@@ -3382,8 +3611,16 @@
     $("chatPhase").textContent = chatBackend === "strata"
       ? "starting (Strata backend)…"
       : "starting (llama-swap auto-load)…";
+    const chatStrata = chatBackend === "strata"
+      ? (state.status?.strata || {})
+      : {};
+    const chatStrataPort = chatModelMeta.strata_effective_port ?? chatModelMeta.strata_port ?? chatStrata.port ?? "—";
     $("statLoad").textContent = chatBackend === "strata"
-      ? (chatModelMeta.strata_running ? "strata…" : "strata offline…")
+      ? ((chatModelMeta.strata_state ?? chatStrata.state) === "error"
+          ? "strata error"
+          : ((chatModelMeta.strata_running ?? chatStrata.running)
+              ? `strata · port ${chatStrataPort}`
+              : "strata offline…"))
       : "auto-load…";
     updateChatBackendSub();
 
@@ -6183,6 +6420,13 @@
         if (cur) bits.push(String(cur));
         if (up && up.update_available && up.latest) bits.push(`→ ${up.latest}`);
         if (info.port) bits.push(`port ${info.port}`);
+        if (cid === "strata") {
+          if (info.fallback_port != null) bits.push(`fallback ${info.fallback_port}`);
+          if (info.pid != null) bits.push(`PID ${info.pid}`);
+          if (info.model) bits.push(String(info.model));
+          if (info.external) bits.push("external");
+          else if (info.managed) bits.push("managed");
+        }
         if (info.installed) bits.push(info.running ? "ทำงานอยู่" : "หยุดอยู่");
         else bits.push("ยังไม่ได้ติดตั้ง");
         meta.textContent = bits.join(" · ");
@@ -6518,6 +6762,11 @@
         const noteBits = [];
         if (st.version) noteBits.push(String(st.version));
         if (st.port) noteBits.push(`port ${st.port}`);
+        if (st.fallback_port != null) noteBits.push(`fallback ${st.fallback_port}`);
+        if (st.pid != null) noteBits.push(`PID ${st.pid}`);
+        if (st.model) noteBits.push(String(st.model));
+        if (st.external) noteBits.push("external");
+        else if (st.managed) noteBits.push("managed");
         noteBits.push(st.running ? "ทำงานอยู่" : "หยุดอยู่");
         put(
           "installStrataBadge", "installStrataNote", true,

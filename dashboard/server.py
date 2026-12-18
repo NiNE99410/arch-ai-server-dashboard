@@ -9,6 +9,7 @@ No third-party packages are required.
 """
 from __future__ import annotations
 
+import atexit
 import base64
 import concurrent.futures
 import fcntl
@@ -23,6 +24,7 @@ import pwd
 import re
 import secrets
 import select
+import socket
 import shlex
 import shutil
 import signal
@@ -170,6 +172,12 @@ STRATA_URL = str(
 ).rstrip("/")
 STRATA_SUPPORTED_ARCHS = ("qwen4exp", "qwen35moe", "hy_v4_flash", "inkling2")
 STRATA_ARCH_SET = frozenset(STRATA_SUPPORTED_ARCHS)
+STRATA_START_TIMEOUT = max(0.5, env_float("STRATA_START_TIMEOUT_SEC", 120.0))
+STRATA_STOP_TIMEOUT = max(0.5, env_float("STRATA_STOP_TIMEOUT_SEC", 8.0))
+STRATA_UNLOAD_TIMEOUT = max(1.0, env_float("STRATA_UNLOAD_TIMEOUT_SEC", 120.0))
+STRATA_HEALTH_INTERVAL = max(0.05, env_float("STRATA_HEALTH_INTERVAL_SEC", 0.4))
+STRATA_LOG_LINES = max(10, min(500, env_int("STRATA_LOG_LINES", 120)))
+STRATA_PORT_SCAN_LIMIT = max(1, min(512, env_int("STRATA_PORT_SCAN_LIMIT", 64)))
 
 # ---- categorized log store (on disk, size + age rotation) -------------------
 LOG_DIR = str(env("DASHBOARD_LOG_DIR", os.path.join(LLAMA_SWAP_BASE, "logs")))
@@ -251,6 +259,7 @@ _API_LOG_SKIP = {
     "/api/components/updates",
     "/api/components/update-check",
     "/api/components/check-updates",
+    "/api/strata/status",
 }
 
 
@@ -440,6 +449,10 @@ def reset_ai_defaults() -> dict:
     write_json(BENCH_FILE, [])
     removed_configs = _clear_model_configs()
     try:
+        strata_reset = strata_stop_managed(reason="reset-defaults")
+    except Exception as e:
+        strata_reset = {"ok": False, "error": str(e)[:200]}
+    try:
         resync = resync_llama_swap(reason="reset-defaults")
     except Exception as e:
         resync = {"ok": False, "error": str(e)[:200]}
@@ -467,6 +480,7 @@ def reset_ai_defaults() -> dict:
         },
         "resync": resync,
         "restart": restart,
+        "strata": strata_reset,
         "kept": [
             "login/2FA (admin.json, totp.json, session secret)",
             "API keys and gateway settings",
@@ -886,7 +900,7 @@ def list_llama_models() -> dict:
         seen.add(mid)
         run = running_by_id.get(mid)
         status = status_by_id.get(mid, {})
-        loaded = bool(run) or (
+        llama_loaded = bool(run) or (
             isinstance(status, dict) and status.get("value") == "loaded"
         )
         ctx = reg_m.get("context_length") or reg_m.get("max_context_length")
@@ -901,6 +915,49 @@ def list_llama_models() -> dict:
         backend_meta = model_backend_info(
             mid, cfg_m, reg_m, include_plan=False
         )
+        strata_loaded = bool(backend_meta.get("strata_running"))
+        loaded = bool(llama_loaded or strata_loaded)
+        loaded_instances = []
+        if llama_loaded:
+            loaded_instances.append(
+                {
+                    "id": mid,
+                    "config": {
+                        "context_length": ctx,
+                        "parallel": 1,
+                        "flash_attention": True,
+                        "flags": reg_m.get("flags"),
+                        "state": (run or {}).get("state"),
+                        "proxy": (run or {}).get("proxy"),
+                        "ttl": (run or {}).get("ttl"),
+                        "cmd": (run or {}).get("cmd"),
+                    },
+                }
+            )
+        if strata_loaded:
+            s_ctx = backend_meta.get("strata_context_length") or ctx
+            loaded_instances.append(
+                {
+                    "id": mid,
+                    "config": {
+                        "context_length": s_ctx,
+                        "parallel": 1,
+                        "flash_attention": True,
+                        "flags": "strata",
+                        "state": backend_meta.get("strata_state") or "running",
+                        "proxy": backend_meta.get("strata_url"),
+                        "ttl": None,
+                        "cmd": backend_meta.get("strata_command"),
+                        "backend": "strata",
+                        "strata": True,
+                        "managed": bool(backend_meta.get("strata_managed")),
+                        "external": bool(backend_meta.get("strata_external")),
+                        "pid": backend_meta.get("strata_pid"),
+                        "port": backend_meta.get("strata_effective_port"),
+                        "url": backend_meta.get("strata_url"),
+                    },
+                }
+            )
         merged.append(
             {
                 "key": mid,
@@ -932,6 +989,15 @@ def list_llama_models() -> dict:
                 "strata_running": backend_meta["strata_running"],
                 "strata_available": backend_meta["strata_available"],
                 "strata_url": backend_meta["strata_url"],
+                "strata_state": backend_meta.get("strata_state"),
+                "strata_pid": backend_meta.get("strata_pid"),
+                "strata_effective_port": backend_meta.get("strata_effective_port"),
+                "strata_managed": bool(backend_meta.get("strata_managed")),
+                "strata_external": bool(backend_meta.get("strata_external")),
+                "strata_fallback_port": backend_meta.get("strata_fallback_port"),
+                "strata_error": backend_meta.get("strata_error"),
+                "strata_context_length": backend_meta.get("strata_context_length"),
+                "strata_command": backend_meta.get("strata_command"),
                 "path": reg_m.get("path"),
                 "link_path": reg_m.get("link_path"),
                 "rel_path": reg_m.get("rel_path"),
@@ -939,25 +1005,7 @@ def list_llama_models() -> dict:
                 "state": "loaded" if loaded else "unloaded",
                 "loaded": loaded,
                 "status": status,
-                "loaded_instances": (
-                    [
-                        {
-                            "id": mid,
-                            "config": {
-                                "context_length": ctx,
-                                "parallel": 1,
-                                "flash_attention": True,
-                                "flags": reg_m.get("flags"),
-                                "state": (run or {}).get("state"),
-                                "proxy": (run or {}).get("proxy"),
-                                "ttl": (run or {}).get("ttl"),
-                                "cmd": (run or {}).get("cmd"),
-                            },
-                        }
-                    ]
-                    if loaded
-                    else []
-                ),
+                "loaded_instances": loaded_instances,
                 "source": "llama-swap",
             }
         )
@@ -970,7 +1018,7 @@ def list_llama_models() -> dict:
         seen.add(mid)
         run = running_by_id.get(mid)
         status = am.get("status") or {}
-        loaded = bool(run) or (
+        llama_loaded = bool(run) or (
             isinstance(status, dict) and status.get("value") == "loaded"
         )
         try:
@@ -988,6 +1036,62 @@ def list_llama_models() -> dict:
                 "strata_available": False,
                 "strata_url": strata_url_for_port(STRATA_PORT),
             }
+            try:
+                extra_backend.update(_strata_model_runtime_fields(mid, {}))
+            except Exception:
+                extra_backend.update(
+                    {
+                        "strata_state": "stopped",
+                        "strata_pid": None,
+                        "strata_effective_port": STRATA_PORT,
+                        "strata_managed": False,
+                        "strata_external": False,
+                        "strata_fallback_port": None,
+                        "strata_error": None,
+                        "strata_context_length": None,
+                        "strata_command": None,
+                    }
+                )
+        strata_loaded = bool(extra_backend.get("strata_running"))
+        loaded = bool(llama_loaded or strata_loaded)
+        loaded_instances = []
+        if llama_loaded:
+            loaded_instances.append(
+                {
+                    "id": mid,
+                    "config": {
+                        "context_length": None,
+                        "parallel": 1,
+                        "flash_attention": True,
+                        "state": (run or {}).get("state"),
+                        "proxy": (run or {}).get("proxy"),
+                        "ttl": (run or {}).get("ttl"),
+                    },
+                }
+            )
+        if strata_loaded:
+            loaded_instances.append(
+                {
+                    "id": mid,
+                    "config": {
+                        "context_length": extra_backend.get("strata_context_length"),
+                        "parallel": 1,
+                        "flash_attention": True,
+                        "flags": "strata",
+                        "state": extra_backend.get("strata_state") or "running",
+                        "proxy": extra_backend.get("strata_url"),
+                        "ttl": None,
+                        "cmd": extra_backend.get("strata_command"),
+                        "backend": "strata",
+                        "strata": True,
+                        "managed": bool(extra_backend.get("strata_managed")),
+                        "external": bool(extra_backend.get("strata_external")),
+                        "pid": extra_backend.get("strata_pid"),
+                        "port": extra_backend.get("strata_effective_port"),
+                        "url": extra_backend.get("strata_url"),
+                    },
+                }
+            )
         merged.append(
             {
                 "key": mid,
@@ -1007,26 +1111,19 @@ def list_llama_models() -> dict:
                 "strata_running": extra_backend["strata_running"],
                 "strata_available": extra_backend["strata_available"],
                 "strata_url": extra_backend["strata_url"],
+                "strata_state": extra_backend.get("strata_state"),
+                "strata_pid": extra_backend.get("strata_pid"),
+                "strata_effective_port": extra_backend.get("strata_effective_port"),
+                "strata_managed": bool(extra_backend.get("strata_managed")),
+                "strata_external": bool(extra_backend.get("strata_external")),
+                "strata_fallback_port": extra_backend.get("strata_fallback_port"),
+                "strata_error": extra_backend.get("strata_error"),
+                "strata_context_length": extra_backend.get("strata_context_length"),
+                "strata_command": extra_backend.get("strata_command"),
                 "state": "loaded" if loaded else "unloaded",
                 "loaded": loaded,
                 "status": status,
-                "loaded_instances": (
-                    [
-                        {
-                            "id": mid,
-                            "config": {
-                                "context_length": None,
-                                "parallel": 1,
-                                "flash_attention": True,
-                                "state": (run or {}).get("state"),
-                                "proxy": (run or {}).get("proxy"),
-                                "ttl": (run or {}).get("ttl"),
-                            },
-                        }
-                    ]
-                    if loaded
-                    else []
-                ),
+                "loaded_instances": loaded_instances,
                 "source": "llama-swap",
             }
         )
@@ -1573,6 +1670,10 @@ def unload_all_models():
     405 to that method and documents POST /api/models/unload instead, so on
     404/405/501 we transparently retry the compatible endpoint.
     """
+    try:
+        strata_res = strata_stop_managed(reason="unload-all")
+    except Exception as e:
+        strata_res = {"ok": False, "error": str(e)[:240]}
     _rcode, before, _rraw = llama_running(timeout=10)
     count = len([r for r in before if isinstance(r, dict)])
     code, data = llama_api("POST", "/unload", {}, timeout=120)
@@ -1607,6 +1708,8 @@ def unload_all_models():
         "running": after,
         "errors": errors,
         **({"error": error} if error else {}),
+        "strata": strata_res,
+        "strata_stopped": bool(strata_res.get("stopped")),
         "gpu": gpu_info(),
     }
 
@@ -1625,10 +1728,12 @@ def idle_watchdog():
             if idle_for < cfg["minutes"] * 60:
                 continue
             code, running, _raw = llama_running(timeout=10)
-            if code != 200:
-                continue
             loaded = any(isinstance(r, dict) for r in running)
-            if loaded:
+            snap = strata_runtime_snapshot()
+            strata_loaded = bool(snap.get("running") or snap.get("managed"))
+            if code != 200 and not strata_loaded:
+                continue
+            if loaded or strata_loaded:
                 res = unload_all_models()
                 write_json(
                     os.path.join(STATE_DIR, "idle-last.json"),
@@ -4016,24 +4121,57 @@ def model_backend_info(
         "allowed_backends": ["llama-swap", "strata"] if available else ["llama-swap"],
         "strata_supported": supported,
         "strata_installed": installed,
-        "strata_running": bool(strata.get("running")),
         "strata_available": available,
-        "strata_url": strata_url_for_port(port),
         "strata_default_port": STRATA_PORT,
     }
+    try:
+        info.update(
+            _strata_model_runtime_fields(
+                model, cfg, probe_external=(backend == "strata")
+            )
+        )
+    except Exception:
+        info.update(
+            {
+                "strata_state": "stopped",
+                "strata_pid": None,
+                "strata_effective_port": port,
+                "strata_url": strata_url_for_port(port),
+                "strata_managed": False,
+                "strata_external": False,
+                "strata_fallback_port": None,
+                "strata_error": None,
+                "strata_context_length": None,
+                "strata_command": None,
+                "strata_running": False,
+            }
+        )
     if include_plan:
         info["strata_plan"] = strata_serve_plan(model, cfg)
     return info
 
 
+def _strata_stop_for_llama_route(reason: str = "route-llama-swap") -> dict | None:
+    snap = strata_runtime_snapshot()
+    if snap.get("managed") or (
+        snap.get("state") == "error" and not snap.get("external")
+    ):
+        return strata_stop_managed(reason=reason, only_model=None)
+    return None
+
+
 def model_backend_route(model: str) -> dict:
-    """Resolve the effective chat backend for a model (no model load)."""
+    """Resolve the effective chat backend for a model (auto-start/stop Strata)."""
     try:
         cfg, _cfg_path = read_model_config(model)
     except Exception:
         return {"ok": True, "backend": "llama-swap", "base": LLAMA_SWAP}
     if cfg.get("backend") != "strata":
-        return {"ok": True, "backend": "llama-swap", "base": LLAMA_SWAP}
+        stop_res = _strata_stop_for_llama_route()
+        out = {"ok": True, "backend": "llama-swap", "base": LLAMA_SWAP}
+        if stop_res is not None:
+            out["strata_stop"] = stop_res
+        return out
     plan = strata_serve_plan(model, cfg)
     reg_m = registry_model(model) or {}
     arch = reg_m.get("architecture")
@@ -4042,41 +4180,57 @@ def model_backend_route(model: str) -> dict:
             "ok": False,
             "status": 409,
             "backend": "strata",
+            "port": plan["port"],
+            "url": plan["url"],
             "error": (
                 "Strata ไม่รองรับสถาปัตยกรรมของโมเดลนี้"
                 f" ({arch or 'unknown'}) — รองรับเฉพาะ "
                 + ", ".join(STRATA_SUPPORTED_ARCHS)
             ),
-            "plan": plan,
         }
     if not strata_binary():
         return {
             "ok": False,
             "status": 503,
             "backend": "strata",
-            "error": "ยังไม่ได้ติดตั้ง Strata — ติดตั้งในแผง Components หรือรัน ./install.sh --with-strata",
-            "plan": plan,
-        }
-    if not strata_reachable(plan["url"]):
-        return {
-            "ok": False,
-            "status": 503,
-            "backend": "strata",
             "port": plan["port"],
             "url": plan["url"],
-            "plan": plan,
-            "error": (
-                f"Strata backend ไม่ได้ทำงานที่ {plan['url']} — "
-                f"เริ่มแยกพอร์ตด้วย: {plan['command']}"
-            ),
+            "error": "ยังไม่ได้ติดตั้ง Strata — ติดตั้งในแผง Components หรือรัน ./install.sh --with-strata",
+        }
+    res = strata_start_managed(model, cfg, plan, unload_llama=True)
+    if not res.get("ok"):
+        return {
+            "ok": False,
+            "status": int(res.get("status") or 503),
+            "backend": "strata",
+            "model": model,
+            "port": res.get("port") or plan["port"],
+            "url": res.get("url") or plan["url"],
+            "state": res.get("state") or "error",
+            "pid": res.get("pid"),
+            "managed": bool(res.get("managed")),
+            "external": bool(res.get("external")),
+            "error": res.get("error") or "เริ่ม Strata ไม่สำเร็จ",
+            "log_tail": res.get("log_tail")
+            or (res.get("runtime") or {}).get("log_tail")
+            or [],
         }
     return {
         "ok": True,
         "backend": "strata",
-        "base": plan["url"],
-        "port": plan["port"],
-        "url": plan["url"],
-        "plan": plan,
+        "base": res["url"],
+        "port": res.get("port"),
+        "configured_port": res.get("configured_port"),
+        "fallback_port": res.get("fallback_port"),
+        "url": res["url"],
+        "model": model,
+        "state": res.get("state"),
+        "running": res.get("running"),
+        "managed": res.get("managed"),
+        "external": res.get("external"),
+        "pid": res.get("pid"),
+        "note": res.get("note"),
+        "strata": res,
     }
 
 
@@ -4877,24 +5031,1346 @@ def strata_reachable(url: str = None, timeout: float = 1.5) -> bool:
     return False
 
 
-def _component_strata():
+_strata_lock = threading.RLock()
+_strata_op_lock = threading.RLock()
+_strata_shutdown_event = threading.Event()
+_strata_runtime: dict = {
+    "proc": None,
+    "pid": None,
+    "port": None,
+    "configured_port": None,
+    "url": None,
+    "model": None,
+    "profile": None,
+    "binary": None,
+    "argv": None,
+    "command": None,
+    "state": "stopped",
+    "error": None,
+    "started_at": None,
+    "ready_at": None,
+    "exited_at": None,
+    "returncode": None,
+    "fallback_port": None,
+    "context_length": None,
+    "log": deque(maxlen=STRATA_LOG_LINES),
+    "log_proc": None,
+    "note": None,
+    "external": False,
+}
+
+
+def _invalidate_components_cache() -> None:
+    try:
+        with _components_lock:
+            _components_cache["ts"] = 0.0
+            _components_cache["data"] = None
+    except Exception:
+        pass
+    try:
+        invalidate_status_cache()
+    except Exception:
+        pass
+
+
+def _strata_clear_active_locked(rt: dict) -> None:
+    rt["proc"] = None
+    rt["pid"] = None
+    rt["port"] = None
+    rt["configured_port"] = None
+    rt["url"] = None
+    rt["model"] = None
+    rt["profile"] = None
+    rt["binary"] = None
+    rt["argv"] = None
+    rt["command"] = None
+    rt["fallback_port"] = None
+    rt["context_length"] = None
+    rt["started_at"] = None
+    rt["ready_at"] = None
+    rt["note"] = None
+    rt["external"] = False
+
+
+def _strata_refresh_locked(now: float | None = None) -> bool:
+    rt = _strata_runtime
+    proc = rt.get("proc")
+    if proc is None:
+        return False
+    rc = proc.poll()
+    if rc is None:
+        return False
+    prev_state = rt.get("state")
+    rt["returncode"] = rc
+    rt["exited_at"] = now if now is not None else time.time()
+    rt["proc"] = None
+    rt["pid"] = None
+    if prev_state == "stopping":
+        rt["state"] = "stopped"
+    elif prev_state in ("starting", "running"):
+        rt["state"] = "error"
+        if not rt.get("error"):
+            if prev_state == "starting":
+                rt["error"] = f"Strata ออกก่อนพร้อมใช้งาน (code {rc})"
+            else:
+                rt["error"] = f"Strata หยุดทำงานกะทันหัน (code {rc})"
+    return True
+
+
+def _strata_snapshot_payload_locked() -> dict:
+    rt = _strata_runtime
+    proc = rt.get("proc")
+    state = rt.get("state") or "stopped"
+    external = bool(rt.get("external"))
+    alive = bool(proc is not None and proc.poll() is None)
+    running = bool((alive or external) and state == "running")
+    managed = bool(
+        alive
+        or state in ("starting", "stopping")
+        or (state == "running" and not external)
+    )
+    log_lines = list(rt.get("log") or [])
+    started = rt.get("started_at")
+    ready = rt.get("ready_at")
+    now = time.time()
+    return {
+        "state": state,
+        "running": running,
+        "managed": managed,
+        "alive": alive,
+        "external": external,
+        "pid": rt.get("pid"),
+        "port": rt.get("port"),
+        "configured_port": rt.get("configured_port"),
+        "fallback_port": rt.get("fallback_port"),
+        "url": rt.get("url"),
+        "model": rt.get("model"),
+        "profile": rt.get("profile"),
+        "binary": rt.get("binary"),
+        "argv": list(rt.get("argv") or []) if rt.get("argv") else None,
+        "command": rt.get("command"),
+        "error": rt.get("error"),
+        "note": rt.get("note"),
+        "context_length": rt.get("context_length"),
+        "started_at": started,
+        "ready_at": ready,
+        "exited_at": rt.get("exited_at"),
+        "returncode": rt.get("returncode"),
+        "elapsed_seconds": round(now - started, 3) if started else None,
+        "startup_seconds": round(ready - started, 3) if (started and ready) else None,
+        "log": log_lines,
+        "log_tail": log_lines[-20:],
+    }
+
+
+def strata_runtime_snapshot() -> dict:
+    changed = False
+    with _strata_lock:
+        changed = _strata_refresh_locked()
+        snap = _strata_snapshot_payload_locked()
+    if changed:
+        _invalidate_components_cache()
+    return snap
+
+
+def _strata_forget_external() -> None:
+    with _strata_lock:
+        rt = _strata_runtime
+        if rt.get("external"):
+            _strata_clear_active_locked(rt)
+            rt["state"] = "stopped"
+            rt["error"] = None
+    _invalidate_components_cache()
+
+
+def strata_probe(url: str, timeout: float = 1.5) -> dict:
+    """Read-only Strata health probe; distinguishes Strata from other HTTP services."""
+    base = str(url or STRATA_URL).rstrip("/")
+    code, data = http_json("GET", base + "/health", timeout=timeout)
+    if code == 0 or not isinstance(data, dict):
+        return {
+            "ok": False,
+            "reachable": bool(code),
+            "strata": False,
+            "healthy": False,
+            "status_code": code,
+            "data": data if isinstance(data, dict) else {},
+            "error": str(data.get("error") if isinstance(data, dict) else data or "unreachable")[:300],
+        }
+    keys = set(data.keys())
+    svc = str(data.get("service") or "").lower()
+    is_strata = bool(
+        "strata" in svc
+        or ("max_context" in keys and ("model" in keys or "status" in keys))
+        or ("family" in keys and "status" in keys)
+        or ("loaded" in keys and "status" in keys and "service" not in keys and "strata" in str(data).lower())
+    )
+    status = str(data.get("status") or data.get("state") or "").strip().lower()
+    healthy = bool(
+        is_strata
+        and code == 200
+        and (status in ("", "ok", "ready", "healthy", "running", "up"))
+        and data.get("loaded") is not False
+    )
+    err = None
+    if not is_strata:
+        err = f"HTTP {code} at {base} is not Strata"
+    elif not healthy:
+        err = str(
+            data.get("error")
+            or (f"status={status}" if status else "Strata health is not ready")
+        )[:300]
+    return {
+        "ok": bool(code == 200),
+        "reachable": True,
+        "strata": is_strata,
+        "healthy": healthy,
+        "status_code": code,
+        "data": data,
+        "error": err,
+    }
+
+
+def _strata_model_match(expected: str, data: dict | None) -> bool:
+    exp = str(expected or "").strip().lower()
+    if not exp:
+        return True
+    data = data if isinstance(data, dict) else {}
+    actual = str(
+        data.get("model")
+        or data.get("model_name")
+        or data.get("profile")
+        or ""
+    ).strip().lower()
+    if not actual:
+        return True
+    def norm(v: str) -> str:
+        v = v.replace("\\", "/").rsplit("/", 1)[-1]
+        if v.endswith(".json"):
+            v = v[:-5]
+        return v
+    exp_n, actual_n = norm(exp), norm(actual)
+    return bool(
+        exp == actual
+        or exp_n == actual_n
+        or exp_n in actual_n
+        or actual_n in exp_n
+    )
+
+
+def _strata_port_in_use(port: int) -> bool:
+    try:
+        port = int(port)
+    except Exception:
+        return True
+    if not (1 <= port <= 65535):
+        return True
+    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        try:
+            s = socket.socket(family, socket.SOCK_STREAM)
+            s.settimeout(0.2)
+            try:
+                if s.connect_ex((host, port)) == 0:
+                    return True
+            finally:
+                s.close()
+        except Exception:
+            pass
+    for family, host in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
+        try:
+            s = socket.socket(family, socket.SOCK_STREAM)
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind((host, port))
+            except OSError:
+                return True
+            finally:
+                s.close()
+        except OSError:
+            continue
+        except Exception:
+            pass
+    return False
+
+
+def _strata_pick_port(desired) -> dict:
+    try:
+        desired = int(desired)
+    except Exception:
+        desired = STRATA_PORT
+    if not (1 <= desired <= 65535):
+        desired = STRATA_PORT
+    reserved = {int(PORT), _url_port(LLAMA_SWAP, 1234)}
+    try:
+        for p in str(os.environ.get("STRATA_RESERVED_PORTS", "")).split(","):
+            if p.strip():
+                reserved.add(int(p.strip()))
+    except Exception:
+        pass
+    candidates = []
+    for step in range(STRATA_PORT_SCAN_LIMIT):
+        p = desired + step
+        if p > 65535:
+            break
+        candidates.append(p)
+    if STRATA_PORT not in candidates and STRATA_PORT not in reserved:
+        candidates.append(STRATA_PORT)
+    for p in candidates:
+        if p in reserved:
+            continue
+        if _strata_port_in_use(p):
+            continue
+        fallback = p if p != desired else None
+        note = None
+        if p != desired:
+            note = f"พอร์ต {desired} ถูกใช้อยู่ — ใช้พอร์ต {p} แทน"
+        return {
+            "ok": True,
+            "port": p,
+            "configured_port": desired,
+            "fallback_port": fallback,
+            "note": note,
+            "error": None,
+        }
+    return {
+        "ok": False,
+        "port": None,
+        "configured_port": desired,
+        "fallback_port": None,
+        "note": None,
+        "error": (
+            f"ไม่พบพอร์ตว่างสำหรับ Strata ตั้งแต่ {desired} "
+            f"(สแกน {STRATA_PORT_SCAN_LIMIT} พอร์ต) — ปิดโปรแกรมที่ใช้พอร์ตหรือตั้ง strata_port ใหม่"
+        ),
+    }
+
+
+def _strata_unload_llama_swap(timeout: float | None = None) -> dict:
+    timeout = STRATA_UNLOAD_TIMEOUT if timeout is None else timeout
+    started = time.time()
+    code, data = llama_api("POST", "/unload", {}, timeout=timeout)
+    method = "POST /unload"
+    if code in (404, 405, 501):
+        code, data = llama_api("POST", "/api/models/unload", {}, timeout=timeout)
+        method = "POST /api/models/unload"
+    elapsed = round(time.time() - started, 3)
+    if code == 0:
+        log_event(
+            "service",
+            f"strata pre-start llama-swap unload skipped: unreachable ({elapsed}s)",
+        )
+        return {
+            "ok": True,
+            "skipped": True,
+            "reachable": False,
+            "status": 0,
+            "method": method,
+            "elapsed_seconds": elapsed,
+            "error": None,
+        }
+    if 200 <= code < 300:
+        log_event(
+            "service",
+            f"strata pre-start llama-swap unloaded method={method} status={code} ({elapsed}s)",
+        )
+        return {
+            "ok": True,
+            "skipped": False,
+            "reachable": True,
+            "status": code,
+            "method": method,
+            "elapsed_seconds": elapsed,
+            "error": None,
+        }
+    detail = ""
+    if isinstance(data, dict):
+        detail = str(
+            data.get("error")
+            or data.get("msg")
+            or data.get("message")
+            or data.get("raw")
+            or ""
+        ).strip()[:240]
+    elif data:
+        detail = str(data).strip()[:240]
+    suffix = f" — {detail}" if detail else ""
+    err = (
+        "หยุดโมเดลใน llama-swap ก่อนเริ่ม Strata ไม่สำเร็จ "
+        f"(HTTP {code}){suffix}"
+    )
+    log_event(
+        "service",
+        f"strata pre-start llama-swap unload failed method={method} status={code} detail={detail[:160]}",
+        "ERROR",
+    )
+    return {
+        "ok": False,
+        "skipped": False,
+        "reachable": True,
+        "status": code,
+        "method": method,
+        "elapsed_seconds": elapsed,
+        "error": err,
+    }
+
+
+def _strata_terminate_proc(proc, timeout: float | None = None):
+    if proc is None:
+        return None
+    timeout = STRATA_STOP_TIMEOUT if timeout is None else timeout
+    try:
+        if proc.poll() is not None:
+            return proc.returncode
+    except Exception:
+        return None
+    use_group = False
+    try:
+        pgid = os.getpgid(proc.pid)
+        own = os.getpgid(0)
+        use_group = bool(pgid == proc.pid and pgid != own)
+    except Exception:
+        use_group = False
+
+    def _send(sig):
+        sent = False
+        if use_group:
+            try:
+                os.killpg(proc.pid, sig)
+                sent = True
+            except Exception:
+                sent = False
+        if not sent:
+            try:
+                if hasattr(proc, "send_signal"):
+                    proc.send_signal(sig)
+                else:
+                    os.kill(proc.pid, sig)
+            except Exception:
+                pass
+
+    _send(signal.SIGTERM)
+    deadline = time.time() + max(0.1, timeout)
+    while time.time() < deadline:
+        try:
+            rc = proc.poll()
+        except Exception:
+            rc = None
+        if rc is not None:
+            return rc
+        time.sleep(0.1)
+    _send(signal.SIGKILL)
+    try:
+        return proc.wait(timeout=3)
+    except Exception:
+        try:
+            return proc.poll()
+        except Exception:
+            return None
+
+
+def _strata_reader_loop(proc) -> None:
+    try:
+        stdout = getattr(proc, "stdout", None)
+        if stdout is None:
+            return
+        for raw in stdout:
+            line = ANSI.sub("", str(raw)).rstrip("\r\n")
+            if not line:
+                continue
+            with _strata_lock:
+                rt = _strata_runtime
+                if rt.get("log_proc") is not proc:
+                    break
+                rt["log"].append(line[:1000])
+            try:
+                log_event("service", f"strata[{proc.pid}] {line[:300]}")
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def strata_stop_managed(reason: str = "", only_model: str | None = None) -> dict:
+    """Stop only the Dashboard-managed Strata process; never external processes."""
+    only_model = str(only_model).strip() if only_model not in (None, "") else None
+    with _strata_op_lock:
+        with _strata_lock:
+            _strata_refresh_locked()
+            rt = _strata_runtime
+            proc = rt.get("proc")
+            state = rt.get("state") or "stopped"
+            model = rt.get("model")
+            external = bool(rt.get("external"))
+            if only_model and model and str(model) != only_model and (
+                proc is not None or external or state in ("starting", "running", "stopping", "error")
+            ):
+                snap = _strata_snapshot_payload_locked()
+                return {
+                    "ok": True,
+                    "backend": "strata",
+                    "model": only_model,
+                    "running_model": model,
+                    "stopped": False,
+                    "skipped": True,
+                    "already_stopped": False,
+                    "reason": reason,
+                    "state": snap.get("state") or state,
+                    "running": bool(snap.get("running")),
+                    "pid": snap.get("pid"),
+                    "port": snap.get("port"),
+                    "configured_port": snap.get("configured_port"),
+                    "fallback_port": snap.get("fallback_port"),
+                    "url": snap.get("url"),
+                    "note": "ข้ามการหยุด Strata — กำลังรันโมเดลอื่นอยู่",
+                    "runtime": snap,
+                }
+            if proc is None and external:
+                snap = _strata_snapshot_payload_locked()
+                return {
+                    "ok": True,
+                    "backend": "strata",
+                    "model": only_model or model,
+                    "stopped": False,
+                    "skipped": True,
+                    "already_stopped": False,
+                    "external": True,
+                    "reason": reason,
+                    "state": "running",
+                    "running": True,
+                    "pid": None,
+                    "port": snap.get("port"),
+                    "configured_port": snap.get("configured_port"),
+                    "fallback_port": snap.get("fallback_port"),
+                    "url": snap.get("url"),
+                    "note": "Strata ที่รันอยู่เป็นโปรเซสภายนอก — Dashboard จะไม่หยุดให้",
+                    "runtime": snap,
+                }
+            if proc is None:
+                had_error = state == "error"
+                prev_error = rt.get("error")
+                _strata_clear_active_locked(rt)
+                rt["state"] = "stopped"
+                rt["error"] = None
+                rt["log_proc"] = None
+                snap = _strata_snapshot_payload_locked()
+                _invalidate_components_cache()
+                return {
+                    "ok": True,
+                    "backend": "strata",
+                    "model": only_model,
+                    "stopped": False,
+                    "skipped": False,
+                    "already_stopped": True,
+                    "had_error": bool(had_error),
+                    "previous_error": prev_error,
+                    "reason": reason,
+                    "state": "stopped",
+                    "running": False,
+                    "pid": None,
+                    "port": None,
+                    "configured_port": None,
+                    "fallback_port": None,
+                    "url": None,
+                    "note": None,
+                    "runtime": snap,
+                }
+            old_pid = rt.get("pid") or getattr(proc, "pid", None)
+            old_model = model
+            old_port = rt.get("port")
+            old_configured = rt.get("configured_port")
+            old_fallback = rt.get("fallback_port")
+            old_url = rt.get("url")
+            rt["state"] = "stopping"
+            rt["error"] = None
+            log_event(
+                "service",
+                f"strata stopping pid={old_pid} model={old_model} port={old_port} reason={reason or 'manual'}",
+            )
+        rc = _strata_terminate_proc(proc, STRATA_STOP_TIMEOUT)
+        with _strata_lock:
+            rt = _strata_runtime
+            if rt.get("proc") is proc:
+                rt["proc"] = None
+                rt["pid"] = None
+            _strata_clear_active_locked(rt)
+            rt["state"] = "stopped"
+            rt["error"] = None
+            rt["exited_at"] = time.time()
+            rt["returncode"] = rc
+            snap = _strata_snapshot_payload_locked()
+        _invalidate_components_cache()
+        log_event(
+            "service",
+            f"strata stopped pid={old_pid} model={old_model} port={old_port} reason={reason or 'manual'}",
+        )
+        return {
+            "ok": True,
+            "backend": "strata",
+            "model": only_model or old_model,
+            "stopped": True,
+            "skipped": False,
+            "already_stopped": False,
+            "reason": reason,
+            "state": "stopped",
+            "running": False,
+            "pid": old_pid,
+            "port": old_port,
+            "configured_port": old_configured,
+            "fallback_port": old_fallback,
+            "url": old_url,
+            "returncode": rc,
+            "note": "หยุด Strata ที่ Dashboard เริ่มไว้แล้ว — llama-swap ไม่ถูกแตะต้อง",
+            "runtime": snap,
+        }
+
+
+def strata_start_managed(
+    model: str,
+    cfg: dict | None = None,
+    plan: dict | None = None,
+    unload_llama: bool = True,
+) -> dict:
+    """Start (or reuse) a managed Strata server for one model on a separate port."""
+    model = str(model or "").strip()
+    if cfg is None:
+        try:
+            cfg, _cfg_path = read_model_config(model)
+        except Exception:
+            cfg = {}
+    if plan is None:
+        plan = strata_serve_plan(model, cfg)
+    desired = int(plan.get("port") or STRATA_PORT)
+    profile = str(plan.get("profile") or f"{model}.json")
+    started = time.time()
+
+    def _fail(status: int, error: str, **extra) -> dict:
+        payload = {
+            "ok": False,
+            "status": status,
+            "backend": "strata",
+            "model": model,
+            "state": "error",
+            "running": False,
+            "managed": False,
+            "external": False,
+            "started": False,
+            "already_running": False,
+            "configured_port": desired,
+            "port": extra.pop("port", None) or desired,
+            "url": extra.pop("url", None) or strata_url_for_port(desired),
+            "profile": profile,
+            "error": error,
+            "note": extra.pop("note", None),
+            "elapsed_seconds": round(time.time() - started, 3),
+            "runtime": strata_runtime_snapshot(),
+        }
+        payload.update(extra)
+        return payload
+
+    with _strata_op_lock:
+        if _strata_shutdown_event.is_set():
+            return _fail(503, "Dashboard กำลังปิด — ยกเลิกการเริ่ม Strata")
+        binary = strata_binary()
+        if not binary:
+            return _fail(
+                503,
+                "ยังไม่ได้ติดตั้ง Strata — ติดตั้งในแผง Components หรือรัน ./install.sh --with-strata",
+            )
+        snap = strata_runtime_snapshot()
+        if (
+            snap.get("running")
+            and snap.get("state") == "running"
+            and snap.get("model") == model
+            and int(snap.get("configured_port") or 0) == desired
+        ):
+            if snap.get("external"):
+                verify = strata_probe(snap.get("url") or strata_url_for_port(desired), timeout=1.0)
+                if not (verify.get("strata") and verify.get("healthy")):
+                    _strata_forget_external()
+                    snap = strata_runtime_snapshot()
+                else:
+                    data = verify.get("data") or {}
+                    ctx = data.get("max_context") or data.get("context_length") or snap.get("context_length")
+                    snap.update({
+                        "context_length": ctx,
+                        "state": "running",
+                        "running": True,
+                        "external": True,
+                        "managed": False,
+                    })
+            if snap.get("running"):
+                is_ext = bool(snap.get("external"))
+                return {
+                    "ok": True,
+                    "status": 200,
+                    "backend": "strata",
+                    "method": "strata-serve",
+                    "model": model,
+                    "state": "running",
+                    "running": True,
+                    "managed": not is_ext,
+                    "external": is_ext,
+                    "started": False,
+                    "already_running": True,
+                    "pid": snap.get("pid"),
+                    "port": snap.get("port"),
+                    "configured_port": desired,
+                    "fallback_port": snap.get("fallback_port"),
+                    "url": snap.get("url"),
+                    "profile": snap.get("profile") or profile,
+                    "binary": snap.get("binary") or binary,
+                    "command": snap.get("command"),
+                    "context_length": snap.get("context_length"),
+                    "note": snap.get("note"),
+                    "error": None,
+                    "elapsed_seconds": round(time.time() - started, 3),
+                    "runtime": snap,
+                }
+        stopped_previous = None
+        if snap.get("managed"):
+            stopped_previous = strata_stop_managed(reason="switch-model")
+            if not stopped_previous.get("ok"):
+                return _fail(
+                    502,
+                    stopped_previous.get("error")
+                    or "หยุด Strata เดิมไม่สำเร็จ",
+                    stopped_previous=stopped_previous,
+                )
+        # Reuse a healthy external Strata already serving this model on the
+        # configured port (never spawn a duplicate and never stop it).
+        desired_url = strata_url_for_port(desired)
+        probe = strata_probe(desired_url, timeout=1.2)
+        if (
+            probe.get("strata")
+            and probe.get("healthy")
+            and _strata_model_match(model, probe.get("data"))
+        ):
+            health = probe.get("data") or {}
+            ctx = health.get("max_context") or health.get("context_length")
+            with _strata_lock:
+                rt = _strata_runtime
+                _strata_clear_active_locked(rt)
+                rt["state"] = "running"
+                rt["external"] = True
+                rt["error"] = None
+                rt["model"] = model
+                rt["profile"] = profile
+                rt["port"] = desired
+                rt["configured_port"] = desired
+                rt["fallback_port"] = None
+                rt["url"] = desired_url
+                rt["context_length"] = ctx
+                rt["ready_at"] = time.time()
+            _invalidate_components_cache()
+            ext_snap = strata_runtime_snapshot()
+            log_event(
+                "service",
+                f"strata external reused model={model} port={desired}",
+            )
+            return {
+                "ok": True,
+                "status": 200,
+                "backend": "strata",
+                "method": "strata-serve",
+                "model": model,
+                "state": "running",
+                "running": True,
+                "managed": False,
+                "external": True,
+                "started": False,
+                "already_running": True,
+                "pid": None,
+                "port": desired,
+                "configured_port": desired,
+                "fallback_port": None,
+                "url": desired_url,
+                "profile": profile,
+                "binary": binary,
+                "command": None,
+                "context_length": ctx,
+                "note": None,
+                "error": None,
+                "elapsed_seconds": round(time.time() - started, 3),
+                "runtime": ext_snap,
+            }
+        picked = _strata_pick_port(desired)
+        if not picked.get("ok"):
+            return _fail(503, picked.get("error") or "ไม่พบพอร์ตว่างสำหรับ Strata")
+        port = int(picked["port"])
+        fallback_port = picked.get("fallback_port")
+        note = picked.get("note")
+        url = strata_url_for_port(port)
+        if port != desired:
+            probe2 = strata_probe(url, timeout=0.8)
+            if (
+                probe2.get("strata")
+                and probe2.get("healthy")
+                and _strata_model_match(model, probe2.get("data"))
+            ):
+                health = probe2.get("data") or {}
+                ctx = health.get("max_context") or health.get("context_length")
+                with _strata_lock:
+                    rt = _strata_runtime
+                    _strata_clear_active_locked(rt)
+                    rt["state"] = "running"
+                    rt["external"] = True
+                    rt["error"] = None
+                    rt["model"] = model
+                    rt["profile"] = profile
+                    rt["port"] = port
+                    rt["configured_port"] = desired
+                    rt["fallback_port"] = fallback_port
+                    rt["url"] = url
+                    rt["note"] = note
+                    rt["context_length"] = ctx
+                    rt["ready_at"] = time.time()
+                _invalidate_components_cache()
+                ext_snap = strata_runtime_snapshot()
+                log_event(
+                    "service",
+                    f"strata external reused model={model} configured={desired} port={port}",
+                )
+                return {
+                    "ok": True,
+                    "status": 200,
+                    "backend": "strata",
+                    "method": "strata-serve",
+                    "model": model,
+                    "state": "running",
+                    "running": True,
+                    "managed": False,
+                    "external": True,
+                    "started": False,
+                    "already_running": True,
+                    "pid": None,
+                    "port": port,
+                    "configured_port": desired,
+                    "fallback_port": fallback_port,
+                    "url": url,
+                    "profile": profile,
+                    "binary": binary,
+                    "command": None,
+                    "context_length": ctx,
+                    "note": note,
+                    "error": None,
+                    "elapsed_seconds": round(time.time() - started, 3),
+                    "runtime": ext_snap,
+                }
+        unload_res = (
+            _strata_unload_llama_swap()
+            if unload_llama
+            else {"ok": True, "skipped": True, "disabled": True}
+        )
+        if not unload_res.get("ok"):
+            err = str(
+                unload_res.get("error")
+                or "หยุดโมเดลใน llama-swap ก่อนเริ่ม Strata ไม่สำเร็จ"
+            )
+            with _strata_lock:
+                rt = _strata_runtime
+                rt["proc"] = None
+                rt["pid"] = None
+                rt["state"] = "error"
+                rt["error"] = err
+                rt["model"] = model
+                rt["profile"] = profile
+                rt["port"] = port
+                rt["configured_port"] = desired
+                rt["fallback_port"] = fallback_port
+                rt["url"] = url
+                rt["note"] = note
+                rt["command"] = None
+                rt["argv"] = None
+                rt["binary"] = binary
+                rt["context_length"] = None
+            _invalidate_components_cache()
+            return _fail(
+                502,
+                err,
+                port=port,
+                url=url,
+                note=note,
+                fallback_port=fallback_port,
+                llama_swap_unload=unload_res,
+                stopped_previous=stopped_previous,
+            )
+        argv = [binary, "serve", "--profile", profile, "--port", str(port)]
+        command = " ".join(shlex.quote(a) for a in argv)
+        envp = os.environ.copy()
+        envp["HOME"] = HOME
+        envp["PYTHONUNBUFFERED"] = "1"
+        cur_path = envp.get("PATH") or "/usr/local/bin:/usr/bin:/bin"
+        parts = [p for p in cur_path.split(os.pathsep) if p]
+        for extra in (os.path.join(HOME, ".local", "bin"), os.path.dirname(binary)):
+            if extra and extra not in parts:
+                parts.insert(0, extra)
+        envp["PATH"] = os.pathsep.join(parts)
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                start_new_session=True,
+                cwd=HOME,
+                env=envp,
+            )
+        except Exception as e:
+            err = f"เริ่ม Strata ไม่สำเร็จ: {str(e)[:300]}"
+            with _strata_lock:
+                rt = _strata_runtime
+                rt["proc"] = None
+                rt["pid"] = None
+                rt["state"] = "error"
+                rt["error"] = err
+                rt["model"] = model
+                rt["profile"] = profile
+                rt["port"] = port
+                rt["configured_port"] = desired
+                rt["fallback_port"] = fallback_port
+                rt["url"] = url
+                rt["note"] = note
+                rt["command"] = command
+                rt["argv"] = argv
+                rt["binary"] = binary
+                rt["context_length"] = None
+                rt["log_proc"] = None
+            _invalidate_components_cache()
+            return _fail(
+                500,
+                err,
+                port=port,
+                url=url,
+                note=note,
+                fallback_port=fallback_port,
+                command=command,
+                llama_swap_unload=unload_res,
+                stopped_previous=stopped_previous,
+            )
+        with _strata_lock:
+            rt = _strata_runtime
+            rt["log"].clear()
+            rt["proc"] = proc
+            rt["pid"] = proc.pid
+            rt["port"] = port
+            rt["configured_port"] = desired
+            rt["fallback_port"] = fallback_port
+            rt["url"] = url
+            rt["model"] = model
+            rt["profile"] = profile
+            rt["binary"] = binary
+            rt["argv"] = argv
+            rt["command"] = command
+            rt["state"] = "starting"
+            rt["error"] = None
+            rt["started_at"] = started
+            rt["ready_at"] = None
+            rt["exited_at"] = None
+            rt["returncode"] = None
+            rt["context_length"] = None
+            rt["note"] = note
+            rt["log_proc"] = proc
+        threading.Thread(
+            target=_strata_reader_loop,
+            args=(proc,),
+            daemon=True,
+            name="strata-log",
+        ).start()
+        _invalidate_components_cache()
+        log_event(
+            "service",
+            f"strata starting model={model} pid={proc.pid} port={port} "
+            f"configured={desired} fallback={fallback_port}",
+        )
+        deadline = time.time() + STRATA_START_TIMEOUT
+        health = None
+        timed_out = False
+        canceled = False
+        exited_rc = None
+        while time.time() < deadline:
+            if _strata_shutdown_event.is_set():
+                canceled = True
+                break
+            rc = proc.poll()
+            if rc is not None:
+                exited_rc = rc
+                break
+            probe = strata_probe(
+                url,
+                timeout=min(1.0, max(0.2, STRATA_HEALTH_INTERVAL)),
+            )
+            if (
+                probe.get("strata")
+                and probe.get("healthy")
+                and _strata_model_match(model, probe.get("data"))
+            ):
+                health = probe.get("data") or {}
+                break
+            time.sleep(STRATA_HEALTH_INTERVAL)
+        if health is not None and _strata_shutdown_event.is_set():
+            canceled = True
+            health = None
+        if health is None and not canceled and exited_rc is None:
+            timed_out = True
+        if health is None:
+            term_rc = exited_rc
+            if exited_rc is None:
+                term_rc = _strata_terminate_proc(proc, STRATA_STOP_TIMEOUT)
+            else:
+                try:
+                    proc.wait(timeout=1)
+                except Exception:
+                    pass
+            if canceled:
+                err = "Dashboard กำลังปิด — ยกเลิกการเริ่ม Strata"
+            elif exited_rc is not None:
+                err = f"Strata ออกก่อนพร้อมใช้งาน (code {exited_rc})"
+            else:
+                err = f"Strata เริ่มไม่ทันเวลา ({STRATA_START_TIMEOUT:.1f} วิ)"
+            with _strata_lock:
+                rt = _strata_runtime
+                rt["proc"] = None
+                rt["pid"] = None
+                rt["state"] = "error"
+                rt["error"] = err
+                rt["external"] = False
+                rt["exited_at"] = time.time()
+                rt["returncode"] = term_rc
+                rt["context_length"] = None
+            _invalidate_components_cache()
+            snap = strata_runtime_snapshot()
+            log_event(
+                "service",
+                f"strata start failed model={model} port={port} error={err[:200]}",
+                "ERROR",
+            )
+            code = 504 if timed_out else (503 if canceled else 502)
+            return _fail(
+                code,
+                err,
+                port=port,
+                url=url,
+                note=note,
+                fallback_port=fallback_port,
+                command=command,
+                llama_swap_unload=unload_res,
+                stopped_previous=stopped_previous,
+                runtime=snap,
+                log_tail=snap.get("log_tail") or [],
+            )
+        ctx = health.get("max_context") or health.get("context_length")
+        if ctx is not None:
+            try:
+                ctx = int(ctx)
+            except Exception:
+                ctx = None
+        ready_at = time.time()
+        with _strata_lock:
+            rt = _strata_runtime
+            rt["state"] = "running"
+            rt["ready_at"] = ready_at
+            rt["context_length"] = ctx
+            race_rc = proc.poll()
+            if (rt.get("proc") is not proc) or race_rc is not None:
+                rt["state"] = "error"
+                rt["error"] = f"Strata หยุดทำงานกะทันหัน (code {race_rc if race_rc is not None else 0})"
+                rt["proc"] = None
+                rt["pid"] = None
+                rt["exited_at"] = ready_at
+            snap = _strata_snapshot_payload_locked()
+        _invalidate_components_cache()
+        if snap.get("state") != "running":
+            return _fail(
+                502,
+                snap.get("error") or "เริ่ม Strata ไม่สำเร็จ",
+                port=port,
+                url=url,
+                note=note,
+                fallback_port=fallback_port,
+                command=command,
+                llama_swap_unload=unload_res,
+                stopped_previous=stopped_previous,
+                runtime=snap,
+                log_tail=snap.get("log_tail") or [],
+            )
+        log_event(
+            "service",
+            f"strata ready model={model} pid={proc.pid} port={port} "
+            f"configured={desired} elapsed={round(time.time() - started, 3)}s",
+        )
+        return {
+            "ok": True,
+            "status": 200,
+            "backend": "strata",
+            "method": "strata-serve",
+            "model": model,
+            "state": "running",
+            "running": True,
+            "managed": True,
+            "external": False,
+            "started": True,
+            "already_running": False,
+            "pid": proc.pid,
+            "port": port,
+            "configured_port": desired,
+            "fallback_port": fallback_port,
+            "url": url,
+            "profile": profile,
+            "binary": binary,
+            "argv": argv,
+            "command": command,
+            "context_length": ctx,
+            "note": note,
+            "error": None,
+            "elapsed_seconds": round(time.time() - started, 3),
+            "startup_seconds": round(ready_at - started, 3),
+            "llama_swap_unload": unload_res,
+            "stopped_previous": stopped_previous,
+            "log_tail": snap.get("log_tail") or [],
+            "runtime": snap,
+        }
+
+
+def cleanup_strata_on_exit(reason: str = "dashboard-shutdown") -> dict:
+    _strata_shutdown_event.set()
+    try:
+        return strata_stop_managed(reason=reason, only_model=None)
+    except Exception as e:
+        return {
+            "ok": False,
+            "backend": "strata",
+            "stopped": False,
+            "error": str(e)[:240],
+        }
+
+
+def strata_status_payload() -> dict:
+    info = _component_strata(include_version=True)
+    snap = strata_runtime_snapshot()
+    info["runtime"] = snap
+    info["state"] = info.get("state") or snap.get("state")
+    return {
+        "ok": True,
+        "checked_at": time.time(),
+        **info,
+    }
+
+
+def _strata_model_runtime_fields(
+    model: str, cfg: dict | None = None, probe_external: bool = False
+) -> dict:
+    cfg = cfg or {}
+    try:
+        configured = int(cfg.get("strata_port") or STRATA_PORT)
+    except Exception:
+        configured = STRATA_PORT
+    if not (1 <= configured <= 65535):
+        configured = STRATA_PORT
+    snap = strata_runtime_snapshot()
+    model_key = str(model or "")
+    same_model = bool(model_key and snap.get("model") == model_key)
+    managed = bool(same_model and snap.get("running") and snap.get("managed"))
+    fields = {
+        "strata_state": "stopped",
+        "strata_pid": None,
+        "strata_effective_port": configured,
+        "strata_url": strata_url_for_port(configured),
+        "strata_managed": managed,
+        "strata_external": False,
+        "strata_fallback_port": None,
+        "strata_error": None,
+        "strata_context_length": None,
+        "strata_command": None,
+        "strata_running": bool(managed),
+    }
+    if same_model:
+        fields.update(
+            {
+                "strata_state": snap.get("state") or "stopped",
+                "strata_pid": snap.get("pid") if managed else None,
+                "strata_effective_port": snap.get("port") or configured,
+                "strata_url": snap.get("url") or strata_url_for_port(configured),
+                "strata_fallback_port": snap.get("fallback_port"),
+                "strata_error": snap.get("error"),
+                "strata_context_length": snap.get("context_length"),
+                "strata_command": snap.get("command"),
+            }
+        )
+        if snap.get("external"):
+            verify_url = snap.get("url") or strata_url_for_port(configured)
+            vprobe = strata_probe(verify_url, timeout=1.0)
+            if (
+                vprobe.get("strata")
+                and vprobe.get("healthy")
+                and _strata_model_match(model, vprobe.get("data"))
+            ):
+                vdata = vprobe.get("data") or {}
+                vctx = vdata.get("max_context") or vdata.get("context_length")
+                fields.update(
+                    {
+                        "strata_state": "running",
+                        "strata_running": True,
+                        "strata_external": True,
+                        "strata_managed": False,
+                        "strata_pid": None,
+                        "strata_effective_port": snap.get("port") or configured,
+                        "strata_url": verify_url,
+                        "strata_fallback_port": snap.get("fallback_port"),
+                        "strata_error": None,
+                        "strata_context_length": vctx or snap.get("context_length"),
+                        "strata_command": None,
+                    }
+                )
+                return fields
+            _strata_forget_external()
+            fields.update(
+                {
+                    "strata_state": "stopped",
+                    "strata_running": False,
+                    "strata_external": False,
+                    "strata_managed": False,
+                    "strata_pid": None,
+                    "strata_error": None,
+                    "strata_fallback_port": None,
+                    "strata_context_length": None,
+                    "strata_command": None,
+                    "strata_effective_port": configured,
+                    "strata_url": strata_url_for_port(configured),
+                }
+            )
+            snap = strata_runtime_snapshot()
+    if not managed and probe_external and snap.get("state") not in ("starting", "stopping"):
+        configured_url = strata_url_for_port(configured)
+        probe = strata_probe(configured_url, timeout=1.0)
+        if (
+            probe.get("strata")
+            and probe.get("healthy")
+            and _strata_model_match(model, probe.get("data"))
+        ):
+            data = probe.get("data") or {}
+            ctx = data.get("max_context") or data.get("context_length")
+            fields.update(
+                {
+                    "strata_state": "running",
+                    "strata_running": True,
+                    "strata_external": True,
+                    "strata_managed": False,
+                    "strata_pid": None,
+                    "strata_effective_port": configured,
+                    "strata_url": configured_url,
+                    "strata_fallback_port": None,
+                    "strata_error": None,
+                    "strata_context_length": ctx,
+                    "strata_command": None,
+                }
+            )
+    return fields
+
+
+def _component_strata(include_version: bool = True):
     binary = strata_binary()
     installed = bool(binary)
     version = None
-    if binary:
+    if binary and include_version:
         rc, out = _cmd_out([binary, "--version"], timeout=5)
         if rc == 0 and out:
             first = out.splitlines()[0].strip()
             m = re.search(r"\bstrata\s+([0-9A-Za-z._+-]+)", first)
             version = m.group(1) if m else first[:120]
-    running = strata_reachable(STRATA_URL, timeout=1.2)
+    snap = strata_runtime_snapshot()
+    effective_port = snap.get("port") or STRATA_PORT
+    configured_port = snap.get("configured_port") or STRATA_PORT
+    url = snap.get("url") or strata_url_for_port(effective_port)
+    managed = bool(snap.get("managed"))
+    running = bool(snap.get("running"))
+    external = bool(snap.get("external"))
+    state = snap.get("state") or "stopped"
+    model = snap.get("model")
+    error = snap.get("error")
+    pid = snap.get("pid")
+    context = snap.get("context_length")
+    command = snap.get("command")
+    note = snap.get("note")
+    if external:
+        verify = strata_probe(
+            snap.get("url") or strata_url_for_port(effective_port),
+            timeout=1.0,
+        )
+        if (
+            verify.get("strata")
+            and verify.get("healthy")
+            and _strata_model_match(snap.get("model") or "", verify.get("data"))
+        ):
+            data = verify.get("data") or {}
+            context = (
+                data.get("max_context")
+                or data.get("context_length")
+                or context
+            )
+            model = data.get("model") or data.get("model_name") or model
+        else:
+            _strata_forget_external()
+            snap = strata_runtime_snapshot()
+            effective_port = STRATA_PORT
+            configured_port = STRATA_PORT
+            url = strata_url_for_port(STRATA_PORT)
+            managed = False
+            running = False
+            external = False
+            state = "stopped"
+            model = None
+            error = None
+            pid = None
+            context = None
+            command = None
+            note = None
+    if not running and state not in ("starting", "stopping"):
+        probe_ports = [STRATA_PORT]
+        if effective_port != STRATA_PORT:
+            probe_ports.append(effective_port)
+        for pp in probe_ports:
+            if pp == PORT or pp == _url_port(LLAMA_SWAP, 1234):
+                continue
+            purl = strata_url_for_port(pp)
+            probe = strata_probe(purl, timeout=1.0)
+            if probe.get("strata") and probe.get("healthy"):
+                running = True
+                external = True
+                managed = False
+                state = "running"
+                effective_port = pp
+                configured_port = snap.get("configured_port") or pp
+                url = purl
+                pid = None
+                data = probe.get("data") or {}
+                model = data.get("model") or data.get("model_name") or model
+                context = data.get("max_context") or data.get("context_length") or context
+                error = None
+                break
+        if not running and state not in ("starting", "stopping", "error"):
+            state = "stopped"
+    log_lines = list(snap.get("log") or [])
     return {
         "installed": installed,
         "running": running,
         "version": version,
         "path": binary or None,
-        "port": STRATA_PORT,
-        "url": STRATA_URL,
+        "port": effective_port,
+        "configured_port": configured_port,
+        "fallback_port": snap.get("fallback_port"),
+        "url": url,
+        "state": "running" if running and state == "running" else state,
+        "pid": pid,
+        "model": model,
+        "managed": bool(managed),
+        "external": bool(external),
+        "error": error,
+        "note": note,
+        "context_length": context,
+        "command": command,
+        "log_tail": log_lines[-20:],
         "supported_architectures": list(STRATA_SUPPORTED_ARCHS),
     }
 
@@ -6170,6 +7646,41 @@ def build_status():
             if isinstance(model_data, dict)
             else f"HTTP {code}"
         ) or f"HTTP {code}"
+    try:
+        strata_info = _component_strata(include_version=False)
+    except Exception as e:
+        strata_info = {
+            "installed": bool(strata_binary()),
+            "running": False,
+            "version": None,
+            "path": strata_binary() or None,
+            "port": STRATA_PORT,
+            "configured_port": STRATA_PORT,
+            "fallback_port": None,
+            "url": STRATA_URL,
+            "state": "stopped",
+            "pid": None,
+            "model": None,
+            "managed": False,
+            "external": False,
+            "error": str(e)[:200],
+            "note": None,
+            "context_length": None,
+            "command": None,
+            "log_tail": [],
+        }
+    try:
+        with _components_lock:
+            cached_comps = _components_cache.get("data")
+        cached_ver = (
+            ((cached_comps.get("components") or {}).get("strata") or {}).get("version")
+            if isinstance(cached_comps, dict)
+            else None
+        )
+        if cached_ver and not strata_info.get("version"):
+            strata_info["version"] = cached_ver
+    except Exception:
+        pass
     data = {
         "time": now,
         "llama_swap": {
@@ -6184,6 +7695,7 @@ def build_status():
             "error": err,
         },
         "ollama": ollama,
+        "strata": strata_info,
         "gpu": gpu_info(),
         "mem": mem_info(),
         "cpu": cpu_info(),
@@ -9030,6 +10542,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/components/status":
             refresh = str(qs.get("refresh", ["0"])[0]).lower() in ("1", "true", "yes", "on")
             self.send_json(200, components_status(refresh=refresh))
+        elif path == "/api/strata/status":
+            self.send_json(200, strata_status_payload())
         elif path in (
             "/api/components/updates",
             "/api/components/update-check",
@@ -9313,7 +10827,9 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_config_restore()
             return
         body = self.read_body()
-        if path == "/api/load":
+        if path == "/api/strata/stop":
+            self.handle_strata_stop(body)
+        elif path == "/api/load":
             self.handle_load(body)
         elif path == "/api/model-settings":
             self.handle_model_settings(body)
@@ -9656,14 +11172,19 @@ class Handler(BaseHTTPRequestHandler):
             payload.setdefault("stream", False)
             route = model_backend_route(str(payload.get("model") or "").strip())
             if not route.get("ok"):
+                err_obj = {
+                    "ok": False,
+                    "backend": "strata",
+                    "error": route.get("error") or "Strata backend unavailable",
+                    "state": route.get("state") or "error",
+                    "port": route.get("port"),
+                    "url": route.get("url"),
+                }
+                if route.get("log_tail"):
+                    err_obj["log_tail"] = route.get("log_tail")
                 self.send_json(
                     int(route.get("status") or 503),
-                    {
-                        "ok": False,
-                        "backend": "strata",
-                        "error": route.get("error") or "Strata backend unavailable",
-                        "plan": route.get("plan"),
-                    },
+                    err_obj,
                 )
                 return
             if payload.get("stream"):
@@ -9815,13 +11336,17 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             self.send_json(500, {"ok": False, "error": str(e)})
 
-    def handle_load(self, body):
-        """Load a llama-swap model by sending a minimal inference probe.
+    def handle_strata_stop(self, body):
+        body = body if isinstance(body, dict) else {}
+        only_model = None
+        if body.get("all") is not True:
+            only_model = str(body.get("model") or "").strip() or None
+        res = strata_stop_managed(reason="api-stop", only_model=only_model)
+        code = 200 if res.get("ok") else 502
+        self.send_json(code, res)
 
-        llama-swap starts llama-server on demand for the first request to a
-        configured model, so a tiny non-streaming /v1/chat/completions call is
-        the load operation and directly proves the model is ready to chat.
-        """
+    def handle_load(self, body):
+        """Load a model: llama-swap auto-load probe or managed Strata start."""
         model = str((body or {}).get("model") or "").strip()
         if not model:
             self.send_json(400, {"ok": False, "error": "model is required"})
@@ -9842,30 +11367,111 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             cfg_m = {"backend": "llama-swap", "strata_port": STRATA_PORT}
         if cfg_m.get("backend") == "strata":
+            started = time.time()
             plan = strata_serve_plan(model, cfg_m)
-            info = model_backend_info(model, cfg_m, reg_m, include_plan=False)
+            arch = reg_m.get("architecture")
+            if arch not in STRATA_ARCH_SET:
+                self.send_json(
+                    409,
+                    {
+                        "ok": False,
+                        "backend": "strata",
+                        "method": "strata-serve",
+                        "model": model,
+                        "status": 409,
+                        "port": plan["port"],
+                        "url": plan["url"],
+                        "state": "error",
+                        "error": (
+                            "Strata ไม่รองรับสถาปัตยกรรมของโมเดลนี้"
+                            f" ({arch or 'unknown'}) — รองรับเฉพาะ "
+                            + ", ".join(STRATA_SUPPORTED_ARCHS)
+                        ),
+                    },
+                )
+                return
+            res = strata_start_managed(model, cfg_m, plan, unload_llama=True)
+            elapsed = round(time.time() - started, 3)
+            if not res.get("ok"):
+                status = int(res.get("status") or 502)
+                err = res.get("error") or "เริ่ม Strata ไม่สำเร็จ"
+                log_event(
+                    "model",
+                    f"strata load failed model={model} status={status} error={err[:200]}",
+                    "ERROR",
+                )
+                self.send_json(
+                    status,
+                    {
+                        "ok": False,
+                        "backend": "strata",
+                        "method": "strata-serve",
+                        "model": model,
+                        "status": status,
+                        "state": res.get("state") or "error",
+                        "running": False,
+                        "managed": bool(res.get("managed")),
+                        "external": bool(res.get("external")),
+                        "pid": res.get("pid"),
+                        "port": res.get("port") or plan["port"],
+                        "configured_port": res.get("configured_port") or plan["port"],
+                        "fallback_port": res.get("fallback_port"),
+                        "url": res.get("url") or plan["url"],
+                        "profile": res.get("profile") or plan["profile"],
+                        "command": res.get("command") or plan["command"],
+                        "note": res.get("note"),
+                        "error": err,
+                        "elapsed_seconds": elapsed,
+                        "llama_swap_unload": res.get("llama_swap_unload"),
+                        "stopped_previous": res.get("stopped_previous"),
+                        "log_tail": res.get("log_tail")
+                        or (res.get("runtime") or {}).get("log_tail")
+                        or [],
+                        "runtime": res.get("runtime"),
+                    },
+                )
+                return
+            invalidate_status_cache()
             log_event(
                 "model",
-                f"load skipped: {model} uses strata backend (plan only, port={plan['port']})",
+                f"strata loaded model={model} port={res.get('port')} "
+                f"pid={res.get('pid')} managed={res.get('managed')} elapsed={elapsed}s",
             )
             self.send_json(
                 200,
                 {
-                    "ok": False,
-                    "method": "strata-serve-plan",
+                    "ok": True,
                     "backend": "strata",
+                    "method": "strata-serve",
                     "model": model,
-                    "port": plan["port"],
-                    "url": plan["url"],
-                    "running": info["strata_running"],
-                    "plan": plan,
-                    "error": (
-                        "โมเดลนี้ตั้งค่า backend เป็น Strata — ไม่โหลดผ่าน llama-swap; "
-                        f"เริ่ม Strata แยกพอร์ตด้วย: {plan['command']}"
-                    ),
+                    "display_name": reg_m.get("display_name") or model,
+                    "architecture": arch,
+                    "state": "running",
+                    "running": True,
+                    "managed": bool(res.get("managed")),
+                    "external": bool(res.get("external")),
+                    "started": bool(res.get("started")),
+                    "already_running": bool(res.get("already_running")),
+                    "pid": res.get("pid"),
+                    "port": res.get("port"),
+                    "configured_port": res.get("configured_port") or plan["port"],
+                    "fallback_port": res.get("fallback_port"),
+                    "url": res.get("url") or plan["url"],
+                    "profile": res.get("profile") or plan["profile"],
+                    "command": res.get("command") or plan["command"],
+                    "context_length": res.get("context_length"),
+                    "note": res.get("note"),
+                    "elapsed_seconds": elapsed,
+                    "startup_seconds": res.get("startup_seconds"),
+                    "llama_swap_unload": res.get("llama_swap_unload"),
+                    "stopped_previous": res.get("stopped_previous"),
+                    "log_tail": res.get("log_tail") or [],
+                    "runtime": res.get("runtime"),
                 },
             )
             return
+        strata_stop = _strata_stop_for_llama_route(reason="load-llama-swap")
+        strata_extra = {"strata_stop": strata_stop} if strata_stop is not None else {}
         started = time.time()
         code, data = llama_api(
             "POST",
@@ -9902,6 +11508,7 @@ class Handler(BaseHTTPRequestHandler):
                     "error": err,
                     "status": code,
                     "elapsed_seconds": elapsed,
+                    **strata_extra,
                 },
             )
             return
@@ -9956,6 +11563,7 @@ class Handler(BaseHTTPRequestHandler):
                 "elapsed_seconds": elapsed,
                 "running": running,
                 "gpu": gpu_info(),
+                **strata_extra,
             },
         )
 
@@ -9973,24 +11581,76 @@ class Handler(BaseHTTPRequestHandler):
             cfg_u, _cfg_u_path = read_model_config(inst)
         except Exception:
             cfg_u = {}
-        if cfg_u.get("backend") == "strata":
-            plan = strata_serve_plan(inst, cfg_u)
+        snap = strata_runtime_snapshot()
+        cfg_strata = cfg_u.get("backend") == "strata"
+        managed_holds = bool(
+            snap.get("managed") and str(snap.get("model") or "") == inst
+        )
+        if cfg_strata or managed_holds:
+            stop_res = strata_stop_managed(reason="unload", only_model=inst)
+            try:
+                cfg_port = int(cfg_u.get("strata_port") or STRATA_PORT)
+            except Exception:
+                cfg_port = STRATA_PORT
+            if not (1 <= cfg_port <= 65535):
+                cfg_port = STRATA_PORT
+            probe_external = False
+            ext_port = stop_res.get("port") or cfg_port
+            if (
+                cfg_strata
+                and not stop_res.get("stopped")
+                and not stop_res.get("external")
+            ):
+                purl = strata_url_for_port(cfg_port)
+                probe = strata_probe(purl, timeout=0.8)
+                if (
+                    probe.get("strata")
+                    and probe.get("healthy")
+                    and _strata_model_match(inst, probe.get("data"))
+                ):
+                    probe_external = True
+                    ext_port = cfg_port
+            note = stop_res.get("note")
+            if probe_external:
+                note = "Strata ที่รันอยู่เป็นโปรเซสภายนอก — Dashboard จะไม่หยุดให้"
+            stopped = bool(stop_res.get("stopped"))
+            external = bool(stop_res.get("external") or probe_external)
+            state = (
+                "running"
+                if external
+                else (stop_res.get("state") or "stopped")
+            )
+            log_event(
+                "model",
+                f"unload strata model={inst} stopped={stopped} external={external} "
+                f"state={state} skipped={bool(stop_res.get('skipped'))}",
+            )
             self.send_json(
                 200,
                 {
                     "ok": True,
                     "backend": "strata",
                     "model": inst,
-                    "skipped": True,
-                    "plan": plan,
+                    "stopped": stopped,
+                    "skipped": bool(stop_res.get("skipped")) and not stopped,
+                    "already_stopped": bool(stop_res.get("already_stopped")) and not stopped,
+                    "external": external,
+                    "state": state,
+                    "pid": stop_res.get("pid") if stopped else None,
+                    "port": int(ext_port) if ext_port else cfg_port,
+                    "configured_port": stop_res.get("configured_port") or cfg_port,
+                    "fallback_port": stop_res.get("fallback_port"),
+                    "url": strata_url_for_port(ext_port or cfg_port),
                     "running": [],
-                    "note": (
-                        "โมเดลนี้ใช้ Strata backend — ไม่แตะ llama-swap; "
-                        "หยุด Strata ผ่าน CLI ของ Strata (strata runtime stop)"
-                    ),
+                    "note": note,
+                    "strata": stop_res,
                 },
             )
             return
+        strata_stop = None
+        if snap.get("managed") and str(snap.get("model") or "") == inst:
+            strata_stop = strata_stop_managed(reason="unload", only_model=inst)
+        strata_extra = {"strata_stop": strata_stop} if strata_stop is not None else {}
         started = time.time()
         code, data = llama_api(
             "POST",
@@ -10011,6 +11671,7 @@ class Handler(BaseHTTPRequestHandler):
                     "status": code,
                     "error": str(err or f"llama-swap HTTP {code}")[:400],
                     "elapsed_seconds": round(time.time() - started, 3),
+                    **strata_extra,
                 },
             )
             return
@@ -10026,6 +11687,7 @@ class Handler(BaseHTTPRequestHandler):
                 "elapsed_seconds": round(time.time() - started, 3),
                 "running": running,
                 "gpu": gpu_info(),
+                **strata_extra,
             },
         )
 
@@ -10838,14 +12500,19 @@ class Handler(BaseHTTPRequestHandler):
 
         route = model_backend_route(model)
         if not route.get("ok"):
+            err_obj = {
+                "ok": False,
+                "backend": "strata",
+                "error": route.get("error") or "Strata backend unavailable",
+                "state": route.get("state") or "error",
+                "port": route.get("port"),
+                "url": route.get("url"),
+            }
+            if route.get("log_tail"):
+                err_obj["log_tail"] = route.get("log_tail")
             self.send_json(
                 int(route.get("status") or 503),
-                {
-                    "ok": False,
-                    "backend": "strata",
-                    "error": route.get("error") or "Strata backend unavailable",
-                    "plan": route.get("plan"),
-                },
+                err_obj,
             )
             return
         self.proxy_stream(
@@ -10859,6 +12526,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         print("%s - %s" % (self.address_string(), fmt % args), flush=True)
+
+
+def _dashboard_sigterm_handler(signum, frame):
+    try:
+        cleanup_strata_on_exit(f"signal-{signum}")
+    finally:
+        raise SystemExit(0)
 
 
 def main():
@@ -10876,6 +12550,11 @@ def main():
             f"(token_file={MCP_TOKEN_FILE}, source="
             f"{'env' if str(env('MCP_TOKEN', '')).strip() else 'file'})",
         )
+    try:
+        signal.signal(signal.SIGTERM, _dashboard_sigterm_handler)
+    except Exception:
+        pass
+    atexit.register(cleanup_strata_on_exit)
     threading.Thread(target=idle_watchdog, daemon=True).start()
     POWER_SAMPLER.start()
     HEALTH_MONITOR.start()
@@ -10889,6 +12568,14 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        try:
+            cleanup_strata_on_exit("dashboard-exit")
+        except Exception:
+            pass
+        try:
+            httpd.server_close()
+        except Exception:
+            pass
         POWER_SAMPLER.stop()
         HEALTH_MONITOR.stop()
 

@@ -997,6 +997,31 @@
     "ยังไม่มีสิทธิ์สั่งรีบูตแบบไม่ต้องรหัสผ่าน — รัน sudo bash ~/local-ai-headless/install-llama-swap-root.sh เพื่อติดตั้ง /etc/sudoers.d/local-ai-headless (อนุญาตเฉพาะ /usr/bin/systemctl reboot, restart llama-swap.service, llama-swap-sync)": "No passwordless reboot permission yet — run sudo bash ~/local-ai-headless/install-llama-swap-root.sh to install /etc/sudoers.d/local-ai-headless (allows only /usr/bin/systemctl reboot, restart llama-swap.service, llama-swap-sync)",
     "ยังไม่มีสิทธิ์สั่งปิดเครื่องแบบไม่ต้องรหัสผ่าน — รัน installer (stage 05) หรือเพิ่ม /usr/bin/systemctl poweroff ใน /etc/sudoers.d/local-ai-headless": "No passwordless power-off permission yet — run the installer (stage 05) or add /usr/bin/systemctl poweroff to /etc/sudoers.d/local-ai-headless",
     "size ต้องอยู่ในรูปแบบ 1024x1024": "size must look like 1024x1024",
+
+    /* --- Strata managed runtime / Part 6 --- */
+    "กำลังเริ่ม...": "Starting...",
+    "กำลังเริ่ม…": "Starting…",
+    "กำลังหยุด...": "Stopping...",
+    "กำลังหยุด…": "Stopping…",
+    "หยุดแล้ว": "Stopped",
+    "· หยุด Strata แล้ว": "· stopped Strata",
+    "เริ่ม Strata ไม่สำเร็จ": "Failed to start Strata",
+    "ข้ามการหยุด Strata": "Skipped stopping Strata",
+    "Strata หยุดอยู่แล้ว": "Strata is already stopped",
+    "ข้ามการหยุด Strata — กำลังรันโมเดลอื่นอยู่":
+      "Skipped stopping Strata — another model is running",
+    "Strata ที่รันอยู่เป็นโปรเซสภายนอก — Dashboard จะไม่หยุดให้":
+      "Running Strata is an external process — the Dashboard will not stop it",
+    "หยุด Strata ที่ Dashboard เริ่มไว้แล้ว — llama-swap ไม่ถูกแตะต้อง":
+      "Stopped Strata started by the Dashboard — llama-swap was not touched",
+    "หยุดโมเดลใน llama-swap ก่อนเริ่ม Strata ไม่สำเร็จ":
+      "Failed to unload llama-swap models before starting Strata",
+    "Dashboard กำลังปิด — ยกเลิกการเริ่ม Strata":
+      "Dashboard is shutting down — cancelled starting Strata",
+    "หยุด Strata เดิมไม่สำเร็จ": "Failed to stop the previous Strata",
+    "ไม่พบพอร์ตว่างสำหรับ Strata": "No free port found for Strata",
+    "โมเดลที่โหลดอยู่จะถูก unload และคืน VRAM ให้ระบบ — รวมถึงหยุด Strata ที่ Dashboard ดูแลอยู่ (Strata ภายนอกจะไม่ถูกหยุด)":
+      "Loaded models will be unloaded and VRAM returned to the system — including stopping Dashboard-managed Strata (external Strata is left running)",
   };
 
   /* ------------------------------------------------------------------------
@@ -1004,6 +1029,36 @@
      Each entry: [RegExp, replacement function].
      ---------------------------------------------------------------------- */
   var RULES = [
+    /* --- Part 6: Dashboard-managed Strata runtime --- */
+    [/^กำลังเริ่ม Strata สำหรับ (.+?) — หยุดโมเดลใน llama-swap ก่อนแล้วเริ่มเซิร์ฟเวอร์แยกพอร์ต$/,
+      function (m) { return "Starting Strata for " + m[1] + " — unloading llama-swap first, then starting on a separate port"; }],
+    [/^กำลังเริ่มโหลด (.+?) ผ่าน llama-swap$/,
+      function (m) { return "Starting to load " + m[1] + " via llama-swap"; }],
+    [/^หยุด Strata แล้ว · (.+)$/,
+      function (m) { return "Stopped Strata · " + trPart(m[1]); }],
+    [/^Unloaded (.+?) · หยุด Strata แล้ว$/,
+      function (m) { return "Unloaded " + m[1] + " · stopped Strata"; }],
+    [/^Chat error: (.+)$/,
+      function (m) { return "Chat error: " + trPart(m[1]); }],
+    [/^Load failed: (.+)$/,
+      function (m) { return "Load failed: " + trPart(m[1]); }],
+    [/^Unload failed: (.+)$/,
+      function (m) { return "Unload failed: " + trPart(m[1]); }],
+    [/^Strata ออกก่อนพร้อมใช้งาน \(code (.+?)\)$/,
+      function (m) { return "Strata exited before becoming ready (code " + m[1] + ")"; }],
+    [/^Strata หยุดทำงานกะทันหัน \(code (.+?)\)$/,
+      function (m) { return "Strata stopped unexpectedly (code " + m[1] + ")"; }],
+    [/^พอร์ต (.+?) ถูกใช้อยู่ — ใช้พอร์ต (.+?) แทน$/,
+      function (m) { return "Port " + m[1] + " is in use — using port " + m[2] + " instead"; }],
+    [/^ไม่พบพอร์ตว่างสำหรับ Strata ตั้งแต่ (.+?) \(สแกน (.+?) พอร์ต\) — ปิดโปรแกรมที่ใช้พอร์ตหรือตั้ง strata_port ใหม่$/,
+      function (m) { return "No free port for Strata starting at " + m[1] + " (scanned " + m[2] + " ports) — close the app using the port or set a new strata_port"; }],
+    [/^หยุดโมเดลใน llama-swap ก่อนเริ่ม Strata ไม่สำเร็จ \(HTTP (\d+)\)(.*)$/,
+      function (m) { return "Failed to unload llama-swap models before starting Strata (HTTP " + m[1] + ")" + trPart(m[2]); }],
+    [/^เริ่ม Strata ไม่สำเร็จ: (.+)$/,
+      function (m) { return "Failed to start Strata: " + trPart(m[1]); }],
+    [/^Strata เริ่มไม่ทันเวลา \((.+?) วิ\)$/,
+      function (m) { return "Strata did not start in time (" + m[1] + "s)"; }],
+
     /* --- action verbs / component jobs (before generic rules) --- */
     [/^กำลัง (Start|Stop|Restart) ComfyUI…$/, function (m) {
       var v = m[1];
@@ -1152,7 +1207,10 @@
     [/^(.+?) — กลับเป็นค่าเริ่มต้นและ resync config llama-swap แล้ว$/,
       function (m) { return trPart(m[1]) + " — restored to defaults and the llama-swap config was resynced"; }],
     [/^Strata · แยกพอร์ต (.+?) · (.+)$/,
-      function (m) { return "Strata · separate port " + m[1] + " · " + trPart(m[2]); }],
+      function (m) {
+        var rest = m[2].split(" · ").map(function (x) { return trPart(x); }).join(" · ");
+        return "Strata · separate port " + m[1] + " · " + rest;
+      }],
     [/^(\d+) ข้อความ(.*)$/, function (m) { return m[1] + " messages" + trPart(m[2]); }],
     [/^\[ไฟล์แนบ: (.+?)\] ``` (.*?) ```$/,
       function (m) { return "[Attachment: " + m[1] + "]\n```\n" + m[2] + "\n```"; }],
@@ -1364,7 +1422,10 @@
     [/^ComfyUI (.*?) สำเร็จ( · พร้อมใช้งาน)?$/, function (m) { return "ComfyUI " + m[1] + " succeeded" + (m[2] ? " · ready" : ""); }],
     [/^ComfyUI (.*?) ไม่สำเร็จ$/, function (m) { return "ComfyUI " + m[1] + " failed"; }],
     [/^ComfyUI (.*?) ไม่สำเร็จ: (.+)$/, function (m) { return "ComfyUI " + m[1] + " failed: " + m[2]; }],
-    [/^คืน VRAM แล้ว · unload (\d+) โมเดล(.*)$/, function (m) { return "VRAM freed · unloaded " + m[1] + " model(s)" + (m[2] || ""); }],
+    [/^คืน VRAM แล้ว · unload (\d+) โมเดล(.*)$/, function (m) {
+      var tail = (m[2] || "").replace(/^ · หยุด Strata แล้ว/, " · stopped Strata");
+      return "VRAM freed · unloaded " + m[1] + " model(s)" + trPart(tail);
+    }],
     [/^ลบ (.+?) แล้ว · คืนพื้นที่ (.+?) GB$/, function (m) { return "Deleted " + m[1] + " · freed " + m[2] + " GB"; }],
     [/^บันทึก preset “(.+?)” แล้ว$/, function (m) { return "Preset “" + m[1] + "” saved"; }],
     [/^ลบ preset “(.+?)”\?$/, function (m) { return "Delete preset “" + m[1] + "”?"; }],
@@ -1479,8 +1540,8 @@
       function (m) { return "Architecture: " + m[1] + " · Strata " + (m[2] === "รองรับ" ? "supported" : "unsupported") + " (" + m[3] + ")"; }],
     [/^Strata ยังไม่ทำงานที่ (.+?) — เริ่มด้วยคำสั่งด้านล่าง \(แยกพอร์ตจาก llama-swap\)$/,
       function (m) { return "Strata is not running at " + m[1] + " — start it with the command below (separate port from llama-swap)"; }],
-    [/^Strata ทำงานอยู่ที่ (.+?) — แชทของโมเดลนี้จะส่งไป Strata โดยไม่โหลดผ่าน llama-swap$/,
-      function (m) { return "Strata is running at " + m[1] + " — chat for this model goes to Strata without loading via llama-swap"; }],
+    [/^Strata ทำงานอยู่ที่ (.+?) — แชทของโมเดลนี้จะส่งไป Strata โดยไม่โหลดผ่าน llama-swap(.*)$/,
+      function (m) { return "Strata is running at " + m[1] + " — chat for this model goes to Strata without loading via llama-swap" + trPart(m[2]); }],
     [/^Strata พร้อมใช้งาน \(พอร์ตแยก (.+?)\) — เลือก Strata เพื่อใช้ backend นี้$/,
       function (m) { return "Strata is available (separate port " + m[1] + ") — select Strata to use this backend"; }],
     [/^Strata · แยกพอร์ต (.+?) · (ทำงานอยู่|หยุดอยู่|ยังไม่ได้ติดตั้ง)$/,
