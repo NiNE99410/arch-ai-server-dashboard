@@ -9,6 +9,14 @@ section "04 · network + headless"
 # --- sshd -----------------------------------------------------------------
 pac_install openssh
 if [ -f /etc/ssh/sshd_config ]; then
+  # Fresh Arch installs have no SSH host keys until sshd starts once. Generate
+  # any missing keys idempotently before validating the config, otherwise
+  # `sshd -t` fails with "no hostkeys available".
+  if is_dry; then
+    info "[dry-run] would run ssh-keygen -A (create missing SSH host keys)"
+  else
+    run ssh-keygen -A || die "could not generate SSH host keys (ssh-keygen -A)"
+  fi
   run sshd -t || die "sshd config test failed — fix /etc/ssh/sshd_config"
 fi
 enable_now sshd.service

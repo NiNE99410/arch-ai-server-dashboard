@@ -91,6 +91,7 @@
 - ผู้ใช้ปกติที่อยู่ในกลุ่ม `wheel` ( installer จะขอ sudo ครั้งเดียว )
 - เน็ตเวิร์กที่ต่อถึง `archlinux.org` และ `github.com`
 - ดิสก์ว่างอย่างน้อย ~20 GB (ไม่รวมไฟล์โมเดล)
+- `whiptail` หรือ `dialog` สำหรับเมนูเลือกคอมโพเนนต์แบบ interactive — ถ้ายังไม่มี installer จะติดตั้ง `libnewt` (whiptail) ให้ผ่าน `pacman -S --needed --noconfirm` หรือ fallback เป็นเมนูข้อความอัตโนมัติ
 
 ### ติดตั้ง
 
@@ -103,9 +104,13 @@ cd ~/local-ai-headless
 ตัวติดตั้งจะ:
 
 1. **ขอ sudo ครั้งเดียว** (`sudo -v` + keepalive เบื้องหลัง)
-2. รัน 5 stage ตามลำดับ (ดู [ข้อ 6](#6-โครงสร้างตัวติดตั้ง-5-stage))
-3. สร้าง `dashboard/.env` พร้อมสุ่ม `DASHBOARD_SESSION_SECRET` และ `JWT_SECRET` (`openssl rand -hex 32`)
-4. เขียน log ทั้งหมดลง `install.log`
+2. แสดง **หน้าเลือก optional components** (เฉพาะเมื่อรันใน terminal แบบ interactive และไม่ได้ใส่ `--yes`) — ค่า `--with-*` / `--without-*` ที่ส่งมาจะถูกเลือกไว้ให้แล้ว; ถ้าไม่มี `whiptail`/`dialog` จะติดตั้ง `libnewt` ให้ หรือใช้เมนูข้อความแทน
+3. รัน 5 stage ตามลำดับ (ดู [ข้อ 6](#6-โครงสร้างตัวติดตั้ง-5-stage)) — stage 04 จะรัน `ssh-keygen -A` สร้าง SSH host keys ที่ยังไม่มีก่อนตรวจ `sshd -t` (เครื่อง Arch ใหม่มักยังไม่มี host keys)
+4. สร้าง `dashboard/.env` พร้อมสุ่ม `DASHBOARD_SESSION_SECRET` และ `JWT_SECRET` (`openssl rand -hex 32`)
+5. เขียน log ทั้งหมดลง `install.log`
+
+> ถ้าต้องการติดตั้งแบบไม่ถามอะไรเลย (เช่น automation) ให้ใช้ `--yes`:
+> `./install.sh --yes --with-tailscale`
 
 ### flags ที่ใช้บ่อย
 
@@ -115,7 +120,7 @@ cd ~/local-ai-headless
 ./install.sh --mock-gpu=AMD       # จำลอง vendor อื่น
 ./install.sh --cpu                # บังคับ CPU-only
 ./install.sh --skip-llama-cpp     # ใช้ llama-server ที่มีอยู่ ไม่ build ใหม่
-./install.sh --yes                # ไม่ถามยืนยัน
+./install.sh --yes                # ไม่ถามยืนยัน + ข้ามหน้าเลือก optional components
 ./install.sh --stages=01,02       # รันเฉพาะบาง stage (ทำซ้ำได้)
 # คอมโพเนนต์เสริมเป็นตัวเลือก (ค่าเริ่มต้น = ไม่ติดตั้ง):
 ./install.sh --with-openwebui     # เปิดใช้ Open WebUI container (stage 03)
@@ -123,8 +128,11 @@ cd ~/local-ai-headless
 ./install.sh --with-openrgb       # เปิดใช้การควบคุมไฟ RGB (OpenRGB)
 ./install.sh --with-strata        # ติดตั้ง/อัปเดต Strata Terminal (ไม่โหลดโมเดลอัตโนมัติ)
 ./install.sh --with-tailscale     # ติดตั้ง/เปิด tailscaled + ตั้ง operator (ล็อกอินทีหลังใน Dashboard → Tailscale)
+./install.sh --yes --with-tailscale  # เหมือนด้านบน แต่ไม่แสดงเมนู (unattended)
 ./install.sh --without-openwebui --without-comfyui --without-openrgb --without-strata --without-tailscale   # ปิดชัดเจน (default)
 ```
+
+> `--with-*` / `--without-*` ไม่ได้ข้ามเมนูอีกต่อไป — ใน terminal แบบ interactive เมนูจะยังเปิดโดยเลือกค่าเหล่านี้ไว้ให้แล้ว; ใช้ `--yes` เมื่อต้องการข้ามเมนูทั้งหมด
 
 ### environment ที่ตัวติดตั้งอ่าน
 
@@ -331,7 +339,7 @@ chmod 600 dashboard/.env
 | 01 | `scripts/01_preflight.sh` | ตรวจ OS/kernel/bootloader/cmdline, CPU/RAM/ดิสก์, GPU (`DETECTED_GPU="${MOCK_GPU_TYPE:-$(lspci ...)}"`), บริการเดิม, พอร์ต, เครือข่าย — เขียนผลลง `.install-state` |
 | 02 | `scripts/02_system_deps.sh` | ติดตั้ง base tools (`openssh`), AUR helper (`yay`/`paru`), ไดรเวอร์ตาม vendor (NVIDIA `nvidia-dkms`+`cuda`+`nvidia-container-toolkit`, AMD `mesa`/`vulkan-radeon`, Intel, CPU), docker — โหลด nvidia module และ `nvidia-ctk` (ข้ามใน mock) |
 | 03 | `scripts/03_ai_backends.sh` | build llama.cpp (`GGML_CUDA`/`HIP`/CPU), ดาวน์โหลด llama-swap release, รัน `install-llama-swap-root.sh`; Open WebUI + ComfyUI + OpenRGB + Strata + Tailscale เป็น **optional** (ข้ามโดย default เว้นแต่สั่ง `--with-openwebui` / `--with-comfyui` / `--with-openrgb` / `--with-strata` / `--with-tailscale`) รองรับ `COMPONENTS_ONLY=1` และ dry-run |
-| 04 | `scripts/04_network_headless.sh` | เปิด `sshd`; ถ้า `--with-tailscale` จะติดตั้ง/เปิด `tailscaled`, ตั้ง operator เป็น user ของ Dashboard, แล้ว `tailscale up` ด้วย `TAILSCALE_AUTHKEY` (ถ้าไม่ตั้ง key จะข้ามไปล็อกอินในแท็บ Tailscale); ปิด display manager, `set-default multi-user.target` (จำค่าเดิม), เปิดพอร์ต firewalld ถ้ามี |
+| 04 | `scripts/04_network_headless.sh` | เปิด `sshd` (รัน `ssh-keygen -A` สร้าง host keys ที่ยังไม่มีก่อน `sshd -t`); ถ้า `--with-tailscale` จะติดตั้ง/เปิด `tailscaled`, ตั้ง operator เป็น user ของ Dashboard, แล้ว `tailscale up` ด้วย `TAILSCALE_AUTHKEY` (ถ้าไม่ตั้ง key จะข้ามไปล็อกอินในแท็บ Tailscale); ปิด display manager, `set-default multi-user.target` (จำค่าเดิม), เปิดพอร์ต firewalld ถ้ามี |
 | 05 | `scripts/05_dashboard_setup.sh` | สร้าง/รวม `.env` + สุ่ม secrets, สร้าง state dir `0700`, เขียน user unit `arch-ai-dashboard.service` (พร้อม migrate จาก `lmstudio-dashboard.service` เดิมอย่างปลอดภัย), `enable --now`, ติดตั้ง sudoers (จำกัดคำสั่ง) + polkit rule, ตรวจ health |
 
 ตัวอย่างรัน stage เดี่ยว:
@@ -847,6 +855,16 @@ systemctl --user restart arch-ai-dashboard.service
 systemctl --user status comfyui.service --no-pager -l | head -20
 journalctl --user -u comfyui.service -n 120 --no-pager
 curl -s http://127.0.0.1:8188/system_stats | head -c 200; echo
+```
+
+**stage 04 ขึ้น `sshd: no hostkeys available -- exiting`**
+
+เครื่อง Arch ที่เพิ่งติดตั้งยังไม่มี SSH host keys ทำให้ `sshd -t` fail — installer รุ่นใหม่รัน `ssh-keygen -A` ให้อัตโนมัติแล้ว (ข้ามใน `--dry-run`) ถ้าเจอ error นี้จากรุ่นเก่าหรือรัน stage ด้วยมือ:
+
+```bash
+sudo ssh-keygen -A
+sudo sshd -t
+sudo systemctl enable --now sshd
 ```
 
 **รีบูตแล้ว SSH/Tailscale ไม่ต่อ**

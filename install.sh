@@ -12,15 +12,17 @@
 #   ./install.sh --with-comfyui      # also install ComfyUI (venv)
 #   ./install.sh --with-openrgb      # also install OpenRGB (RGB lighting control)
 #   ./install.sh --with-strata       # also install/update Strata Terminal (no model load)
-#   ./install.sh --with-tailscale    # also install Tailscale (login later in Dashboard → Tailscale)
+#   ./install.sh --with-tailscale    # preselect Tailscale (login later in Dashboard → Tailscale)
+#   ./install.sh --yes --with-tailscale  # non-interactive: skip the component chooser
 #   ./install.sh --without-ollama --without-openwebui --without-comfyui --without-openrgb --without-strata --without-tailscale
-#                                    # explicit choices skip the interactive optional-component menu
+#                                    # explicit choices (still preselectable in the chooser; add --yes to skip it)
 #
 # Essentials are always installed automatically without asking: base packages,
 # Python/venv, GPU drivers/CUDA, llama.cpp + llama-swap, dashboard/deps, and
-# headless networking (sshd). Interactive runs without any --with-* /
-# --without-* flag ask ONLY about the 6 optional components above
-# (whiptail/dialog or a numeric bash menu), then show a short summary before starting.
+# headless networking (sshd). Interactive runs (TTY, without --yes) show the
+# optional-component chooser for the 6 components above with --with-* /
+# --without-* choices preselected (whiptail/dialog, auto-installs libnewt when
+# needed, or a numeric bash fallback), then show a short summary before starting.
 #
 # One-liner from a private repo:
 #   read -rsp 'GitHub token: ' GH_TOKEN && echo && \
@@ -53,13 +55,8 @@ MOCK_GPU_TYPE="${MOCK_GPU_TYPE:-}"
 SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-0}"
 ASSUME_YES="${ASSUME_YES:-0}"
 # Optional components: OFF by default so the installer never forces them.
-# Remember whether the caller already chose explicitly via env or flags; only
-# a fully interactive run with no explicit optional choices gets the menu.
-OPTIONAL_EXPLICIT=0
-for _opt_var in INSTALL_OLLAMA INSTALL_OPENWEBUI INSTALL_COMFYUI INSTALL_OPENRGB INSTALL_STRATA INSTALL_TAILSCALE; do
-  case "${!_opt_var+x}" in x) OPTIONAL_EXPLICIT=1 ;; esac
-done
-unset _opt_var
+# --with-* / --without-* (and INSTALL_* env) preselect items in the interactive
+# chooser; --yes skips the chooser for unattended runs.
 INSTALL_OLLAMA="${INSTALL_OLLAMA:-0}"
 INSTALL_OPENWEBUI="${INSTALL_OPENWEBUI:-0}"
 INSTALL_COMFYUI="${INSTALL_COMFYUI:-0}"
@@ -84,18 +81,18 @@ while [ $# -gt 0 ]; do
     --mock-gpu=*)  MOCK_GPU_TYPE="${1#*=}"; SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-1}" ;;
     --cpu)         MOCK_GPU_TYPE=CPU; SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-1}" ;;
     --skip-llama-cpp) SKIP_LLAMA_CPP=1 ;;
-    --with-ollama) INSTALL_OLLAMA=1; OPTIONAL_EXPLICIT=1 ;;
-    --without-ollama) INSTALL_OLLAMA=0; OPTIONAL_EXPLICIT=1 ;;
-    --with-openwebui) INSTALL_OPENWEBUI=1; OPTIONAL_EXPLICIT=1 ;;
-    --without-openwebui) INSTALL_OPENWEBUI=0; OPTIONAL_EXPLICIT=1 ;;
-    --with-comfyui) INSTALL_COMFYUI=1; OPTIONAL_EXPLICIT=1 ;;
-    --without-comfyui) INSTALL_COMFYUI=0; OPTIONAL_EXPLICIT=1 ;;
-    --with-openrgb) INSTALL_OPENRGB=1; OPTIONAL_EXPLICIT=1 ;;
-    --without-openrgb) INSTALL_OPENRGB=0; OPTIONAL_EXPLICIT=1 ;;
-    --with-strata) INSTALL_STRATA=1; OPTIONAL_EXPLICIT=1 ;;
-    --without-strata) INSTALL_STRATA=0; OPTIONAL_EXPLICIT=1 ;;
-    --with-tailscale) INSTALL_TAILSCALE=1; OPTIONAL_EXPLICIT=1 ;;
-    --without-tailscale) INSTALL_TAILSCALE=0; OPTIONAL_EXPLICIT=1 ;;
+    --with-ollama) INSTALL_OLLAMA=1 ;;
+    --without-ollama) INSTALL_OLLAMA=0 ;;
+    --with-openwebui) INSTALL_OPENWEBUI=1 ;;
+    --without-openwebui) INSTALL_OPENWEBUI=0 ;;
+    --with-comfyui) INSTALL_COMFYUI=1 ;;
+    --without-comfyui) INSTALL_COMFYUI=0 ;;
+    --with-openrgb) INSTALL_OPENRGB=1 ;;
+    --without-openrgb) INSTALL_OPENRGB=0 ;;
+    --with-strata) INSTALL_STRATA=1 ;;
+    --without-strata) INSTALL_STRATA=0 ;;
+    --with-tailscale) INSTALL_TAILSCALE=1 ;;
+    --without-tailscale) INSTALL_TAILSCALE=0 ;;
     --yes|-y)      ASSUME_YES=1 ;;
     --stages=*)    STAGES="${1#*=}" ;;
     -h|--help)
@@ -121,8 +118,73 @@ note() { printf '    %s\n' "$*"; }
 warn() { printf '%s warn%s %s\n' "$(_c '1;33')" "$(_c 0)" "$*" >&2; }
 die()  { printf '%s fail%s %s\n' "$(_c '1;31')" "$(_c 0)" "$*" >&2; exit 1; }
 
+# ---------------------------------------------------------------------------
+# sudo once + keepalive (needed before the chooser so libnewt/whiptail can be installed)
+# ---------------------------------------------------------------------------
+SUDO=()
+SUDO_KEEPALIVE_PID=""
+cleanup_sudo_keepalive() {
+  if [ -n "${SUDO_KEEPALIVE_PID:-}" ]; then
+    kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+    wait "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+    SUDO_KEEPALIVE_PID=""
+  fi
+}
+trap cleanup_sudo_keepalive EXIT
+trap 'cleanup_sudo_keepalive; exit 130' INT
+trap 'cleanup_sudo_keepalive; exit 143' TERM
+trap 'cleanup_sudo_keepalive; exit 129' HUP
+
+if [ "$(id -u)" -eq 0 ]; then
+  note "running as root — sudo keepalive not needed"
+elif [ "$DRY_RUN" = "1" ]; then
+  note "dry-run: skipping sudo authentication (stages run read-only as $(id -un))"
+else
+  command -v sudo >/dev/null 2>&1 || die "sudo is required"
+  say "requesting sudo (you will be asked once)"
+  sudo -v || die "sudo authentication failed"
+  # Refresh the sudo timestamp while long builds run. The trap above stops it
+  # on normal exit, Ctrl-C, SIGTERM or a dropped SSH session.
+  ( while :; do sleep 60; sudo -n true 2>/dev/null || exit 0; done ) </dev/null >/dev/null 2>&1 &
+  SUDO_KEEPALIVE_PID=$!
+  SUDO=(sudo -n)
+fi
+
 # Optional chooser runs before logging redirects stdout so whiptail/dialog
 # still see a real terminal; its result is logged in the header below.
+selected_optional_tokens() {
+  local out=""
+  [ "$INSTALL_OLLAMA" = "1" ] && out="$out ollama"
+  [ "$INSTALL_OPENWEBUI" = "1" ] && out="$out openwebui"
+  [ "$INSTALL_COMFYUI" = "1" ] && out="$out comfyui"
+  [ "$INSTALL_OPENRGB" = "1" ] && out="$out openrgb"
+  [ "$INSTALL_STRATA" = "1" ] && out="$out strata"
+  [ "$INSTALL_TAILSCALE" = "1" ] && out="$out tailscale"
+  printf '%s' "${out# }"
+}
+
+ensure_chooser_tool() {
+  command -v whiptail >/dev/null 2>&1 && return 0
+  command -v dialog >/dev/null 2>&1 && return 0
+  if [ "$DRY_RUN" = "1" ]; then
+    note "whiptail/dialog not found — dry-run uses the built-in text menu"
+    return 0
+  fi
+  if ! command -v pacman >/dev/null 2>&1; then
+    note "whiptail/dialog and pacman not found — using the built-in text menu"
+    return 0
+  fi
+  note "installing libnewt (whiptail) for the component chooser..."
+  local -a pac_cmd=(pacman)
+  if [ "${#SUDO[@]}" -gt 0 ]; then
+    pac_cmd=("${SUDO[@]}" pacman)
+  fi
+  if "${pac_cmd[@]}" -S --needed --noconfirm libnewt >/dev/null 2>&1 && command -v whiptail >/dev/null 2>&1; then
+    return 0
+  fi
+  warn "could not install libnewt — falling back to the built-in text menu"
+}
+
 apply_optional_selection() {
   local picked=" $* " tok
   INSTALL_OLLAMA=0
@@ -155,42 +217,52 @@ choose_optional_components() {
     result="$(whiptail --title "Optional components" --checklist \
       "Essentials install automatically. Select optional components (Space toggles, Enter confirms):" \
       23 82 12 \
-      "ollama"    "Ollama — local LLM runtime"                OFF \
-      "openwebui" "Open WebUI — Docker web interface (:3000)"  OFF \
-      "comfyui"   "ComfyUI — image generation (venv)"         OFF \
-      "openrgb"   "OpenRGB — RGB lighting control"            OFF \
-      "strata"    "Strata — separate-port backend (no models auto-loaded)" OFF \
-      "tailscale" "Tailscale — private network (sign in from Dashboard)"   OFF \
+      "ollama"    "Ollama — local LLM runtime"                "$([ "$INSTALL_OLLAMA" = "1" ] && echo ON || echo OFF)" \
+      "openwebui" "Open WebUI — Docker web interface (:3000)"  "$([ "$INSTALL_OPENWEBUI" = "1" ] && echo ON || echo OFF)" \
+      "comfyui"   "ComfyUI — image generation (venv)"         "$([ "$INSTALL_COMFYUI" = "1" ] && echo ON || echo OFF)" \
+      "openrgb"   "OpenRGB — RGB lighting control"            "$([ "$INSTALL_OPENRGB" = "1" ] && echo ON || echo OFF)" \
+      "strata"    "Strata — separate-port backend (no models auto-loaded)" "$([ "$INSTALL_STRATA" = "1" ] && echo ON || echo OFF)" \
+      "tailscale" "Tailscale — private network (sign in from Dashboard)"   "$([ "$INSTALL_TAILSCALE" = "1" ] && echo ON || echo OFF)" \
       3>&1 1>&2 2>&3)" || die "aborted by user"
   elif [ "$tool" = "dialog" ]; then
     result="$(dialog --stdout --title "Optional components" --checklist \
       "Essentials install automatically. Select optional components:" \
       23 82 12 \
-      "ollama"    "Ollama — local LLM runtime"                off \
-      "openwebui" "Open WebUI — Docker web interface (:3000)"  off \
-      "comfyui"   "ComfyUI — image generation (venv)"         off \
-      "openrgb"   "OpenRGB — RGB lighting control"            off \
-      "strata"    "Strata — separate-port backend (no models auto-loaded)" off \
-      "tailscale" "Tailscale — private network (sign in from Dashboard)"   off)" || die "aborted by user"
+      "ollama"    "Ollama — local LLM runtime"                "$([ "$INSTALL_OLLAMA" = "1" ] && echo on || echo off)" \
+      "openwebui" "Open WebUI — Docker web interface (:3000)"  "$([ "$INSTALL_OPENWEBUI" = "1" ] && echo on || echo off)" \
+      "comfyui"   "ComfyUI — image generation (venv)"         "$([ "$INSTALL_COMFYUI" = "1" ] && echo on || echo off)" \
+      "openrgb"   "OpenRGB — RGB lighting control"            "$([ "$INSTALL_OPENRGB" = "1" ] && echo on || echo off)" \
+      "strata"    "Strata — separate-port backend (no models auto-loaded)" "$([ "$INSTALL_STRATA" = "1" ] && echo on || echo off)" \
+      "tailscale" "Tailscale — private network (sign in from Dashboard)"   "$([ "$INSTALL_TAILSCALE" = "1" ] && echo on || echo off)")" || die "aborted by user"
   else
+    local current bad tok reply
+    current="$(selected_optional_tokens)"
     while true; do
-      cat <<'EOF'
+      cat <<EOF
 Select optional components (essentials are installed automatically):
-  1) Ollama
-  2) Open WebUI
-  3) ComfyUI
-  4) OpenRGB
-  5) Strata (separate port)
-  6) Tailscale (login later in Dashboard)
+  1) Ollama                 $([ "$INSTALL_OLLAMA" = "1" ] && echo "[x]" || echo "[ ]")
+  2) Open WebUI             $([ "$INSTALL_OPENWEBUI" = "1" ] && echo "[x]" || echo "[ ]")
+  3) ComfyUI                $([ "$INSTALL_COMFYUI" = "1" ] && echo "[x]" || echo "[ ]")
+  4) OpenRGB                $([ "$INSTALL_OPENRGB" = "1" ] && echo "[x]" || echo "[ ]")
+  5) Strata (separate port) $([ "$INSTALL_STRATA" = "1" ] && echo "[x]" || echo "[ ]")
+  6) Tailscale              $([ "$INSTALL_TAILSCALE" = "1" ] && echo "[x]" || echo "[ ]")
 EOF
-      IFS= read -r -p "Numbers separated by spaces (a = all, Enter = none): " reply || reply=""
+      IFS= read -r -p "Numbers separated by spaces (Enter = keep current, 0 = none, a = all): " reply || reply=""
       reply="${reply//,/ }"
-      [ -z "$reply" ] && { result=""; break; }
+      if [ -z "${reply//[[:space:]]/}" ]; then
+        result="$current"
+        break
+      fi
+      if [ "$reply" = "0" ] || [ "$reply" = "none" ] || [ "$reply" = "n" ]; then
+        result=""
+        break
+      fi
       if [ "$reply" = "a" ] || [ "$reply" = "A" ] || [ "$reply" = "all" ]; then
         result="ollama openwebui comfyui openrgb strata tailscale"
         break
       fi
-      local bad=0 tok
+      result=""
+      bad=0
       for tok in $reply; do
         case "$tok" in
           1) result="$result ollama" ;;
@@ -203,7 +275,7 @@ EOF
         esac
       done
       if [ "$bad" = "0" ]; then break; fi
-      echo "Invalid selection — enter numbers 1-6 separated by spaces." >&2
+      echo "Invalid selection — enter numbers 1-6 separated by spaces (or Enter/0/a)." >&2
       result=""
     done
   fi
@@ -212,10 +284,12 @@ EOF
   apply_optional_selection $result
 }
 
-if [ "$OPTIONAL_EXPLICIT" != "1" ] && [ "$ASSUME_YES" != "1" ] && [ -t 0 ] && [ -t 1 ]; then
+if [ "$ASSUME_YES" != "1" ] && [ -t 0 ] && [ -t 1 ]; then
+  ensure_chooser_tool
   choose_optional_components
+elif [ "$ASSUME_YES" != "1" ]; then
+  note "non-interactive terminal — skipping component chooser (using flags/env/defaults; pass --yes for unattended runs)"
 fi
-
 
 mkdir -p "$INSTALL_DIR"
 touch "$INSTALL_LOG"
@@ -249,38 +323,6 @@ if [ ! -f "$INSTALL_DIR/scripts/01_preflight.sh" ]; then
   else
     die "installer payload not found in $INSTALL_DIR/scripts — set REPO_URL=<git url> or clone the repo first"
   fi
-fi
-
-# ---------------------------------------------------------------------------
-# sudo once + keepalive
-# ---------------------------------------------------------------------------
-SUDO=()
-SUDO_KEEPALIVE_PID=""
-cleanup_sudo_keepalive() {
-  if [ -n "${SUDO_KEEPALIVE_PID:-}" ]; then
-    kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
-    wait "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
-    SUDO_KEEPALIVE_PID=""
-  fi
-}
-trap cleanup_sudo_keepalive EXIT
-trap 'cleanup_sudo_keepalive; exit 130' INT
-trap 'cleanup_sudo_keepalive; exit 143' TERM
-trap 'cleanup_sudo_keepalive; exit 129' HUP
-
-if [ "$(id -u)" -eq 0 ]; then
-  note "running as root — sudo keepalive not needed"
-elif [ "$DRY_RUN" = "1" ]; then
-  note "dry-run: skipping sudo authentication (stages run read-only as $(id -un))"
-else
-  command -v sudo >/dev/null 2>&1 || die "sudo is required"
-  say "requesting sudo (you will be asked once)"
-  sudo -v || die "sudo authentication failed"
-  # Refresh the sudo timestamp while long builds run. The trap above stops it
-  # on normal exit, Ctrl-C, SIGTERM or a dropped SSH session.
-  ( while :; do sleep 60; sudo -n true 2>/dev/null || exit 0; done ) </dev/null >/dev/null 2>&1 &
-  SUDO_KEEPALIVE_PID=$!
-  SUDO=(sudo -n)
 fi
 
 TARGET_USER="${DASHBOARD_USER:-${SUDO_USER:-$(id -un)}}"
