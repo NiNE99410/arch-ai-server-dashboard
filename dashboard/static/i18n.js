@@ -1132,6 +1132,13 @@
     "หยุด Strata แล้ว": "Strata stopped",
     "บันทึก backend เป็น Strata ไม่สำเร็จ": "Failed to save backend as Strata",
     "อัปเดตสถานะ Strata แล้ว": "Strata status updated",
+
+    /* --- visual redesign shell / metrics / chat shortcuts --- */
+    "โมเดลที่โหลดอยู่ใน llama-swap ขณะนี้ — ระบบคืน VRAM อัตโนมัติเมื่อสลับโมเดล":
+      "Model currently loaded in llama-swap — VRAM is reclaimed automatically when switching models",
+    "ทางลัดแชท": "Chat shortcuts",
+    "เรียก llama.cpp (llama-swap) ผ่านแดชบอร์ดเพื่อวัด token, ความเร็ว, TTFT และเวลาโหลดโมเดลแบบเดียวกับ cloud provider — llama-swap ฟังที่พอร์ต 1234 (OpenAI-compatible) และแดชบอร์ดใช้เป็น backend; ระบบจะนับ usage ก็ต่อเมื่อ client เรียกผ่าน URL ด้านบนนี้เท่านั้น (native LM Studio API เดิมถูกยกเลิกแล้ว)":
+      "Calls llama.cpp (llama-swap) through the dashboard to measure tokens, speed, TTFT and model load time like a cloud provider — llama-swap listens on port 1234 (OpenAI-compatible) and the dashboard uses it as the backend; usage is only counted when clients call the URL above (the old native LM Studio API was retired)",
   };
 
   /* ------------------------------------------------------------------------

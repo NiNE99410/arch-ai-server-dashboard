@@ -338,17 +338,44 @@
   }
 
   // ------------------------------------------------------------------ tabs
+  const TAB_TITLES = {
+    overview: "ภาพรวม",
+    models: "โมเดล",
+    chat: "แชท / Generate",
+    images: "รูปภาพ",
+    downloads: "ดาวน์โหลด",
+    api: "API & การใช้",
+    logs: "Log",
+    terminal: "Terminal",
+    setup: "ติดตั้ง / Setup",
+    settings: "ตั้งค่า",
+  };
+
+  function setSidebarOpen(open) {
+    const isOpen = !!open;
+    document.body.classList.toggle("sidebar-open", isOpen);
+    const toggle = $("sidebarToggle");
+    if (toggle) toggle.setAttribute("aria-expanded", isOpen ? "true" : "false");
+  }
+
   function setTab(name) {
     if (!name) return;
     state.activeTab = name;
+    setSidebarOpen(false);
     document.body.classList.toggle("chat-active", name === "chat");
+    let activeTab = null;
     document.querySelectorAll(".tab").forEach((b) => {
       const on = b.dataset.tab === name;
       b.classList.toggle("active", on);
+      if (on) activeTab = b;
       if (on && b.scrollIntoView) {
         try { b.scrollIntoView({ block: "nearest", inline: "center" }); } catch {}
       }
     });
+    const title = $("pageTitle");
+    if (title && activeTab) {
+      title.textContent = TAB_TITLES[name] || activeTab.textContent;
+    }
     document.querySelectorAll(".tab-panel").forEach((p) => {
       p.classList.toggle("active", p.id === `tab-${name}`);
     });
@@ -625,6 +652,15 @@
   function renderLoaded(loaded) {
     const box = $("loadedList");
     if (!box) return;
+    const active = $("overviewActiveModel");
+    if (active) {
+      const first = loaded[0];
+      const label = first ? (first.display_name || first.model || first.id || "—") : "—";
+      active.textContent = loaded.length > 1 ? `${label} +${loaded.length - 1}` : label;
+      active.title = loaded.length > 1
+        ? loaded.map((x) => x.display_name || x.model || x.id).filter(Boolean).join(", ")
+        : label;
+    }
     const sig = JSON.stringify(loaded.map((x) => [x.id, x.type, x.config?.context_length]));
     if (state.signatures.loaded === sig) return;
     state.signatures.loaded = sig;
@@ -2729,11 +2765,13 @@
   function showChatEmpty() {
     const el = $("chatEmpty");
     if (el) el.classList.remove("hidden");
+    document.querySelector(".chat-shell")?.classList.add("chat-empty-mode");
   }
 
   function hideChatEmpty() {
     const el = $("chatEmpty");
     if (el) el.classList.add("hidden");
+    document.querySelector(".chat-shell")?.classList.remove("chat-empty-mode");
   }
 
   function chatNearBottom() {
@@ -8505,6 +8543,13 @@
       e.preventDefault();
       setTab(b.dataset.goto);
     }));
+    $("sidebarToggle")?.addEventListener("click", () => {
+      setSidebarOpen(!document.body.classList.contains("sidebar-open"));
+    });
+    $("sidebarBackdrop")?.addEventListener("click", () => setSidebarOpen(false));
+    window.matchMedia?.("(min-width: 1101px)").addEventListener?.("change", (e) => {
+      if (e.matches) setSidebarOpen(false);
+    });
 
     $("refreshBtn").addEventListener("click", () => { refreshStatus(); refreshModels(); });
     $("overviewRefresh").addEventListener("click", () => { state.signatures.loaded = ""; refreshStatus(); refreshModels(); });
@@ -8668,9 +8713,22 @@
     });
     $("chatModel").addEventListener("change", () => syncChatModelFrom($("chatModel"), $("chatModelQuick")));
     $("chatModelQuick")?.addEventListener("change", () => syncChatModelFrom($("chatModelQuick"), $("chatModel")));
-    $("chatModelSettings").addEventListener("click", () => {
-      const m = modelByKey($("chatModel").value);
+    const openChatModelSettings = () => {
+      const key = $("chatModel")?.value || $("chatModelQuick")?.value || "";
+      const m = modelByKey(key);
       if (m) openModelSettings(m);
+    };
+    $("chatModelSettings").addEventListener("click", openChatModelSettings);
+    $("chatShortcutNew")?.addEventListener("click", newChat);
+    $("chatShortcutSettings")?.addEventListener("click", openChatModelSettings);
+    $("chatShortcutSwitch")?.addEventListener("click", () => {
+      const sel = $("chatModelQuick");
+      if (!sel) return;
+      sel.focus();
+      try {
+        if (typeof sel.showPicker === "function") sel.showPicker();
+        else sel.click();
+      } catch { try { sel.click(); } catch {} }
     });
     $("chatCopyCurl").addEventListener("click", chatCurl);
     $("chatHistoryClear")?.addEventListener("click", clearChatHistory);
@@ -8934,6 +8992,10 @@
     });
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
+      if (document.body.classList.contains("sidebar-open")) {
+        setSidebarOpen(false);
+        $("sidebarToggle")?.focus?.();
+      }
       closeThemeMenu();
       for (const id of ["loadModal", "modelSettingsModal", "presetModal"]) {
         const el = $(id);
