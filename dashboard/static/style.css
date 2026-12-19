@@ -765,6 +765,10 @@ body.chat-active main { display: flex; flex-direction: column; flex: 1; min-heig
 .gallery-item figcaption b { color: var(--text); font-weight: 600; }
 
 /* ---------- downloads / HF ---------- */
+.dl-tabs-wrap { margin-bottom: 14px; }
+.dl-tabs { flex-wrap: wrap; }
+.dl-pane { display: grid; gap: 16px; }
+.dl-pane.hidden { display: none !important; }
 .hf-search { display: flex; gap: 8px; margin: 10px 0 14px; }
 .hf-search .input { flex: 1; }
 .hf-recommended { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -2113,7 +2117,7 @@ body.chat-active #tab-chat.active {
 :root[data-theme="classic"] .sidebar .tab.active { background: linear-gradient(180deg, rgba(255, 255, 255, .09), rgba(255, 255, 255, .04)); border-color: var(--line-strong); }
 
 /* ---------- Strata model catalog / download ---------- */
-#strataCatalogPanel { margin-top: 16px; }
+#strataCatalogPanel { margin-top: 0; }
 .table.strata-table { min-width: 640px; }
 .strata-act-cell { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .strata-row-warn { flex-basis: 100%; color: var(--warn); font-size: 10.5px; line-height: 1.4; }

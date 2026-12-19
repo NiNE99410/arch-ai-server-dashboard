@@ -11,6 +11,7 @@
     status: null,
     models: [],
     activeTab: "overview",
+    downloadTab: "hf",
     presets: [],
     service: localStorage.getItem("lmstudio.service") || "comfyui",
     comfy: { data: null, t: 0 },
@@ -375,6 +376,24 @@
     if (toggle) toggle.setAttribute("aria-expanded", isOpen ? "true" : "false");
   }
 
+  function setDownloadTab(name) {
+    const tab = name === "strata" || name === "url" ? name : "hf";
+    state.downloadTab = tab;
+    try { localStorage.setItem("lmstudio.downloads.tab", tab); } catch {}
+    document.querySelectorAll("#downloadTabs .seg-btn").forEach((b) => {
+      const on = b.dataset.dlTab === tab;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    const paneId = { hf: "dlPaneHf", strata: "dlPaneStrata", url: "dlPaneUrl" }[tab];
+    document.querySelectorAll("#tab-downloads .dl-pane").forEach((p) => {
+      p.classList.toggle("hidden", p.id !== paneId);
+    });
+    if (tab === "strata") loadStrataCatalog();
+    if (tab === "hf") ensureHfRecommended();
+    loadHfJobs();
+  }
+
   function setTab(name) {
     if (!name) return;
     state.activeTab = name;
@@ -399,7 +418,6 @@
     try { localStorage.setItem("lmstudio.tab", name); } catch {}
     if (name === "overview") { refreshStatus(); pollLiveFromUsage(); loadPower(); }
     if (name === "models" || name === "chat") refreshModels();
-    if (name === "models") loadStrataCatalog();
     if (name === "chat") {
       loadBenchmarks();
       requestAnimationFrame(() => {
@@ -425,7 +443,7 @@
       loadImageLibrary(true);
       loadImageLibraryStats();
     }
-    if (name === "downloads") { loadHfJobs(); ensureHfRecommended(); }
+    if (name === "downloads") setDownloadTab(state.downloadTab || "hf");
     if (name === "terminal") initTerminal();
   }
 
@@ -5247,6 +5265,7 @@
       : "เลือก repo จากผลค้นหาเพื่อดูไฟล์ .gguf";
     $("hfFiles").innerHTML = `<p class="muted">ยังไม่ได้เลือก repo</p>`;
     $("hfRepoLink").classList.add("hidden");
+    $("hfRepoPanel")?.classList.add("hidden");
     ensureHfRecommended(true);
   }
 
@@ -5337,8 +5356,10 @@
 
   async function openHfRepo(repo) {
     if (!repo || state.hf.loadingRepo) return;
+    if (state.activeTab === "downloads") setDownloadTab("hf");
     state.hf.loadingRepo = true;
     state.hf.repo = repo;
+    $("hfRepoPanel")?.classList.remove("hidden");
     $("hfRepoTitle").textContent = repo;
     $("hfRepoHint").textContent = "กำลังโหลดรายการไฟล์…";
     $("hfFiles").innerHTML = `<p class="muted">กำลังโหลด…</p>`;
@@ -5357,8 +5378,12 @@
       renderHfFiles();
       $("hfFiles").scrollIntoView({ behavior: "smooth", block: "nearest" });
     } catch (e) {
+      state.hf.repo = null;
+      state.hf.files = [];
       $("hfRepoHint").textContent = "โหลดรายการไฟล์ไม่สำเร็จ";
-      $("hfFiles").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+      $("hfFiles").innerHTML = `<p class="muted">ยังไม่ได้เลือก repo</p>`;
+      $("hfRepoPanel")?.classList.add("hidden");
+      toast(`โหลดรายการไฟล์ repo ไม่สำเร็จ: ${e.message}`, true);
     } finally {
       state.hf.loadingRepo = false;
     }
@@ -6010,6 +6035,7 @@
 
   function openImageDownloads() {
     setHfKind("checkpoint");
+    setDownloadTab("hf");
     setTab("downloads");
     toast("เลือก repo โมเดลภาพด้านล่าง แล้วกดดาวน์โหลด — ไฟล์จะลง ComfyUI ทันที");
   }
@@ -9452,6 +9478,9 @@
       if (files.length) await handleChatImageFiles(files);
     });
 
+    document.querySelectorAll("#downloadTabs .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => setDownloadTab(b.dataset.dlTab || "hf"));
+    });
     $("hfSearchBtn").addEventListener("click", hfSearch);
     document.querySelectorAll("#hfKind .seg-btn").forEach((b) => {
       b.addEventListener("click", () => setHfKind(b.dataset.kind || "model"));
@@ -9717,6 +9746,11 @@
       if (el) el.href = webuiUrl;
     }
     setHfKind(state.hf.kind);
+    try {
+      const savedDlTab = localStorage.getItem("lmstudio.downloads.tab");
+      if (savedDlTab) state.downloadTab = savedDlTab;
+    } catch {}
+    setDownloadTab(state.downloadTab);
     initChatHistory();
     let savedTab = null;
     try { savedTab = localStorage.getItem("lmstudio.tab"); } catch {}
