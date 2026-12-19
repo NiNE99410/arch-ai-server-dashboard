@@ -1139,6 +1139,41 @@
     "ทางลัดแชท": "Chat shortcuts",
     "เรียก llama.cpp (llama-swap) ผ่านแดชบอร์ดเพื่อวัด token, ความเร็ว, TTFT และเวลาโหลดโมเดลแบบเดียวกับ cloud provider — llama-swap ฟังที่พอร์ต 1234 (OpenAI-compatible) และแดชบอร์ดใช้เป็น backend; ระบบจะนับ usage ก็ต่อเมื่อ client เรียกผ่าน URL ด้านบนนี้เท่านั้น (native LM Studio API เดิมถูกยกเลิกแล้ว)":
       "Calls llama.cpp (llama-swap) through the dashboard to measure tokens, speed, TTFT and model load time like a cloud provider — llama-swap listens on port 1234 (OpenAI-compatible) and the dashboard uses it as the backend; usage is only counted when clients call the URL above (the old native LM Studio API was retired)",
+
+    /* --- Strata model catalog / downloads --- */
+    "กำลังโหลดแคตตาล็อกโมเดล Strata…": "Loading the Strata model catalog…",
+    "งานดาวน์โหลด Strata": "Strata download job",
+    "แคตตาล็อกโมเดล Strata — ดาวน์โหลดและติดตั้งผ่าน strata install โดยไม่ใช้ sudo • โมเดลที่ติดตั้งแล้วจะแสดงในตาราง Models ด้านบนและโหลดผ่าน Strata ได้":
+      "Strata model catalog — download and install via strata install without sudo • installed models appear in the Models table above and can be loaded via Strata",
+    "ดาวน์โหลดผ่าน ~/.local/bin/strata (ไม่ใช้ sudo) — เมื่อติดตั้งเสร็จ ระบบจะสร้าง run config ให้โมเดลปรากฏในตาราง Models และโหลดผ่าน Strata ได้ทันที":
+      "Downloads via ~/.local/bin/strata (no sudo) — when finished, a run config is created so the model appears in the Models table and can be loaded via Strata right away",
+    "เลือกโมเดล Strata เพื่อดาวน์โหลดและติดตั้งบนเครื่องนี้ — โมเดลที่ติดตั้งแล้วจะแสดงในตาราง Models ด้านบน":
+      "Pick a Strata model to download and install on this machine — installed models appear in the Models table above",
+    "ไม่สามารถแสดงแคตตาล็อกโมเดล Strata ได้": "Could not display the Strata model catalog",
+    "ต้องติดตั้ง Strata ก่อนจึงจะดาวน์โหลดโมเดลได้": "Strata must be installed before downloading models",
+    "ไม่พบโมเดลในแคตตาล็อก Strata": "No models found in the Strata catalog",
+    "ไม่สามารถแสดงแคตตาล็อกโมเดลได้": "Could not display the model catalog",
+    "ดาวน์โหลดโมเดลนี้": "Download this model",
+    "เริ่มดาวน์โหลด": "Start download",
+    "เริ่มดาวน์โหลดโมเดล Strata…": "Starting Strata model download…",
+    "อัปเดตแคตตาล็อก Strata แล้ว": "Strata catalog updated",
+    "ยกเลิกการดาวน์โหลดโมเดล Strata แล้ว": "Strata model download cancelled",
+    "ติดตั้งเสร็จแล้ว แต่ไม่พบ run config ใหม่": "Install finished, but no new run config was found",
+    "เตรียมดาวน์โหลดโมเดล Strata…": "Preparing Strata model download…",
+    "กำลังยกเลิก…": "Cancelling…",
+    "โมเดลนี้เป็นโมเดลของ Strata (strata-*.json) — ไม่สามารถลบผ่าน Dashboard ได้":
+      "This is a Strata model (strata-*.json) — it cannot be deleted from the Dashboard",
+    "โมเดล Strata นี้ติดตั้งอยู่แล้ว": "This Strata model is already installed",
+    "ติดตั้งโมเดล Strata เสร็จแล้ว": "Strata model installed",
+    "ต้องยืนยันก่อนดาวน์โหลดโมเดล Strata (confirm: true)":
+      "Confirmation required before downloading a Strata model (confirm: true)",
+    "ต้องระบุ family และ model ของ Strata": "Strata family and model are required",
+    "family หรือ model ของ Strata ไม่ถูกต้อง": "Invalid Strata family or model",
+    "มีงานดาวน์โหลด Strata กำลังทำงานอยู่ — รอให้เสร็จหรือยกเลิกก่อน":
+      "A Strata download job is running — wait for it to finish or cancel it first",
+    "ไม่พบงานดาวน์โหลด Strata นี้": "Strata download job not found",
+    "ไม่พบงานดาวน์โหลด Strata ที่กำลังทำงาน": "No active Strata download job found",
+    "งานดาวน์โหลด Strata นี้จบแล้ว": "This Strata download job has already finished",
   };
 
   /* ------------------------------------------------------------------------
@@ -1146,6 +1181,64 @@
      Each entry: [RegExp, replacement function].
      ---------------------------------------------------------------------- */
   var RULES = [
+    /* --- Strata catalog / download UI --- */
+    [/^\[error\] (.+)$/,
+      function (m) { return "[error] " + trPart(m[1]); }],
+    [/^\[warning\] (.+)$/,
+      function (m) { return "[warning] " + trPart(m[1]); }],
+    [/^ดาวน์โหลด (.+?)\?$/,
+      function (m) { return "Download " + trPart(m[1]) + "?"; }],
+    [/^จะดาวน์โหลดโมเดล Strata \((.+?)\) ขนาด (.+?) ไปยังเครื่องนี้$/,
+      function (m) { return "Will download the Strata model (" + trPart(m[1]) + "), size " + m[2] + ", to this machine"; }],
+    [/^พื้นที่ดิสก์ว่าง (.+) · ต้องใช้ (.+) · เหลือหลังดาวน์โหลดประมาณ (.+) ติดตั้งผ่าน ~\/\.local\/bin\/strata \(ไม่ใช้ sudo\) — เมื่อเสร็จจะสร้าง run config และแสดงโมเดลในตาราง Models$/,
+      function (m) {
+        return "Free disk space " + m[1] + " · needs " + m[2] + " · about " + m[3] +
+          " free after download — installs via ~/.local/bin/strata (no sudo); when finished it creates a run config and shows the model in the Models table";
+      }],
+    [/^ต้องใช้พื้นที่ประมาณ (.+) ติดตั้งผ่าน ~\/\.local\/bin\/strata \(ไม่ใช้ sudo\) — เมื่อเสร็จจะสร้าง run config และแสดงโมเดลในตาราง Models$/,
+      function (m) {
+        return "Needs about " + m[1] +
+          " of disk space — installs via ~/.local/bin/strata (no sudo); when finished it creates a run config and shows the model in the Models table";
+      }],
+    [/^(\d+) โมเดล · ติดตั้งแล้ว (\d+)$/,
+      function (m) { return m[1] + " models · " + m[2] + " installed"; }],
+    [/^พื้นที่ว่าง (.+)$/,
+      function (m) { return "Free space " + m[1]; }],
+    [/^พื้นที่ดิสก์ไม่พอ — ต้องใช้ (.+) แต่เหลือ (.+)$/,
+      function (m) { return "Not enough disk space — needs " + m[1] + " but only " + m[2] + " free"; }],
+    [/^⚠ พื้นที่ดิสก์ไม่พอ — ต้องใช้ (.+) แต่เหลือ (.+)$/,
+      function (m) { return "⚠ Not enough disk space — needs " + m[1] + " but only " + m[2] + " free"; }],
+    [/^พื้นที่ดิสก์ไม่พอ \(ต้องใช้ (.+) · เหลือ (.+)\)$/,
+      function (m) { return "Not enough disk space (needs " + m[1] + " · " + m[2] + " free)"; }],
+    [/^ต้องใช้พื้นที่ประมาณ (.+)$/,
+      function (m) { return "Needs about " + m[1] + " of disk space"; }],
+    [/^พื้นที่ดิสก์ไม่พอสำหรับดาวน์โหลดโมเดลนี้ — ต้องใช้ (.+?) GB แต่เหลือ (.+?) GB$/,
+      function (m) { return "Not enough disk space to download this model — needs " + m[1] + " GB but only " + m[2] + " GB free"; }],
+    [/^พื้นที่ดิสก์ไม่พอสำหรับดาวน์โหลดโมเดลนี้ — ต้องใช้ (.+?) แต่เหลือ (.+?)$/,
+      function (m) { return "Not enough disk space to download this model — needs " + m[1] + " but only " + m[2] + " free"; }],
+    [/^ติดตั้งโมเดล Strata เสร็จแล้ว: (.+)$/,
+      function (m) { return "Strata model installed: " + trPart(m[1]); }],
+    [/^ดาวน์โหลดโมเดล Strata ไม่สำเร็จ: (.*)$/,
+      function (m) { return "Strata model download failed: " + trPart(m[1]); }],
+    [/^เริ่มดาวน์โหลด Strata ไม่สำเร็จ: (.*)$/,
+      function (m) { return "Could not start Strata download: " + trPart(m[1]); }],
+    [/^ยกเลิกไม่สำเร็จ: (.*)$/,
+      function (m) { return "Cancel failed: " + trPart(m[1]); }],
+    [/^รีเฟรชแคตตาล็อก Strata ไม่สำเร็จ: (.*)$/,
+      function (m) { return "Could not refresh Strata catalog: " + trPart(m[1]); }],
+    [/^โหลดแคตตาล็อก Strata ไม่สำเร็จ: (.*)$/,
+      function (m) { return "Could not load Strata catalog: " + trPart(m[1]); }],
+    [/^อ่านแคตตาล็อกโมเดล Strata ไม่สำเร็จ: (.*)$/,
+      function (m) { return "Could not read the Strata model catalog: " + trPart(m[1]); }],
+    [/^ไม่พบโมเดลในแคตตาล็อก Strata: (.*)$/,
+      function (m) { return "Strata model not found in catalog: " + trPart(m[1]); }],
+    [/^ดาวน์โหลดโมเดล Strata เกินเวลาที่กำหนด \((.+?) วินาที\)$/,
+      function (m) { return "Strata model download timed out after " + m[1] + " seconds"; }],
+    [/^งานดาวน์โหลด Strata ล้มเหลว: (.*)$/,
+      function (m) { return "Strata download job failed: " + trPart(m[1]); }],
+    [/^ติดตั้งโมเดล Strata ไม่สำเร็จ \(exit (-?\d+)\)$/,
+      function (m) { return "Failed to install the Strata model (exit " + m[1] + ")"; }],
+
     /* --- component uninstall / Strata flow UI --- */
     [/^ลบ (.+?)\?$/, function (m) { return "Remove " + trPart(m[1]) + "?"; }],
     [/^เริ่มลบ (.+?)( \(dry-run\))?…$/,

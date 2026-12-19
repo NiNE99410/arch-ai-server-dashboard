@@ -190,6 +190,15 @@ STRATA_PROVISION_DISCOVERY_MAX_DEPTH = max(
 STRATA_PROVISION_DISCOVERY_MAX_ENTRIES = max(
     50, min(20000, env_int("STRATA_PROVISION_DISCOVERY_MAX_ENTRIES", 4000))
 )
+STRATA_CATALOG_TTL = max(1.0, env_float("STRATA_CATALOG_TTL_SEC", 60.0))
+STRATA_CATALOG_PROBE_TIMEOUT = max(
+    2.0, env_float("STRATA_CATALOG_PROBE_TIMEOUT_SEC", 30.0)
+)
+STRATA_INSTALL_TIMEOUT = max(
+    60.0, env_float("DASHBOARD_STRATA_INSTALL_TIMEOUT_SEC", 21600.0)
+)
+STRATA_INSTALL_JOBS_KEEP = 12
+STRATA_NATIVE_CACHE_TTL = 5.0
 
 # ---- categorized log store (on disk, size + age rotation) -------------------
 LOG_DIR = str(env("DASHBOARD_LOG_DIR", os.path.join(LLAMA_SWAP_BASE, "logs")))
@@ -272,6 +281,8 @@ _API_LOG_SKIP = {
     "/api/components/update-check",
     "/api/components/check-updates",
     "/api/strata/status",
+    "/api/strata/catalog",
+    "/api/strata/install/status",
 }
 
 
@@ -1137,6 +1148,110 @@ def list_llama_models() -> dict:
                 "status": status,
                 "loaded_instances": loaded_instances,
                 "source": "llama-swap",
+            }
+        )
+    reg_index = reg["index"]
+    api_ids = [
+        str(am.get("id") or "")
+        for am in api_models
+        if isinstance(am, dict) and am.get("id")
+    ]
+    for native_cand in _strata_native_models_raw():
+        key = str(native_cand.get("key") or "")
+        if not key or key in seen:
+            continue
+        if _strata_native_conflict(native_cand, reg_index, api_ids):
+            continue
+        meta = _strata_native_model_meta(native_cand)
+        try:
+            cfg_m, _cfg_m_path = read_model_config(key)
+        except Exception:
+            cfg_m = {
+                "backend": "strata",
+                "strata_port": STRATA_PORT,
+                "strata_profile": native_cand.get("path"),
+            }
+        backend_meta = model_backend_info(key, cfg_m, meta, include_plan=False)
+        strata_loaded = bool(backend_meta.get("strata_running"))
+        loaded = strata_loaded
+        loaded_instances = []
+        if strata_loaded:
+            loaded_instances.append(
+                {
+                    "id": key,
+                    "config": {
+                        "context_length": backend_meta.get("strata_context_length")
+                        or meta.get("context_length"),
+                        "parallel": 1,
+                        "flash_attention": True,
+                        "flags": "strata",
+                        "state": backend_meta.get("strata_state") or "running",
+                        "proxy": backend_meta.get("strata_url"),
+                        "ttl": None,
+                        "cmd": backend_meta.get("strata_command"),
+                        "backend": "strata",
+                        "strata": True,
+                        "managed": bool(backend_meta.get("strata_managed")),
+                        "external": bool(backend_meta.get("strata_external")),
+                        "pid": backend_meta.get("strata_pid"),
+                        "port": backend_meta.get("strata_effective_port"),
+                        "url": backend_meta.get("strata_url"),
+                    },
+                }
+            )
+        seen.add(key)
+        merged.append(
+            {
+                "key": key,
+                "id": key,
+                "display_name": meta.get("display_name") or key,
+                "type": "llm",
+                "publisher": "Strata",
+                "quantization": meta.get("quantization")
+                or {"name": meta.get("quant") or "STRATA", "level": meta.get("quant") or "STRATA"},
+                "quant": meta.get("quant"),
+                "params_string": meta.get("params_string") or "?",
+                "params_b": meta.get("params_b"),
+                "size_bytes": meta.get("size_bytes"),
+                "max_context_length": meta.get("max_context_length"),
+                "context_length": meta.get("context_length"),
+                "default_context_length": meta.get("default_context_length")
+                or meta.get("context_length"),
+                "size_class": None,
+                "flags": meta.get("flags"),
+                "default_flags": meta.get("default_flags"),
+                "default_load": load_defaults_for_model(key, meta),
+                "load_overrides": {},
+                "load_customized": False,
+                "architecture": "strata-native",
+                "backend": backend_meta["backend"],
+                "strata_port": backend_meta["strata_port"],
+                "strata_supported": backend_meta["strata_supported"],
+                "strata_installed": backend_meta["strata_installed"],
+                "strata_running": backend_meta["strata_running"],
+                "strata_available": backend_meta["strata_available"],
+                "strata_url": backend_meta["strata_url"],
+                "strata_state": backend_meta.get("strata_state"),
+                "strata_pid": backend_meta.get("strata_pid"),
+                "strata_effective_port": backend_meta.get("strata_effective_port"),
+                "strata_managed": bool(backend_meta.get("strata_managed")),
+                "strata_external": bool(backend_meta.get("strata_external")),
+                "strata_fallback_port": backend_meta.get("strata_fallback_port"),
+                "strata_error": backend_meta.get("strata_error"),
+                "strata_context_length": backend_meta.get("strata_context_length"),
+                "strata_command": backend_meta.get("strata_command"),
+                "strata_native": True,
+                "strata_run_config": native_cand.get("path"),
+                "strata_profile": native_cand.get("path"),
+                "path": meta.get("path"),
+                "link_path": None,
+                "rel_path": None,
+                "is_symlink": False,
+                "state": "loaded" if loaded else "unloaded",
+                "loaded": loaded,
+                "status": {},
+                "loaded_instances": loaded_instances,
+                "source": "strata-native",
             }
         )
     return {
@@ -2132,6 +2247,10 @@ def estimate_model_vram(model: str, context: int, params: dict | None = None):
     extra_raw = str(p.get("extra_flags") or "").strip()[:2000]
     extra_norm, dot_fixed = normalize_extra_flags_dots(extra_raw)
     reg_m = registry_model(model) or {}
+    if not reg_m and str(model).startswith("strata-"):
+        cand = _strata_native_registry_model(str(model))
+        if cand:
+            reg_m = _strata_native_model_meta(cand)
     block_count = _i(reg_m.get("block_count"))
     extra_info = _parse_extra_load_flags(
         extra_norm, gpu_layers_in, n_cpu_moe_in, block_count
@@ -2429,6 +2548,10 @@ def delete_model(model_key: str):
     model_key = str(model_key or "").strip()
     if not model_key:
         raise ValueError("model is required")
+    if model_key.startswith("strata-") and _strata_native_registry_model(model_key):
+        raise ValueError(
+            "โมเดลนี้เป็นโมเดลของ Strata (strata-*.json) — ไม่สามารถลบผ่าน Dashboard ได้"
+        )
     _rcode, running, _rraw = llama_running(timeout=10)
     if any(
         isinstance(r, dict) and (r.get("model") == model_key or r.get("id") == model_key)
@@ -3887,6 +4010,12 @@ def read_model_config(model: str):
         existing["operation"] = {"fields": []}
     if not isinstance(existing.get("load"), dict):
         existing["load"] = {"fields": []}
+    if str(model).startswith("strata-"):
+        native = _strata_native_registry_model(model)
+        if native:
+            existing["backend"] = "strata"
+            if not existing.get("strata_profile"):
+                existing["strata_profile"] = native["path"]
     return existing, cfg_path
 
 
@@ -4005,6 +4134,10 @@ def validate_load_fields(fields: dict) -> dict:
 def load_defaults_for_model(model: str, reg_m: dict | None = None) -> dict:
     """Default llama-server load settings for a model (scanner defaults)."""
     reg_m = reg_m if isinstance(reg_m, dict) else (registry_model(model) or {})
+    if not reg_m and str(model).startswith("strata-"):
+        cand = _strata_native_registry_model(str(model))
+        if cand:
+            reg_m = _strata_native_model_meta(cand)
     params_b = reg_m.get("params_b")
     size_class = reg_m.get("size_class")
     large = size_class == "large" or (
@@ -5297,6 +5430,1340 @@ def _strata_provision_find_new_run_config(
     return None
 
 
+# ---- Strata model catalog, downloads and native run-config models ----------
+_STRATA_CATALOG_LOCK = threading.Lock()
+_STRATA_CATALOG_CACHE = {"ts": 0.0, "data": None}
+_STRATA_NATIVE_LOCK = threading.Lock()
+_STRATA_NATIVE_CACHE = {"ts": 0.0, "data": None}
+_STRATA_INSTALL_LOCK = threading.RLock()
+_STRATA_INSTALL_JOBS: dict = {}
+
+_STRATA_CATALOG_PROBE_SCRIPT = r"""
+import importlib.util
+import json
+import os
+import sys
+
+SENTINEL = "__STRATA_CATALOG__"
+try:
+    root = sys.argv[1]
+    install_dir = sys.argv[2]
+    ram = float(sys.argv[3])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    spec = importlib.util.spec_from_file_location(
+        "strata_mcp_catalog_probe", os.path.join(root, "tools", "strata_mcp.py")
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load tools/strata_mcp.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    strata = mod.Strata(install_dir, root)
+    rows = strata.model_table({"ram_gb": ram, "gpus": [], "engine_vendor": None})
+    print(SENTINEL + json.dumps({"ok": True, "rows": rows}, ensure_ascii=False), flush=True)
+except BaseException as exc:
+    print(
+        SENTINEL
+        + json.dumps({"ok": False, "error": str(exc)[:500]}, ensure_ascii=False),
+        flush=True,
+    )
+"""
+
+
+def _strata_exact_binary() -> str:
+    """The fixed user-installed Strata launcher used by catalog/download APIs."""
+    path = os.path.join(HOME, ".local", "bin", "strata")
+    if os.path.isfile(path) and os.access(path, os.X_OK):
+        return path
+    return ""
+
+
+def _strata_disk_usage(target: str | None = None) -> dict:
+    """Fresh free-space reading for the Strata install target (decimal GB)."""
+    target_path = os.path.normpath(
+        os.path.abspath(target or _strata_provision_target_dir())
+    )
+    probe = target_path
+    while probe and not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    if not probe:
+        probe = HOME or "/"
+    if os.path.isfile(probe):
+        probe = os.path.dirname(probe) or "/"
+    try:
+        usage = shutil.disk_usage(probe)
+    except OSError:
+        usage = shutil.disk_usage(HOME or "/")
+    total = int(usage.total)
+    used = int(usage.used)
+    free = int(usage.free)
+    return {
+        "path": target_path,
+        "probe_path": probe,
+        "total_bytes": total,
+        "used_bytes": used,
+        "free_bytes": free,
+        "total_gb": round(total / 1e9, 2),
+        "used_gb": round(used / 1e9, 2),
+        "free_gb": round(free / 1e9, 2),
+        "percent": round((used / total * 100.0), 1) if total else 0.0,
+    }
+
+
+def _strata_installed_tags() -> set[str]:
+    dirs = [(path, "install") for path in _strata_provision_install_dirs()]
+    tags: set[str] = set()
+    for entry in _strata_scan_run_configs(dirs):
+        if not entry.get("valid"):
+            continue
+        tag = str(entry.get("tag") or "").strip().lower()
+        if tag:
+            tags.add(tag)
+    return tags
+
+
+def _strata_catalog_build(rows: list, installed_tags: set[str]) -> tuple[list, list]:
+    families: list[dict] = []
+    models: list[dict] = []
+    seen_keys: set[str] = set()
+    for fam_row in rows:
+        if not isinstance(fam_row, dict):
+            continue
+        family = str(fam_row.get("family") or "").strip()
+        if not family:
+            continue
+        title = str(fam_row.get("title") or family).strip() or family
+        fam_models: list[dict] = []
+        for size in fam_row.get("sizes") or []:
+            if not isinstance(size, dict):
+                continue
+            if size.get("offered") is False:
+                continue
+            model = str(size.get("model") or "").strip()
+            if not model:
+                continue
+            key = f"{family}:{model}"
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            model_id = str(size.get("id") or "").strip() or f"{family}-{model.lower()}"
+            raw_gb = size.get("download_gb")
+            try:
+                download_gb = float(raw_gb)
+            except (TypeError, ValueError):
+                download_gb = None
+            if download_gb is not None and (
+                download_gb != download_gb or download_gb < 0
+            ):
+                download_gb = None
+            size_bytes = (
+                int(round(download_gb * 1e9)) if download_gb is not None else 0
+            )
+            quant = str(size.get("format") or model).strip() or model
+            installed = bool(
+                size.get("installed")
+                or model_id.lower() in installed_tags
+                or key.lower() in installed_tags
+            )
+            item = {
+                "key": key,
+                "family": family,
+                "family_title": title,
+                "model": model,
+                "id": model_id,
+                "tag": model_id,
+                "name": f"{title} · {model}",
+                "display_name": f"{title} · {model}",
+                "quant": quant,
+                "format": size.get("format"),
+                "download_gb": round(download_gb, 2) if download_gb is not None else None,
+                "size_gb": round(download_gb, 2) if download_gb is not None else None,
+                "size_bytes": size_bytes,
+                "installed": installed,
+                "experimental": bool(size.get("experimental")),
+                "images": bool(size.get("images", True)),
+                "images_reader": size.get("images_reader"),
+                "ram_needed_gb": size.get("ram_needed_gb"),
+                "fit_gb": size.get("fit_gb"),
+                "memory_gb": size.get("memory_gb"),
+                "on_this_pc": size.get("on_this_pc"),
+                "engine_min": size.get("engine_min"),
+                "about": size.get("about"),
+                "run_config": f"strata-{model_id.lower()}.json",
+            }
+            fam_models.append(item)
+            models.append(item)
+        families.append(
+            {
+                "family": family,
+                "title": title,
+                "about": fam_row.get("about"),
+                "experimental": bool(fam_row.get("experimental")),
+                "images": fam_row.get("images"),
+                "count": len(fam_models),
+                "installed_count": sum(1 for m in fam_models if m.get("installed")),
+                "models": fam_models,
+            }
+        )
+    return families, models
+
+
+def _strata_catalog_probe(binary: str):
+    root = os.path.dirname(os.path.dirname(os.path.realpath(binary)))
+    python = os.path.join(root, "python", "bin", "python3.12")
+    if not (os.path.isfile(python) and os.access(python, os.X_OK)):
+        return None, "missing bundle python"
+    ram = _system_ram_gib()
+    if not isinstance(ram, (int, float)) or isinstance(ram, bool) or ram <= 0:
+        ram = 16.0
+    else:
+        ram = float(ram)
+    install_dir = _strata_provision_target_dir()
+    envp = _strata_provision_run_env(binary)
+    envp["PYTHONNOUSERSITE"] = "1"
+    envp["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        proc = subprocess.run(
+            [
+                python,
+                "-B",
+                "-c",
+                _STRATA_CATALOG_PROBE_SCRIPT,
+                root,
+                install_dir,
+                f"{ram:g}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=STRATA_CATALOG_PROBE_TIMEOUT,
+            env=envp,
+            stdin=subprocess.DEVNULL,
+            cwd=HOME,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "timeout"
+    except Exception as exc:
+        return None, str(exc)[:300]
+    stdout = proc.stdout or ""
+    if len(stdout) > 24 * 1024 * 1024:
+        return None, "catalog output too large"
+    data = None
+    sentinel = "__STRATA_CATALOG__"
+    for line in stdout.splitlines():
+        if not line.startswith(sentinel):
+            continue
+        try:
+            data = json.loads(line[len(sentinel):])
+        except Exception:
+            data = None
+    if not isinstance(data, dict):
+        tail = ""
+        lines = [ln.strip() for ln in (proc.stderr or "").splitlines() if ln.strip()]
+        if lines:
+            tail = ": " + lines[-1][:240]
+        return None, f"probe failed (exit {proc.returncode}){tail}"
+    if data.get("ok") is not True:
+        return None, str(data.get("error") or "probe error")[:500]
+    rows = data.get("rows")
+    if not isinstance(rows, list):
+        return None, "invalid catalog payload"
+    return rows, None
+
+
+def _strata_catalog_error_payload(code: str, error: str, installed: bool) -> dict:
+    now = time.time()
+    return {
+        "ok": False,
+        "strata_installed": bool(installed),
+        "strata_binary": _strata_exact_binary() or None,
+        "checked_at": now,
+        "cached": False,
+        "error": error,
+        "error_code": code,
+        "ram_gb": _system_ram_gib() or 16,
+        "disk": _strata_disk_usage(),
+        "families": [],
+        "models": [],
+        "count": 0,
+        "installed_count": 0,
+        "active_job": _strata_install_active_public(),
+    }
+
+
+def strata_catalog(refresh: bool = False) -> dict:
+    """Read-only Strata model catalog (bundle probe cached briefly, disk fresh)."""
+    now = time.time()
+    binary = _strata_exact_binary()
+    if not binary:
+        return _strata_catalog_error_payload(
+            "strata_not_installed",
+            "ยังไม่ได้ติดตั้ง Strata — ติดตั้งในแผง Components หรือรัน ./install.sh --with-strata",
+            False,
+        )
+    with _STRATA_CATALOG_LOCK:
+        cached = _STRATA_CATALOG_CACHE.get("data")
+        cached_ts = float(_STRATA_CATALOG_CACHE.get("ts") or 0.0)
+        if not refresh and isinstance(cached, dict) and now - cached_ts < STRATA_CATALOG_TTL:
+            out = dict(cached)
+            out["checked_at"] = now
+            out["cached"] = True
+            out["disk"] = _strata_disk_usage()
+            out["active_job"] = _strata_install_active_public()
+            return out
+    rows, err = _strata_catalog_probe(binary)
+    if err:
+        msg = f"อ่านแคตตาล็อกโมเดล Strata ไม่สำเร็จ: {err}"
+        return _strata_catalog_error_payload("catalog_probe_failed", msg, True)
+    installed_tags = _strata_installed_tags()
+    families, models = _strata_catalog_build(rows, installed_tags)
+    ram = _system_ram_gib()
+    if not isinstance(ram, (int, float)) or isinstance(ram, bool) or ram <= 0:
+        ram = 16.0
+    base = {
+        "ok": True,
+        "strata_installed": True,
+        "strata_binary": binary,
+        "cached": False,
+        "ram_gb": round(float(ram), 2),
+        "disk": _strata_disk_usage(),
+        "families": families,
+        "models": models,
+        "count": len(models),
+        "installed_count": sum(1 for m in models if m.get("installed")),
+    }
+    with _STRATA_CATALOG_LOCK:
+        _STRATA_CATALOG_CACHE["ts"] = time.time()
+        _STRATA_CATALOG_CACHE["data"] = base
+    out = dict(base)
+    out["checked_at"] = time.time()
+    out["active_job"] = _strata_install_active_public()
+    return out
+
+
+def _strata_cached_catalog_rows() -> list:
+    now = time.time()
+    with _STRATA_CATALOG_LOCK:
+        data = _STRATA_CATALOG_CACHE.get("data")
+        ts = float(_STRATA_CATALOG_CACHE.get("ts") or 0.0)
+        if not isinstance(data, dict) or now - ts >= STRATA_CATALOG_TTL:
+            return []
+        rows = data.get("models")
+        return rows if isinstance(rows, list) else []
+
+
+def _strata_invalidate_catalog_cache() -> None:
+    try:
+        with _STRATA_CATALOG_LOCK:
+            _STRATA_CATALOG_CACHE["ts"] = 0.0
+            _STRATA_CATALOG_CACHE["data"] = None
+    except Exception:
+        pass
+
+
+def _strata_native_models_raw(refresh: bool = False) -> list[dict]:
+    now = time.time()
+    with _STRATA_NATIVE_LOCK:
+        cached = _STRATA_NATIVE_CACHE.get("data")
+        cached_ts = float(_STRATA_NATIVE_CACHE.get("ts") or 0.0)
+        if not refresh and isinstance(cached, list) and now - cached_ts < STRATA_NATIVE_CACHE_TTL:
+            return [dict(item) for item in cached]
+    dirs = [(path, "strata-native") for path in _strata_provision_install_dirs()]
+    entries = _strata_scan_run_configs(dirs)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for entry in entries:
+        if not entry.get("valid") or not isinstance(entry.get("config"), dict):
+            continue
+        tag = str(entry.get("tag") or "").strip()
+        if not tag:
+            continue
+        key = "strata-" + tag
+        if ".." in key or not re.fullmatch(r"[A-Za-z0-9._@\-]+", key):
+            continue
+        low_key = key.lower()
+        if low_key in seen:
+            continue
+        seen.add(low_key)
+        keys = set(_strata_candidate_keys(entry))
+        norm_key = _strata_norm_key(key)
+        if norm_key:
+            keys.add(norm_key)
+        out.append(
+            {
+                "key": key,
+                "tag": tag,
+                "path": os.path.abspath(str(entry.get("path") or "")),
+                "config": entry.get("config"),
+                "keys": keys,
+            }
+        )
+    with _STRATA_NATIVE_LOCK:
+        _STRATA_NATIVE_CACHE["ts"] = time.time()
+        _STRATA_NATIVE_CACHE["data"] = out
+    return [dict(item) for item in out]
+
+
+def _strata_invalidate_native_cache() -> None:
+    try:
+        with _STRATA_NATIVE_LOCK:
+            _STRATA_NATIVE_CACHE["ts"] = 0.0
+            _STRATA_NATIVE_CACHE["data"] = None
+    except Exception:
+        pass
+
+
+def _invalidate_strata_model_caches() -> None:
+    _strata_invalidate_catalog_cache()
+    _strata_invalidate_native_cache()
+    try:
+        _invalidate_components_cache()
+    except Exception:
+        pass
+    try:
+        invalidate_status_cache()
+    except Exception:
+        pass
+
+
+def _strata_native_catalog_row(candidate: dict) -> dict | None:
+    rows = _strata_cached_catalog_rows()
+    if not rows:
+        return None
+    tag_l = str(candidate.get("tag") or "").strip().lower()
+    tag_n = _strata_norm_key(tag_l)
+    ckeys = candidate.get("keys") if isinstance(candidate.get("keys"), set) else set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        rid = str(row.get("id") or "").strip().lower()
+        if not rid:
+            continue
+        rid_n = _strata_norm_key(rid)
+        if rid == tag_l or (tag_n and rid_n == tag_n) or (rid_n and rid_n in ckeys):
+            return row
+    return None
+
+
+def _strata_cfg_context(cfg: dict | None) -> int | None:
+    if not isinstance(cfg, dict):
+        return None
+
+    def parse_num(raw) -> int | None:
+        if isinstance(raw, bool) or raw is None:
+            return None
+        try:
+            value = int(float(str(raw).strip()))
+        except Exception:
+            return None
+        if 128 <= value <= 10_000_000:
+            return value
+        return None
+
+    for field in ("context_length", "max_context_length", "max_context", "context", "ctx"):
+        if field in cfg:
+            value = parse_num(cfg.get(field))
+            if value:
+                return value
+    args = cfg.get("args")
+    if isinstance(args, list):
+        flags = ("--ctx", "--max-context", "--context", "--ctx-size", "--max-ctx", "-c")
+        for idx, arg in enumerate(args):
+            if not isinstance(arg, str):
+                continue
+            for flag in flags:
+                if arg == flag and idx + 1 < len(args):
+                    value = parse_num(args[idx + 1])
+                    if value:
+                        return value
+                elif arg.startswith(flag + "="):
+                    value = parse_num(arg[len(flag) + 1:])
+                    if value:
+                        return value
+    return None
+
+
+def _strata_native_model_meta(candidate: dict) -> dict:
+    cand = candidate if isinstance(candidate, dict) else {}
+    row = cand.get("row")
+    if not isinstance(row, dict):
+        row = _strata_native_catalog_row(cand) or {}
+    cfg = cand.get("config") if isinstance(cand.get("config"), dict) else {}
+    tag = str(cand.get("tag") or "")
+    key = str(cand.get("key") or (("strata-" + tag) if tag else ""))
+    path = str(cand.get("path") or "")
+    model_name = str(
+        cfg.get("model_name")
+        or cfg.get("name")
+        or cfg.get("display_name")
+        or row.get("display_name")
+        or row.get("name")
+        or tag
+        or key
+    ).strip()
+    display_name = str(
+        row.get("display_name") or row.get("name") or model_name or key
+    ).strip()
+    quant = str(
+        row.get("quant")
+        or row.get("format")
+        or cfg.get("quant")
+        or cfg.get("format")
+        or "STRATA"
+    ).strip() or "STRATA"
+    ctx = _strata_cfg_context(cfg) or 16384
+    raw_size = row.get("size_bytes")
+    size_bytes = None
+    if isinstance(raw_size, (int, float)) and not isinstance(raw_size, bool):
+        size_bytes = int(raw_size)
+    return {
+        "id": key,
+        "key": key,
+        "tag": tag,
+        "display_name": display_name,
+        "model_name": model_name,
+        "architecture": "strata-native",
+        "run_config_arch": cfg.get("arch"),
+        "quant": quant,
+        "quantization": {"name": quant, "level": quant},
+        "params_string": "?",
+        "size_bytes": size_bytes,
+        "max_context_length": ctx,
+        "context_length": ctx,
+        "default_context_length": ctx,
+        "flags": None,
+        "default_flags": None,
+        "path": path or None,
+        "link_path": None,
+        "rel_path": None,
+        "is_symlink": False,
+        "strata_native": True,
+        "source": "strata-native",
+        "strata_run_config": path,
+        "strata_profile": path,
+    }
+
+
+def _strata_native_conflict(
+    candidate: dict, reg_index: dict, api_ids: list[str] | None = None
+) -> bool:
+    key = str(candidate.get("key") or "")
+    if key and key in reg_index:
+        return True
+    keys = set(candidate.get("keys") or set())
+    if not keys:
+        nk = _strata_norm_key(candidate.get("tag"))
+        if nk:
+            keys.add(nk)
+    for mid, reg_m in reg_index.items():
+        mid_keys = set()
+        nk = _strata_norm_key(mid)
+        if nk:
+            mid_keys.add(nk)
+        if isinstance(reg_m, dict):
+            for field in ("display_name", "name", "path", "link_path"):
+                value = reg_m.get(field)
+                if isinstance(value, str) and value.strip():
+                    k = _strata_norm_key(value)
+                    if k:
+                        mid_keys.add(k)
+        if keys & mid_keys:
+            return True
+        if _strata_cfg_args_match(candidate.get("config"), reg_m):
+            return True
+    for mid in api_ids or []:
+        if mid == key:
+            return True
+        nk = _strata_norm_key(mid)
+        if nk and nk in keys:
+            return True
+    return False
+
+
+def _strata_native_registry_model(model: str) -> dict | None:
+    key = str(model or "").strip()
+    if not key.startswith("strata-") or ".." in key:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9._@\-]+", key):
+        return None
+    reg_index = load_registry().get("index") or {}
+    if key in reg_index:
+        return None
+    for cand in _strata_native_models_raw():
+        if cand.get("key") != key:
+            continue
+        if _strata_native_conflict(cand, reg_index, None):
+            return None
+        out = dict(cand)
+        out["keys"] = set(cand.get("keys") or set())
+        out["row"] = _strata_native_catalog_row(out)
+        return out
+    return None
+
+
+def _strata_is_native(model: str, reg_m: dict | None = None) -> bool:
+    key = str(model or "").strip()
+    if not key.startswith("strata-"):
+        return False
+    if isinstance(reg_m, dict) and (
+        reg_m.get("strata_native") is True
+        or reg_m.get("architecture") == "strata-native"
+    ):
+        return True
+    return _strata_native_registry_model(key) is not None
+
+
+def _strata_model_registry_meta(model: str) -> dict:
+    reg_m = registry_model(model) or {}
+    if reg_m:
+        return reg_m
+    key = str(model or "").strip()
+    if key.startswith("strata-"):
+        cand = _strata_native_registry_model(key)
+        if cand:
+            meta = _strata_native_model_meta(cand)
+            meta["strata_native"] = True
+            return meta
+    return {}
+
+
+# ---- Strata catalog download jobs -----------------------------------------
+_STRATA_INSTALL_ACTIVE_STATUSES = ("queued", "running", "cancelling")
+
+
+def _strata_install_prune_locked() -> None:
+    finished = [
+        j
+        for j in _STRATA_INSTALL_JOBS.values()
+        if j.get("status") not in _STRATA_INSTALL_ACTIVE_STATUSES
+    ]
+    excess = len(finished) - STRATA_INSTALL_JOBS_KEEP
+    if excess <= 0:
+        return
+    finished.sort(key=lambda j: j.get("finished") or j.get("started") or 0.0)
+    for old in finished[:excess]:
+        _STRATA_INSTALL_JOBS.pop(old.get("id"), None)
+
+
+def _strata_install_job_public(job: dict) -> dict:
+    with _STRATA_INSTALL_LOCK:
+        out = list(job.get("output") or [])
+        progress = dict(job.get("progress") or {})
+        started = job.get("started")
+        finished = job.get("finished")
+        percent = progress.get("percent")
+        if percent is None:
+            percent = job.get("percent") or 0
+        latest = job.get("latest_log")
+        if not latest and out:
+            latest = out[-1]
+        return {
+            "id": job.get("id"),
+            "job_id": job.get("id"),
+            "job": "strata-install",
+            "family": job.get("family"),
+            "model": job.get("model"),
+            "key": job.get("key"),
+            "model_id": job.get("model_id"),
+            "name": job.get("name"),
+            "quant": job.get("quant"),
+            "size_bytes": job.get("size_bytes"),
+            "download_gb": job.get("download_gb"),
+            "status": job.get("status"),
+            "cancel_requested": bool(job.get("cancel_requested")),
+            "timed_out": bool(job.get("timed_out")),
+            "exit_code": job.get("exit_code"),
+            "started": started,
+            "finished": finished,
+            "elapsed": round((finished or time.time()) - started, 1)
+            if started
+            else 0,
+            "progress": progress,
+            "percent": percent,
+            "latest_log": latest,
+            "lines": len(out),
+            "output": out[-200:],
+            "run_config": job.get("run_config"),
+            "error": job.get("error"),
+            "error_hint": job.get("error_hint"),
+            "error_code": job.get("error_code"),
+            "error_kind": job.get("error_kind"),
+        }
+
+
+def _strata_install_log(
+    job: dict, line, update_latest: bool = False, max_len: int = 2000
+) -> None:
+    clean = ANSI.sub("", str(line)).rstrip("\r\n")
+    if not clean.strip():
+        return
+    with _STRATA_INSTALL_LOCK:
+        job["output"].append(clean[:max_len])
+        job["lines"] = len(job["output"])
+        if update_latest:
+            job["latest_log"] = clean[:max_len]
+
+
+def _strata_install_handle_stderr(job: dict, line) -> None:
+    clean = ANSI.sub("", str(line)).rstrip("\r\n")
+    if not clean.strip():
+        return
+    with _STRATA_INSTALL_LOCK:
+        job["output"].append(clean[:2000])
+        job["lines"] = len(job["output"])
+        tail = job.get("stderr_tail")
+        if tail is not None:
+            tail.append(clean[:1000])
+        job["latest_log"] = clean[:2000]
+
+
+def _strata_install_handle_event(job: dict, evt: dict) -> None:
+    name = str(evt.get("event") or "").strip().lower()
+    if not name:
+        return
+    if name == "step":
+        try:
+            n = int(evt.get("n"))
+        except Exception:
+            n = evt.get("n")
+        title = str(evt.get("title") or "").strip()
+        with _STRATA_INSTALL_LOCK:
+            progress = job.setdefault("progress", {})
+            progress["step"] = n
+            progress["title"] = title
+            job["latest_log"] = f"Step {n}: {title}".strip()
+        _strata_install_log(job, f"[step {n}] {title}")
+    elif name == "progress":
+        label = str(evt.get("label") or "").strip()
+        try:
+            done = int(evt.get("done_bytes") or 0)
+        except Exception:
+            done = 0
+        try:
+            total = int(evt.get("total_bytes") or 0)
+        except Exception:
+            total = 0
+        done = max(0, done)
+        total = max(0, total)
+        percent = 100 if total > 0 and done >= total else (
+            int(done * 100 / total) if total > 0 else 0
+        )
+        percent = max(0, min(100, percent))
+        with _STRATA_INSTALL_LOCK:
+            progress = job.setdefault("progress", {})
+            progress.update(
+                {
+                    "label": label,
+                    "done_bytes": done,
+                    "total_bytes": total,
+                    "percent": percent,
+                }
+            )
+            job["percent"] = percent
+            job["latest_log"] = (
+                f"{label}: {percent}% "
+                f"({done / 1e9:.2f} / {total / 1e9:.2f} GB)"
+            )[:2000]
+    elif name == "ok":
+        msg = str(evt.get("message") or "").strip()
+        with _STRATA_INSTALL_LOCK:
+            job["latest_log"] = msg[:2000]
+        _strata_install_log(job, f"[ok] {msg}")
+    elif name == "warning":
+        msg = str(evt.get("message") or "").strip()
+        with _STRATA_INSTALL_LOCK:
+            job["latest_log"] = msg[:2000]
+        _strata_install_log(job, f"[warning] {msg}")
+    elif name == "error":
+        msg = str(evt.get("message") or "").strip()
+        hint = str(evt.get("hint") or "").strip()
+        kind = str(evt.get("kind") or "").strip() or None
+        with _STRATA_INSTALL_LOCK:
+            if msg:
+                job["error"] = msg[:1000]
+            if hint:
+                job["error_hint"] = hint[:1000]
+            job["error_code"] = kind or "install_failed"
+            job["error_kind"] = kind
+            if msg:
+                job["latest_log"] = msg[:2000]
+            try:
+                if evt.get("exit_code") is not None:
+                    job["exit_code"] = int(evt.get("exit_code"))
+            except Exception:
+                pass
+        _strata_install_log(job, f"[error] {msg}" + (f" — {hint}" if hint else ""))
+    elif name == "done":
+        with _STRATA_INSTALL_LOCK:
+            job["done_event"] = dict(evt)
+            try:
+                job["exit_code"] = int(evt.get("exit_code") or 0)
+            except Exception:
+                pass
+            rc = evt.get("exit_code")
+            try:
+                rc_int = int(rc or 0)
+            except Exception:
+                rc_int = 0
+            if rc_int == 0 and not job.get("error"):
+                job["latest_log"] = "Installed"
+        _strata_install_log(
+            job,
+            f"[done] exit_code={evt.get('exit_code')} run_config={evt.get('run_config')}",
+        )
+
+
+def _strata_install_signal(proc, sig) -> None:
+    if proc is None:
+        return
+    try:
+        os.killpg(int(proc.pid), sig)
+        return
+    except ProcessLookupError:
+        return
+    except Exception:
+        pass
+    try:
+        if sig == signal.SIGKILL:
+            proc.kill()
+        else:
+            proc.terminate()
+    except Exception:
+        pass
+
+
+def _strata_install_kill_later(proc, grace: float) -> None:
+    deadline = time.time() + max(0.5, grace)
+    while time.time() < deadline:
+        try:
+            if proc.poll() is not None:
+                return
+        except Exception:
+            return
+        time.sleep(0.2)
+    try:
+        if proc.poll() is None:
+            _strata_install_signal(proc, signal.SIGKILL)
+    except Exception:
+        pass
+
+
+def _strata_install_resolve_run_config(
+    done_event, dirs: list[str], snapshot: dict, job: dict
+) -> str | None:
+    done_run = None
+    if isinstance(done_event, dict):
+        raw = done_event.get("run_config")
+        if isinstance(raw, str) and raw.strip():
+            done_run = raw.strip()
+    try:
+        found = _strata_provision_find_new_run_config(done_run, dirs, snapshot)
+    except Exception:
+        found = None
+    if found:
+        return found
+    allowed = {os.path.normcase(os.path.abspath(d)) for d in dirs}
+
+    def consider_existing(raw) -> str | None:
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        path = raw.strip()
+        if path.startswith("~") or not os.path.isabs(path):
+            path = (
+                _strata_expand_path(path)
+                if path.startswith("~")
+                else os.path.join(HOME, path)
+            )
+        path = os.path.abspath(path)
+        if os.path.normcase(os.path.dirname(path)) not in allowed:
+            return None
+        if not _strata_provision_run_config_name_ok(os.path.basename(path)):
+            return None
+        if not os.path.isfile(path):
+            return None
+        cfg, err = _strata_validate_run_config(path)
+        if err or cfg is None:
+            return None
+        return path
+
+    found = consider_existing(done_run)
+    if found:
+        return found
+    tags: list[str] = []
+    for raw in (job.get("model_id"), job.get("model"), job.get("family")):
+        value = str(raw or "").strip().lower()
+        if value and value not in tags:
+            tags.append(value)
+    for tag in tags[:4]:
+        for directory in dirs:
+            found = consider_existing(os.path.join(directory, f"strata-{tag}.json"))
+            if found:
+                return found
+    return None
+
+
+def _strata_install_worker(
+    job: dict, argv: list, envp: dict, dirs: list[str], snapshot: dict
+) -> None:
+    stop = threading.Event()
+    proc = None
+    stderr_thread = None
+    try:
+        with _STRATA_INSTALL_LOCK:
+            if job.get("cancel_requested"):
+                job["status"] = "cancelled"
+                job["finished"] = time.time()
+                job["latest_log"] = "ยกเลิกแล้ว"
+                return
+            job["status"] = "running"
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+                env=envp,
+                cwd=HOME,
+                start_new_session=True,
+            )
+        except Exception as exc:
+            with _STRATA_INSTALL_LOCK:
+                job["status"] = "error"
+                job["error"] = f"เริ่มดาวน์โหลด Strata ไม่สำเร็จ: {str(exc)[:300]}"
+                job["error_code"] = "spawn_failed"
+                job["finished"] = time.time()
+                job["latest_log"] = job["error"]
+            _strata_install_log(job, f"[error] {exc}")
+            return
+        with _STRATA_INSTALL_LOCK:
+            job["pid"] = proc.pid
+            job["proc"] = proc
+            canceled_now = bool(job.get("cancel_requested"))
+        if canceled_now:
+            _strata_install_signal(proc, signal.SIGTERM)
+            threading.Thread(
+                target=_strata_install_kill_later,
+                args=(proc, max(1.0, STRATA_STOP_TIMEOUT)),
+                daemon=True,
+            ).start()
+
+        def _drain_stderr():
+            try:
+                for line in proc.stderr:
+                    _strata_install_handle_stderr(job, line)
+            except Exception:
+                pass
+
+        stderr_thread = threading.Thread(
+            target=_drain_stderr, daemon=True, name="strata-install-stderr"
+        )
+        stderr_thread.start()
+
+        def _watch_timeout():
+            if stop.wait(STRATA_INSTALL_TIMEOUT):
+                return
+            try:
+                if proc.poll() is None:
+                    with _STRATA_INSTALL_LOCK:
+                        job["timed_out"] = True
+                        job["status"] = "cancelling"
+                    _strata_install_log(
+                        job,
+                        f"[timeout] job exceeded {STRATA_INSTALL_TIMEOUT:.0f}s",
+                        update_latest=True,
+                    )
+                    _strata_install_signal(proc, signal.SIGTERM)
+                    deadline = time.time() + max(1.0, STRATA_STOP_TIMEOUT)
+                    while time.time() < deadline:
+                        if proc.poll() is not None:
+                            return
+                        time.sleep(0.2)
+                    if proc.poll() is None:
+                        _strata_install_signal(proc, signal.SIGKILL)
+            except Exception:
+                pass
+
+        threading.Thread(
+            target=_watch_timeout, daemon=True, name="strata-install-timeout"
+        ).start()
+
+        try:
+            for raw_line in proc.stdout:
+                line = str(raw_line or "").strip()
+                if not line:
+                    continue
+                handled = False
+                if line.startswith("{"):
+                    try:
+                        evt = json.loads(line)
+                    except Exception:
+                        evt = None
+                    if isinstance(evt, dict) and isinstance(evt.get("event"), str):
+                        _strata_install_handle_event(job, evt)
+                        handled = True
+                if not handled:
+                    _strata_install_handle_stderr(job, line)
+        except Exception as exc:
+            _strata_install_log(job, f"[error] stdout reader failed: {exc}", update_latest=True)
+        rc = proc.wait()
+        if stderr_thread is not None:
+            stderr_thread.join(timeout=2.0)
+        with _STRATA_INSTALL_LOCK:
+            job["exit_code"] = rc
+            job["proc"] = None
+            done_event = job.get("done_event")
+            timed_out = bool(job.get("timed_out"))
+            cancel_req = bool(job.get("cancel_requested"))
+        if timed_out:
+            err = f"ดาวน์โหลดโมเดล Strata เกินเวลาที่กำหนด ({STRATA_INSTALL_TIMEOUT:.0f} วินาที)"
+            with _STRATA_INSTALL_LOCK:
+                job["status"] = "error"
+                job["error"] = err
+                job["error_code"] = "timeout"
+                job["finished"] = time.time()
+                job["latest_log"] = err
+            _strata_install_log(job, f"[error] {err}")
+        elif cancel_req:
+            with _STRATA_INSTALL_LOCK:
+                job["status"] = "cancelled"
+                job["finished"] = time.time()
+                job["latest_log"] = "ยกเลิกแล้ว"
+                job["error"] = None
+                job["error_code"] = None
+                job["error_hint"] = None
+                job["error_kind"] = None
+            _strata_install_log(job, "[cancelled]")
+        elif rc == 0:
+            run_config = _strata_install_resolve_run_config(
+                done_event, dirs, snapshot, job
+            )
+            with _STRATA_INSTALL_LOCK:
+                job["status"] = "done"
+                job["finished"] = time.time()
+                job["run_config"] = run_config
+                job["error"] = None
+                job["error_code"] = None
+                job["error_hint"] = None
+                job["error_kind"] = None
+                if run_config:
+                    job["latest_log"] = "ติดตั้งโมเดล Strata เสร็จแล้ว"
+                else:
+                    job["latest_log"] = "ติดตั้งเสร็จแล้ว แต่ไม่พบ run config ใหม่"
+            if run_config:
+                _strata_install_log(job, f"[done] run_config={run_config}")
+            else:
+                _strata_install_log(
+                    job,
+                    "[warning] install finished but no new Strata run config was found",
+                    update_latest=True,
+                )
+        else:
+            with _STRATA_INSTALL_LOCK:
+                err = job.get("error")
+                hint = job.get("error_hint")
+                code = job.get("error_code")
+                kind = job.get("error_kind")
+                if not err:
+                    tail = list(job.get("stderr_tail") or [])
+                    if tail:
+                        err = tail[-1][:1000]
+                    else:
+                        err = f"ติดตั้งโมเดล Strata ไม่สำเร็จ (exit {rc})"
+                    kind = kind or "install_failed"
+                    code = code or kind
+                job["status"] = "error"
+                job["error"] = err
+                job["error_hint"] = hint
+                job["error_code"] = code
+                job["error_kind"] = kind
+                job["finished"] = time.time()
+                job["latest_log"] = err
+            _strata_install_log(job, f"[error] {err}")
+    except Exception as exc:
+        with _STRATA_INSTALL_LOCK:
+            job["status"] = "error"
+            job["error"] = f"งานดาวน์โหลด Strata ล้มเหลว: {str(exc)[:300]}"
+            job["error_code"] = "worker_failed"
+            job["finished"] = time.time()
+            job["proc"] = None
+            job["latest_log"] = job["error"]
+        _strata_install_log(job, f"[error] {exc}")
+    finally:
+        stop.set()
+        with _STRATA_INSTALL_LOCK:
+            job["proc"] = None
+            if job.get("finished") is None:
+                job["finished"] = time.time()
+        _invalidate_strata_model_caches()
+        try:
+            components_status(refresh=True)
+        except Exception:
+            pass
+
+
+def strata_install_start(body):
+    body = body if isinstance(body, dict) else {}
+    if body.get("confirm") is not True:
+        return 400, {
+            "ok": False,
+            "error": "ต้องยืนยันก่อนดาวน์โหลดโมเดล Strata (confirm: true)",
+            "error_code": "confirm_required",
+        }
+    raw_family = body.get("family")
+    raw_model = body.get("model")
+    raw_key = body.get("key") or body.get("id")
+    family = str(raw_family or "").strip()
+    model = str(raw_model or "").strip()
+    if not family and raw_key:
+        key_text = str(raw_key).strip()
+        if ":" in key_text:
+            family, model = [part.strip() for part in key_text.split(":", 1)]
+    elif not family and model and ":" in model:
+        family, model = [part.strip() for part in model.split(":", 1)]
+    if not family or not model:
+        return 400, {
+            "ok": False,
+            "error": "ต้องระบุ family และ model ของ Strata",
+            "error_code": "invalid_model",
+        }
+    if (
+        not STRATA_PROVISION_FAMILY_RE.fullmatch(family)
+        or not STRATA_PROVISION_MODEL_RE.fullmatch(model)
+    ):
+        return 400, {
+            "ok": False,
+            "error": "family หรือ model ของ Strata ไม่ถูกต้อง",
+            "error_code": "invalid_model",
+        }
+    binary = _strata_exact_binary()
+    if not binary:
+        return 409, {
+            "ok": False,
+            "error": "ยังไม่ได้ติดตั้ง Strata — ติดตั้งในแผง Components หรือรัน ./install.sh --with-strata",
+            "error_code": "strata_not_installed",
+        }
+    catalog = strata_catalog(refresh=False)
+    if not catalog.get("ok"):
+        return 503, {
+            "ok": False,
+            "error": catalog.get("error") or "อ่านแคตตาล็อกโมเดล Strata ไม่สำเร็จ",
+            "error_code": catalog.get("error_code") or "catalog_unavailable",
+        }
+    models = catalog.get("models") if isinstance(catalog.get("models"), list) else []
+    row = None
+    for item in models:
+        if not isinstance(item, dict):
+            continue
+        if item.get("family") == family and item.get("model") == model:
+            row = item
+            break
+    if row is None:
+        for item in models:
+            if not isinstance(item, dict):
+                continue
+            if (
+                str(item.get("family") or "").lower() == family.lower()
+                and str(item.get("model") or "").casefold() == model.casefold()
+            ):
+                row = item
+                break
+    if row is None:
+        return 400, {
+            "ok": False,
+            "error": f"ไม่พบโมเดลในแคตตาล็อก Strata: {family} / {model}",
+            "error_code": "model_not_found",
+        }
+    family = str(row.get("family") or family)
+    model = str(row.get("model") or model)
+    if row.get("installed"):
+        return 409, {
+            "ok": False,
+            "error": "โมเดล Strata นี้ติดตั้งอยู่แล้ว",
+            "error_code": "already_installed",
+            "model": row,
+        }
+    size_bytes = int(row.get("size_bytes") or 0)
+    disk = _strata_disk_usage()
+    free_bytes = int(disk.get("free_bytes") or 0)
+    if size_bytes > 0 and free_bytes < size_bytes:
+        return 409, {
+            "ok": False,
+            "error": (
+                "พื้นที่ดิสก์ไม่พอสำหรับดาวน์โหลดโมเดลนี้ — "
+                f"ต้องใช้ {size_bytes / 1e9:.1f} GB แต่เหลือ {free_bytes / 1e9:.1f} GB"
+            ),
+            "error_code": "insufficient_disk",
+            "required_bytes": size_bytes,
+            "required_gb": round(size_bytes / 1e9, 2),
+            "free_bytes": free_bytes,
+            "free_gb": round(free_bytes / 1e9, 2),
+            "disk": disk,
+            "model": row,
+        }
+    dirs = _strata_provision_install_dirs()
+    snapshot = _strata_provision_run_config_snapshot(dirs)
+    with _STRATA_INSTALL_LOCK:
+        active = None
+        for existing in _STRATA_INSTALL_JOBS.values():
+            if existing.get("status") in _STRATA_INSTALL_ACTIVE_STATUSES:
+                active = existing
+                break
+        if active is not None:
+            return 409, {
+                "ok": False,
+                "error": "มีงานดาวน์โหลด Strata กำลังทำงานอยู่ — รอให้เสร็จหรือยกเลิกก่อน",
+                "error_code": "job_active",
+                "job": _strata_install_job_public(active),
+            }
+        job = {
+            "id": secrets.token_urlsafe(9),
+            "family": family,
+            "model": model,
+            "key": row.get("key"),
+            "model_id": row.get("id") or row.get("tag"),
+            "name": row.get("display_name") or row.get("name"),
+            "quant": row.get("quant"),
+            "size_bytes": size_bytes,
+            "download_gb": row.get("download_gb"),
+            "status": "queued",
+            "started": time.time(),
+            "finished": None,
+            "exit_code": None,
+            "run_config": None,
+            "error": None,
+            "error_hint": None,
+            "error_code": None,
+            "error_kind": None,
+            "latest_log": "เตรียมดาวน์โหลดโมเดล Strata…",
+            "progress": {
+                "step": None,
+                "title": None,
+                "label": None,
+                "done_bytes": 0,
+                "total_bytes": size_bytes,
+                "percent": 0,
+            },
+            "percent": 0,
+            "output": deque(maxlen=600),
+            "stderr_tail": deque(maxlen=20),
+            "lines": 0,
+            "cancel_requested": False,
+            "timed_out": False,
+            "proc": None,
+            "pid": None,
+            "dirs": dirs,
+            "snapshot": snapshot,
+        }
+        _strata_install_prune_locked()
+        _STRATA_INSTALL_JOBS[job["id"]] = job
+        public = _strata_install_job_public(job)
+    argv = [
+        binary,
+        "install",
+        "--family",
+        family,
+        "--model",
+        model,
+        "--yes",
+        "--no-start",
+        "--output",
+        "jsonl",
+    ]
+    envp = _strata_provision_run_env(binary)
+    log_event(
+        "system",
+        f"strata catalog install start family={family} model={model} job={job['id']}",
+    )
+    threading.Thread(
+        target=_strata_install_worker,
+        args=(job, argv, envp, dirs, snapshot),
+        daemon=True,
+        name="strata-install",
+    ).start()
+    return 202, {
+        "ok": True,
+        "id": job["id"],
+        "job_id": job["id"],
+        "job": public,
+    }
+
+
+def _strata_install_active_public() -> dict | None:
+    with _STRATA_INSTALL_LOCK:
+        for job in _STRATA_INSTALL_JOBS.values():
+            if job.get("status") in _STRATA_INSTALL_ACTIVE_STATUSES:
+                return _strata_install_job_public(job)
+    return None
+
+
+def strata_install_status(job_id: str = ""):
+    job_id = str(job_id or "").strip()
+    with _STRATA_INSTALL_LOCK:
+        if job_id:
+            job = _STRATA_INSTALL_JOBS.get(job_id)
+            if not job:
+                return 404, {"ok": False, "error": "ไม่พบงานดาวน์โหลด Strata นี้"}
+            public = _strata_install_job_public(job)
+            return 200, {"ok": True, "job": public, "id": public["id"], "job_id": public["id"]}
+        jobs = sorted(
+            _STRATA_INSTALL_JOBS.values(),
+            key=lambda j: j.get("started") or 0,
+            reverse=True,
+        )
+        active = next(
+            (j for j in jobs if j.get("status") in _STRATA_INSTALL_ACTIVE_STATUSES),
+            None,
+        )
+        chosen = active or (jobs[0] if jobs else None)
+        public = _strata_install_job_public(chosen) if chosen else None
+        return 200, {
+            "ok": True,
+            "job": public,
+            "jobs": [_strata_install_job_public(j) for j in jobs],
+        }
+
+
+def strata_install_cancel(job_id: str = ""):
+    job_id = str(job_id or "").strip()
+    proc = None
+    with _STRATA_INSTALL_LOCK:
+        job = None
+        if job_id:
+            job = _STRATA_INSTALL_JOBS.get(job_id)
+        else:
+            for candidate in _STRATA_INSTALL_JOBS.values():
+                if candidate.get("status") in _STRATA_INSTALL_ACTIVE_STATUSES:
+                    job = candidate
+                    break
+        if not job:
+            return 404, {"ok": False, "error": "ไม่พบงานดาวน์โหลด Strata ที่กำลังทำงาน"}
+        if job.get("status") not in _STRATA_INSTALL_ACTIVE_STATUSES:
+            return 409, {
+                "ok": False,
+                "error": "งานดาวน์โหลด Strata นี้จบแล้ว",
+                "error_code": "job_finished",
+                "job": _strata_install_job_public(job),
+            }
+        job["cancel_requested"] = True
+        job["status"] = "cancelling"
+        job["latest_log"] = "กำลังยกเลิก…"
+        proc = job.get("proc")
+        public = _strata_install_job_public(job)
+    if proc is not None:
+        _strata_install_signal(proc, signal.SIGTERM)
+        threading.Thread(
+            target=_strata_install_kill_later,
+            args=(proc, max(1.0, STRATA_STOP_TIMEOUT)),
+            daemon=True,
+        ).start()
+    log_event("system", f"strata catalog install cancel job={job.get('id')}")
+    return 200, {"ok": True, "cancelled": True, "job": public, "id": public["id"], "job_id": public["id"]}
+
+
 def _strata_provision_install(binary: str, accepted: dict) -> dict:
     target = _strata_provision_target_dir()
     try:
@@ -5630,30 +7097,45 @@ def model_backend_info(
         cfg, _cfg_path = read_model_config(model)
     if reg_m is None:
         reg_m = registry_model(model) or {}
-    arch = reg_m.get("architecture")
+    native = _strata_is_native(model, reg_m)
+    if native and not (
+        isinstance(reg_m, dict) and reg_m.get("strata_native") is True
+    ):
+        cand = _strata_native_registry_model(str(model or "").strip())
+        if cand:
+            reg_m = _strata_native_model_meta(cand)
+    arch = "strata-native" if native else reg_m.get("architecture")
     try:
         strata = components_status(False)["components"].get("strata", {})
     except Exception:
         strata = {}
     installed = bool(strata.get("installed"))
-    supported = bool(arch and arch in STRATA_ARCH_SET)
+    supported = True if native else bool(arch and arch in STRATA_ARCH_SET)
     available = bool(installed and supported)
     try:
         port = int(cfg.get("strata_port") or STRATA_PORT)
     except Exception:
         port = STRATA_PORT
     backend = cfg.get("backend")
-    if backend not in ("llama-swap", "strata"):
+    if native:
+        backend = "strata"
+    elif backend not in ("llama-swap", "strata"):
         backend = "llama-swap"
+    allowed_backends = (
+        ["strata"]
+        if native
+        else (["llama-swap", "strata"] if available else ["llama-swap"])
+    )
     info = {
         "backend": backend,
         "strata_port": port,
         "architecture": arch,
         "supported_architectures": list(STRATA_SUPPORTED_ARCHS),
-        "allowed_backends": ["llama-swap", "strata"] if available else ["llama-swap"],
+        "allowed_backends": allowed_backends,
         "strata_supported": supported,
         "strata_installed": installed,
         "strata_available": available,
+        "strata_native": native,
         "strata_default_port": STRATA_PORT,
         "strata_profile": (
             str(cfg.get("strata_profile")).strip()
@@ -5716,8 +7198,9 @@ def model_backend_route(model: str) -> dict:
         return out
     plan = strata_serve_plan(model, cfg)
     reg_m = registry_model(model) or {}
-    arch = reg_m.get("architecture")
-    if arch not in STRATA_ARCH_SET:
+    native = _strata_is_native(model, cfg)
+    arch = "strata-native" if native else reg_m.get("architecture")
+    if not native and arch not in STRATA_ARCH_SET:
         return {
             "ok": False,
             "status": 409,
@@ -5802,19 +7285,23 @@ def update_model_backend_config(
 ) -> str:
     """Persist per-model backend (llama-swap|strata) + separate Strata port/profile."""
     existing, cfg_path = read_model_config(model)
+    native = _strata_is_native(model, existing)
     if backend is not None:
         b = str(backend).strip().lower()
         if b not in ("llama-swap", "strata"):
             raise ValueError("backend ต้องเป็น llama-swap หรือ strata")
+        if native and b != "strata":
+            raise ValueError("โมเดลนี้มาจาก Strata โดยตรง — ใช้ backend strata เท่านั้น")
         if b == "strata":
-            reg_m = registry_model(model) or {}
-            arch = reg_m.get("architecture")
-            if arch not in STRATA_ARCH_SET:
-                raise ValueError(
-                    "Strata ไม่รองรับสถาปัตยกรรมของโมเดลนี้"
-                    f" ({arch or 'unknown'}) — รองรับเฉพาะ "
-                    + ", ".join(STRATA_SUPPORTED_ARCHS)
-                )
+            if not native:
+                reg_m = registry_model(model) or {}
+                arch = reg_m.get("architecture")
+                if arch not in STRATA_ARCH_SET:
+                    raise ValueError(
+                        "Strata ไม่รองรับสถาปัตยกรรมของโมเดลนี้"
+                        f" ({arch or 'unknown'}) — รองรับเฉพาะ "
+                        + ", ".join(STRATA_SUPPORTED_ARCHS)
+                    )
             strata = _component_strata()
             if not strata.get("installed"):
                 raise ValueError(
@@ -6827,12 +8314,63 @@ def _strata_model_match(expected: str, data: dict | None) -> bool:
             v = v[:-5]
         return v
     exp_n, actual_n = norm(exp), norm(actual)
-    return bool(
+    if (
         exp == actual
         or exp_n == actual_n
         or exp_n in actual_n
         or actual_n in exp_n
-    )
+    ):
+        return True
+    if exp.startswith("strata-"):
+        try:
+            cand = _strata_native_registry_model(exp)
+        except Exception:
+            cand = None
+        if cand:
+            cfg = cand.get("config") if isinstance(cand.get("config"), dict) else {}
+            row = cand.get("row") if isinstance(cand.get("row"), dict) else {}
+            names = [
+                cand.get("key"),
+                cand.get("tag"),
+                cand.get("path"),
+                cfg.get("model_name"),
+                cfg.get("name"),
+                cfg.get("display_name"),
+                row.get("id"),
+                row.get("name"),
+                row.get("display_name"),
+                row.get("family_title"),
+                row.get("model"),
+            ]
+            actual_norm = _strata_norm_key(actual)
+            for raw_name in names:
+                if not isinstance(raw_name, str) or not raw_name.strip():
+                    continue
+                cand_n = norm(raw_name)
+                cand_k = _strata_norm_key(raw_name)
+                if (
+                    cand_n
+                    and (
+                        cand_n == actual_n
+                        or cand_n in actual_n
+                        or actual_n in cand_n
+                    )
+                ):
+                    return True
+                if cand_k and actual_norm and (
+                    cand_k == actual_norm
+                    or cand_k in actual_norm
+                    or actual_norm in cand_k
+                ):
+                    return True
+            for cand_k in cand.get("keys") or set():
+                if cand_k and actual_norm and (
+                    cand_k == actual_norm
+                    or cand_k in actual_norm
+                    or actual_norm in cand_k
+                ):
+                    return True
+    return False
 
 
 def _strata_port_in_use(port: int) -> bool:
@@ -8446,6 +9984,11 @@ def _component_job_worker(job: dict, argv: list, child_env: dict, sudo_password=
         job["finished"] = time.time()
         if job.get("timed_out"):
             job["status"] = "error"
+        if job.get("component") == "strata":
+            try:
+                _invalidate_strata_model_caches()
+            except Exception:
+                pass
         components_status(refresh=True)
 
 
@@ -12120,7 +13663,7 @@ class Handler(BaseHTTPRequestHandler):
                 stored_load = _fields_to_dict(cfg.get("load"))
                 defaults = load_defaults_for_model(model)
                 effective_load = {**defaults, **stored_load}
-                reg_m = registry_model(model) or {}
+                reg_m = _strata_model_registry_meta(model)
                 prov = _strata_auto_provision(model, cfg, reg_m, trigger="settings_get")
                 if prov.get("status") == "provisioned":
                     cfg, cfg_path = read_model_config(model)
@@ -12227,6 +13770,30 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, components_status(refresh=refresh))
         elif path == "/api/strata/status":
             self.send_json(200, strata_status_payload())
+        elif path == "/api/strata/catalog":
+            refresh = str(qs.get("refresh", ["0"])[0]).lower() in ("1", "true", "yes", "on")
+            try:
+                self.send_json(200, strata_catalog(refresh=refresh))
+            except Exception as e:
+                self.send_json(
+                    200,
+                    {
+                        "ok": False,
+                        "strata_installed": bool(_strata_exact_binary()),
+                        "error": f"อ่านแคตตาล็อกโมเดล Strata ไม่สำเร็จ: {str(e)[:300]}",
+                        "error_code": "catalog_probe_failed",
+                        "families": [],
+                        "models": [],
+                        "count": 0,
+                        "installed_count": 0,
+                    },
+                )
+        elif path == "/api/strata/install/status":
+            job_id = str(
+                qs.get("id", [""])[0] or qs.get("job_id", [""])[0] or ""
+            ).strip()
+            code, payload = strata_install_status(job_id)
+            self.send_json(code, payload)
         elif path in (
             "/api/components/updates",
             "/api/components/update-check",
@@ -12512,6 +14079,16 @@ class Handler(BaseHTTPRequestHandler):
         body = self.read_body()
         if path == "/api/strata/stop":
             self.handle_strata_stop(body)
+        elif path == "/api/strata/install":
+            code, payload = strata_install_start(body)
+            self.send_json(code, payload)
+        elif path == "/api/strata/install/cancel":
+            body = body if isinstance(body, dict) else {}
+            raw_job = body.get("id") or body.get("job_id") or body.get("job")
+            if isinstance(raw_job, dict):
+                raw_job = raw_job.get("id") or raw_job.get("job_id")
+            code, payload = strata_install_cancel(str(raw_job or ""))
+            self.send_json(code, payload)
         elif path == "/api/load":
             self.handle_load(body)
         elif path == "/api/model-settings":
@@ -13019,7 +14596,7 @@ class Handler(BaseHTTPRequestHandler):
                     strata_profile=strata_profile if has_profile else None,
                 )
             cfg, cfg_path = read_model_config(model)
-            reg_m = registry_model(model) or {}
+            reg_m = _strata_model_registry_meta(model)
             prov = _strata_auto_provision(model, cfg, reg_m, trigger="settings_post")
             if prov.get("status") == "provisioned":
                 cfg, cfg_path = read_model_config(model)
@@ -13079,6 +14656,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"ok": False, "error": "model is required"})
             return
         reg_m = registry_model(model)
+        if not reg_m and str(model).startswith("strata-"):
+            native_cand = _strata_native_registry_model(model)
+            if native_cand:
+                reg_m = _strata_native_model_meta(native_cand)
         if not reg_m:
             self.send_json(
                 404,
@@ -13093,11 +14674,12 @@ class Handler(BaseHTTPRequestHandler):
             cfg_m, _cfg_m_path = read_model_config(model)
         except Exception:
             cfg_m = {"backend": "llama-swap", "strata_port": STRATA_PORT}
+        native_model = _strata_is_native(model, reg_m) or _strata_is_native(model, cfg_m)
         if cfg_m.get("backend") == "strata":
             started = time.time()
             plan = strata_serve_plan(model, cfg_m)
-            arch = reg_m.get("architecture")
-            if arch not in STRATA_ARCH_SET:
+            arch = "strata-native" if native_model else reg_m.get("architecture")
+            if not native_model and arch not in STRATA_ARCH_SET:
                 self.send_json(
                     409,
                     {

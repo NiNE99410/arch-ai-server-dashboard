@@ -76,6 +76,22 @@
     deleteAi: { plan: null, busy: false },
     components: { loaded: false, busy: false, data: null, error: null, job: null, poll: null, updates: null, updatesBusy: false, updatesError: null, updatesCheckedAt: 0 },
     strataFlow: { data: null, busy: false, error: null, loadedAt: 0 },
+    strataCatalog: {
+      loaded: false,
+      busy: false,
+      error: null,
+      data: null,
+      models: [],
+      families: [],
+      disk: null,
+      job: null,
+      poll: null,
+      pollingJob: null,
+      starting: false,
+      strataInstalled: true,
+      ok: false,
+      notifiedJobKey: "",
+    },
     apiBusy: false,
     usageBusy: false,
     estimateSeq: 0,
@@ -382,6 +398,7 @@
     try { localStorage.setItem("lmstudio.tab", name); } catch {}
     if (name === "overview") { refreshStatus(); pollLiveFromUsage(); loadPower(); }
     if (name === "models" || name === "chat") refreshModels();
+    if (name === "models") loadStrataCatalog();
     if (name === "chat") {
       loadBenchmarks();
       requestAnimationFrame(() => {
@@ -1187,6 +1204,7 @@
       const sub = document.createElement("div");
       sub.className = "model-sub";
       const subBits = [m.key];
+      if (m.strata_native) subBits.push("strata native");
       if (m.backend === "strata") {
         subBits.push("Strata backend");
         subBits.push(`port ${m.strata_effective_port ?? m.strata_port ?? "—"}`);
@@ -1309,13 +1327,15 @@
       gear.addEventListener("click", () => openModelSettings(m));
       actions.appendChild(gear);
 
-      const del = document.createElement("button");
-      del.className = "btn danger-ghost small";
-      del.type = "button";
-      del.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-x"/></svg>';
-      del.title = "ลบโมเดลออกจากดิสก์";
-      del.addEventListener("click", () => deleteModel(m));
-      actions.appendChild(del);
+      if (!m.strata_native) {
+        const del = document.createElement("button");
+        del.className = "btn danger-ghost small";
+        del.type = "button";
+        del.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-x"/></svg>';
+        del.title = "ลบโมเดลออกจากดิสก์";
+        del.addEventListener("click", () => deleteModel(m));
+        actions.appendChild(del);
+      }
 
       tdAct.appendChild(actions);
       tr.append(tdName, tdType, tdParams, tdQuant, tdSize, tdCtx, tdState, tdAct);
@@ -1391,6 +1411,10 @@
   }
 
   async function deleteModel(m) {
+    if (m && m.strata_native) {
+      toast("โมเดลนี้เป็นโมเดลของ Strata (strata-*.json) — ไม่สามารถลบผ่าน Dashboard ได้", true);
+      return;
+    }
     const name = m.display_name || m.key;
     const gb = m.size_bytes ? (m.size_bytes / (1024 ** 3)).toFixed(1) : null;
     const extra = gb ? `\n\nจะคืนพื้นที่ประมาณ ${gb} GB` : "";
@@ -1405,6 +1429,500 @@
       loadPresets();
     } catch (e) {
       toast(`ลบโมเดลไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  // ------------------------------------------------------------------ strata catalog / downloads
+  const STRATA_ACTIVE_STATUSES = ["queued", "running", "cancelling"];
+  const STRATA_JOB_STATUS_CLASS = {
+    done: "up",
+    error: "down",
+    cancelled: "",
+    queued: "warn",
+    running: "warn",
+    cancelling: "warn",
+  };
+
+  function strataJobActive(job) {
+    return !!job && STRATA_ACTIVE_STATUSES.includes(String(job.status || ""));
+  }
+
+  function fmtStrataGb(n) {
+    const v = Number(n);
+    if (n == null || !Number.isFinite(v)) return "—";
+    return `${v.toFixed(2)} GB`;
+  }
+
+  function strataCatalogDiskInfo() {
+    const cat = state.strataCatalog;
+    const disk = (cat.data && cat.data.disk) || cat.disk || null;
+    if (!disk) return null;
+    const freeGb = disk.free_gb != null ? Number(disk.free_gb) : Number(disk.free_bytes || 0) / 1e9;
+    return {
+      freeGb: Number.isFinite(freeGb) ? freeGb : 0,
+      freeBytes: Number(disk.free_bytes || 0),
+      disk,
+    };
+  }
+
+  function strataModelInsufficient(m) {
+    const disk = strataCatalogDiskInfo();
+    if (!disk || !m) return false;
+    const need = Number(
+      m.size_bytes != null ? m.size_bytes : (Number(m.download_gb ?? m.size_gb) * 1e9 || 0)
+    );
+    return need > 0 && disk.freeBytes > 0 && need > disk.freeBytes;
+  }
+
+  async function loadStrataCatalog(force = false) {
+    const cat = state.strataCatalog;
+    if (cat.busy) return cat.data;
+    cat.busy = true;
+    if (!cat.loaded) renderStrataCatalog();
+    try {
+      const res = await api(`/api/strata/catalog${force ? "?refresh=1" : ""}`);
+      cat.data = res || {};
+      cat.ok = !!(res && res.ok === true);
+      cat.strataInstalled = !res || res.strata_installed !== false;
+      cat.models = Array.isArray(res && res.models) ? res.models : [];
+      cat.families = Array.isArray(res && res.families) ? res.families : [];
+      cat.disk = res && res.disk ? res.disk : null;
+      cat.error = cat.ok
+        ? null
+        : ((res && res.error) || "ไม่สามารถแสดงแคตตาล็อกโมเดล Strata ได้");
+      cat.loaded = true;
+      if (res && res.active_job) resumeStrataInstallJob(res.active_job);
+      return cat.data;
+    } catch (e) {
+      cat.ok = false;
+      cat.loaded = true;
+      cat.error = e.message || "ไม่สามารถแสดงแคตตาล็อกโมเดล Strata ได้";
+      cat.models = [];
+      cat.families = [];
+      return null;
+    } finally {
+      cat.busy = false;
+      renderStrataCatalog();
+    }
+  }
+
+  async function refreshStrataCatalogManual() {
+    const res = await loadStrataCatalog(true);
+    if (res && state.strataCatalog.ok) {
+      toast("อัปเดตแคตตาล็อก Strata แล้ว");
+    } else if (state.strataCatalog.error) {
+      toast(`รีเฟรชแคตตาล็อก Strata ไม่สำเร็จ: ${state.strataCatalog.error}`, true);
+    }
+  }
+
+  function renderStrataCatalog() {
+    const body = $("strataCatalogBody");
+    if (!body) return;
+    const cat = state.strataCatalog;
+    const countEl = $("strataCatalogCount");
+    if (countEl) {
+      const installed = Number((cat.data && cat.data.installed_count) || 0);
+      countEl.textContent = cat.loaded && cat.ok
+        ? `${cat.models.length} โมเดล · ติดตั้งแล้ว ${installed}`
+        : "";
+    }
+    const diskEl = $("strataCatalogDisk");
+    const diskInfo = strataCatalogDiskInfo();
+    if (diskEl) {
+      diskEl.textContent = diskInfo ? `พื้นที่ว่าง ${fmtStrataGb(diskInfo.freeGb)}` : "—";
+      diskEl.title = diskInfo && diskInfo.disk && diskInfo.disk.path ? String(diskInfo.disk.path) : "";
+    }
+    const statusEl = $("strataCatalogStatus");
+    if (statusEl) {
+      if (!cat.loaded) statusEl.textContent = "กำลังโหลดแคตตาล็อกโมเดล Strata…";
+      else if (!cat.strataInstalled) statusEl.textContent = "ต้องติดตั้ง Strata ก่อนจึงจะดาวน์โหลดโมเดลได้";
+      else if (!cat.ok) statusEl.textContent = "ไม่สามารถแสดงแคตตาล็อกโมเดล Strata ได้";
+      else statusEl.textContent = "เลือกโมเดล Strata เพื่อดาวน์โหลดและติดตั้งบนเครื่องนี้ — โมเดลที่ติดตั้งแล้วจะแสดงในตาราง Models ด้านบน";
+    }
+    const errEl = $("strataCatalogError");
+    if (errEl) {
+      if (cat.loaded && cat.error) {
+        errEl.textContent = cat.error;
+        errEl.classList.remove("hidden");
+      } else {
+        errEl.textContent = "";
+        errEl.classList.add("hidden");
+      }
+    }
+    body.textContent = "";
+    if (!cat.loaded) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 5;
+      td.className = "muted";
+      td.textContent = "กำลังโหลด…";
+      tr.appendChild(td);
+      body.appendChild(tr);
+      return;
+    }
+    if (!cat.models.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 5;
+      td.className = "muted";
+      td.textContent = cat.ok ? "ไม่พบโมเดลในแคตตาล็อก Strata" : "ไม่สามารถแสดงแคตตาล็อกโมเดลได้";
+      tr.appendChild(td);
+      body.appendChild(tr);
+      return;
+    }
+    const activeJob = strataJobActive(cat.job) ? cat.job : null;
+    const diskNow = strataCatalogDiskInfo();
+    for (const m of cat.models) {
+      const tr = document.createElement("tr");
+
+      const tdName = document.createElement("td");
+      const nm = document.createElement("div");
+      nm.className = "model-name";
+      nm.textContent = m.display_name || m.name || m.key;
+      const sub = document.createElement("div");
+      sub.className = "model-sub";
+      const bits = [m.key];
+      if (m.experimental) bits.push("experimental");
+      if (m.images === false) bits.push("text-only");
+      sub.textContent = bits.filter(Boolean).join(" · ");
+      tdName.append(nm, sub);
+
+      const tdQuant = document.createElement("td");
+      const qp = document.createElement("span");
+      qp.className = "pill llm";
+      qp.textContent = m.quant || m.format || m.model || "—";
+      tdQuant.appendChild(qp);
+
+      const tdSize = document.createElement("td");
+      tdSize.className = "mono";
+      const sizeGb = m.download_gb ?? m.size_gb ?? (m.size_bytes ? m.size_bytes / 1e9 : null);
+      tdSize.textContent = fmtStrataGb(sizeGb);
+
+      const tdStatus = document.createElement("td");
+      const badge = document.createElement("span");
+      badge.className = `badge ${m.installed ? "up" : "warn"}`;
+      badge.textContent = m.installed ? "ติดตั้งแล้ว" : "ยังไม่ได้ติดตั้ง";
+      tdStatus.appendChild(badge);
+
+      const tdAct = document.createElement("td");
+      const act = document.createElement("div");
+      act.className = "strata-act-cell";
+      if (m.installed) {
+        const dash = document.createElement("span");
+        dash.className = "muted";
+        dash.textContent = "—";
+        act.appendChild(dash);
+      } else {
+        const insufficient = strataModelInsufficient(m);
+        const btn = document.createElement("button");
+        btn.className = "btn small";
+        btn.type = "button";
+        btn.textContent = "ดาวน์โหลดโมเดลนี้";
+        let disabledTitle = "";
+        if (!cat.strataInstalled || !cat.ok) {
+          disabledTitle = "ต้องติดตั้ง Strata ก่อนจึงจะดาวน์โหลดโมเดลได้";
+        } else if (activeJob) {
+          disabledTitle = "มีงานดาวน์โหลด Strata กำลังทำงานอยู่ — รอให้เสร็จหรือยกเลิกก่อน";
+        } else if (insufficient && diskNow) {
+          disabledTitle = `พื้นที่ดิสก์ไม่พอ (ต้องใช้ ${fmtStrataGb(sizeGb)} · เหลือ ${fmtStrataGb(diskNow.freeGb)})`;
+        }
+        btn.disabled = !!disabledTitle || cat.starting;
+        if (disabledTitle) btn.title = disabledTitle;
+        btn.addEventListener("click", () => startStrataDownload(m.key));
+        act.appendChild(btn);
+        if (insufficient && diskNow) {
+          const warn = document.createElement("span");
+          warn.className = "strata-row-warn";
+          warn.textContent = `พื้นที่ดิสก์ไม่พอ — ต้องใช้ ${fmtStrataGb(sizeGb)} แต่เหลือ ${fmtStrataGb(diskNow.freeGb)}`;
+          act.appendChild(warn);
+        }
+      }
+      tdAct.appendChild(act);
+      tr.append(tdName, tdQuant, tdSize, tdStatus, tdAct);
+      body.appendChild(tr);
+    }
+  }
+
+  function stopStrataInstallPoll() {
+    const cat = state.strataCatalog;
+    if (cat.poll) {
+      clearTimeout(cat.poll);
+      cat.poll = null;
+    }
+    cat.pollingJob = null;
+  }
+
+  function resumeStrataInstallJob(job) {
+    if (!job || !job.id) return;
+    const cat = state.strataCatalog;
+    if (cat.job && cat.job.id === job.id) {
+      cat.job = { ...cat.job, ...job };
+      renderStrataInstallJob();
+      if (strataJobActive(cat.job)) pollStrataInstall(job.id);
+      return;
+    }
+    if (strataJobActive(cat.job)) return;
+    stopStrataInstallPoll();
+    cat.job = { ...job };
+    cat.notifiedJobKey = "";
+    renderStrataInstallJob();
+    renderStrataCatalog();
+    if (strataJobActive(cat.job)) pollStrataInstall(job.id);
+  }
+
+  function pollStrataInstall(id) {
+    const cat = state.strataCatalog;
+    if (!id) return;
+    if (cat.pollingJob === id) return;
+    if (cat.poll) {
+      clearTimeout(cat.poll);
+      cat.poll = null;
+    }
+    cat.pollingJob = id;
+    const schedule = (ms) => {
+      cat.poll = setTimeout(() => {
+        cat.poll = null;
+        tick();
+      }, ms);
+    };
+    const tick = async () => {
+      if (cat.pollingJob !== id) return;
+      if (!cat.job || cat.job.id !== id) {
+        cat.pollingJob = null;
+        return;
+      }
+      if (!strataJobActive(cat.job)) {
+        cat.pollingJob = null;
+        return;
+      }
+      try {
+        const res = await api(`/api/strata/install/status?id=${encodeURIComponent(id)}`);
+        if (cat.pollingJob !== id) return;
+        const job = res.job || res;
+        if (!job || String(job.id || job.job_id || "") !== id) return;
+        cat.job = job;
+        renderStrataInstallJob();
+        if (strataJobActive(job)) {
+          schedule(1000);
+        } else {
+          cat.pollingJob = null;
+          handleStrataInstallFinished(job);
+        }
+      } catch (e) {
+        if (cat.pollingJob !== id) return;
+        if (e.status === 404) {
+          cat.pollingJob = null;
+          cat.job = null;
+          renderStrataInstallJob();
+          renderStrataCatalog();
+          loadStrataCatalog(true);
+          return;
+        }
+        const cur = cat.job && cat.job.id === id ? cat.job : null;
+        if (cur && strataJobActive(cur)) schedule(2000);
+        else cat.pollingJob = null;
+      }
+    };
+    schedule(300);
+  }
+
+  function handleStrataInstallFinished(job) {
+    if (!job || !job.id) return;
+    const cat = state.strataCatalog;
+    const nkey = `${job.id}:${job.status}`;
+    if (cat.notifiedJobKey === nkey) {
+      renderStrataCatalog();
+      return;
+    }
+    cat.notifiedJobKey = nkey;
+    const name = job.name || job.key || `${job.family || ""}/${job.model || ""}`;
+    if (job.status === "done") {
+      if (job.run_config) toast(`ติดตั้งโมเดล Strata เสร็จแล้ว: ${name}`);
+      else toast("ติดตั้งเสร็จแล้ว แต่ไม่พบ run config ใหม่", true);
+    } else if (job.status === "cancelled") {
+      toast("ยกเลิกการดาวน์โหลดโมเดล Strata แล้ว");
+    } else if (job.status === "error") {
+      toast(`ดาวน์โหลดโมเดล Strata ไม่สำเร็จ: ${job.error || job.latest_log || "unknown"}`, true);
+    }
+    renderStrataCatalog();
+    setTimeout(() => {
+      Promise.allSettled([
+        loadStrataCatalog(true),
+        refreshModels(),
+        loadComponents(true),
+        loadStrataFlow(true),
+      ]);
+    }, 600);
+  }
+
+  async function startStrataDownload(key) {
+    const cat = state.strataCatalog;
+    const m = (cat.models || []).find((x) => x.key === key);
+    if (!m) return;
+    if (m.installed) {
+      toast("โมเดล Strata นี้ติดตั้งอยู่แล้ว");
+      await loadStrataCatalog(true);
+      return;
+    }
+    if (cat.starting || strataJobActive(cat.job)) return;
+    if (!cat.strataInstalled || !cat.ok) {
+      toast("ต้องติดตั้ง Strata ก่อนจึงจะดาวน์โหลดโมเดลได้", true);
+      return;
+    }
+    const diskInfo = strataCatalogDiskInfo();
+    const sizeGb = m.download_gb ?? m.size_gb ?? (m.size_bytes ? m.size_bytes / 1e9 : null);
+    const sizeTxt = fmtStrataGb(sizeGb);
+    if (strataModelInsufficient(m)) {
+      toast(`พื้นที่ดิสก์ไม่พอ — ต้องใช้ ${sizeTxt} แต่เหลือ ${fmtStrataGb(diskInfo ? diskInfo.freeGb : null)}`, true);
+      return;
+    }
+    let detail;
+    if (diskInfo) {
+      const freeTxt = fmtStrataGb(diskInfo.freeGb);
+      const afterGb = Math.max(0, diskInfo.freeGb - (Number(sizeGb) || 0));
+      detail = `พื้นที่ดิสก์ว่าง ${freeTxt} · ต้องใช้ ${sizeTxt} · เหลือหลังดาวน์โหลดประมาณ ${fmtStrataGb(afterGb)}\nติดตั้งผ่าน ~/.local/bin/strata (ไม่ใช้ sudo) — เมื่อเสร็จจะสร้าง run config และแสดงโมเดลในตาราง Models`;
+    } else {
+      detail = `ต้องใช้พื้นที่ประมาณ ${sizeTxt}\nติดตั้งผ่าน ~/.local/bin/strata (ไม่ใช้ sudo) — เมื่อเสร็จจะสร้าง run config และแสดงโมเดลในตาราง Models`;
+    }
+    const ok = await uiConfirm({
+      title: `ดาวน์โหลด ${m.display_name || m.name || m.key}?`,
+      message: `จะดาวน์โหลดโมเดล Strata (${m.quant || m.model || "—"}) ขนาด ${sizeTxt} ไปยังเครื่องนี้`,
+      detail,
+      confirmText: "เริ่มดาวน์โหลด",
+      danger: false,
+    });
+    if (!ok) return;
+    cat.starting = true;
+    renderStrataCatalog();
+    try {
+      const res = await api("/api/strata/install", {
+        method: "POST",
+        body: JSON.stringify({ confirm: true, family: m.family, model: m.model, key: m.key }),
+      });
+      const jobId = res.id || res.job_id || (res.job && res.job.id) || "";
+      stopStrataInstallPoll();
+      cat.job = res.job && res.job.id ? res.job : {
+        id: jobId,
+        family: m.family,
+        model: m.model,
+        key: m.key,
+        name: m.display_name || m.name || m.key,
+        quant: m.quant,
+        size_bytes: m.size_bytes,
+        download_gb: m.download_gb,
+        status: "queued",
+        percent: 0,
+        latest_log: "เตรียมดาวน์โหลดโมเดล Strata…",
+        output: [],
+      };
+      cat.notifiedJobKey = "";
+      renderStrataInstallJob();
+      toast("เริ่มดาวน์โหลดโมเดล Strata…");
+      if (jobId) {
+        cat.job.id = jobId;
+        pollStrataInstall(jobId);
+      }
+    } catch (e) {
+      const body = e.body || {};
+      if (body.job && body.job.id) {
+        cat.job = body.job;
+        renderStrataInstallJob();
+        if (strataJobActive(body.job)) pollStrataInstall(body.job.id);
+      }
+      if (["already_installed", "insufficient_disk", "model_not_found", "job_active"].includes(body.error_code)) {
+        loadStrataCatalog(true);
+      }
+      toast(`เริ่มดาวน์โหลด Strata ไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      cat.starting = false;
+      renderStrataCatalog();
+    }
+  }
+
+  async function cancelStrataInstallJob() {
+    const cat = state.strataCatalog;
+    const job = cat.job;
+    if (!job || !job.id || !strataJobActive(job)) return;
+    const btn = $("strataInstallCancel");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/strata/install/cancel", {
+        method: "POST",
+        body: JSON.stringify({ id: job.id }),
+      });
+      if (res && res.job) {
+        cat.job = res.job;
+        renderStrataInstallJob();
+        renderStrataCatalog();
+      }
+      if (cat.job && strataJobActive(cat.job)) pollStrataInstall(cat.job.id);
+      else if (cat.job) handleStrataInstallFinished(cat.job);
+    } catch (e) {
+      const body = e.body || {};
+      if (body.job) {
+        cat.job = body.job;
+        renderStrataInstallJob();
+        renderStrataCatalog();
+      }
+      if (e.status === 404 || body.error_code === "job_finished") {
+        loadStrataCatalog(true);
+      }
+      toast(`ยกเลิกไม่สำเร็จ: ${e.message}`, true);
+      if (strataJobActive(cat.job)) pollStrataInstall(cat.job.id);
+    }
+  }
+
+  function renderStrataInstallJob() {
+    const box = $("strataInstallBox");
+    if (!box) return;
+    const job = state.strataCatalog.job;
+    if (!job) {
+      box.classList.add("hidden");
+      return;
+    }
+    box.classList.remove("hidden");
+    const name = job.name || job.key || `${job.family || ""}/${job.model || ""}`;
+    if ($("strataInstallName")) $("strataInstallName").textContent = name;
+    const status = String(job.status || "");
+    const badge = $("strataInstallStatus");
+    if (badge) {
+      badge.textContent = status || "—";
+      badge.className = `badge ${STRATA_JOB_STATUS_CLASS[status] || "warn"}`.trim();
+    }
+    const metaBits = [];
+    if (job.family) metaBits.push(`${job.family} / ${job.model || ""}`);
+    if (job.quant) metaBits.push(`quant ${job.quant}`);
+    const gb = job.download_gb ?? (job.size_bytes ? job.size_bytes / 1e9 : null);
+    if (gb != null && Number.isFinite(Number(gb))) metaBits.push(fmtStrataGb(gb));
+    if (job.elapsed != null) metaBits.push(`${Number(job.elapsed).toFixed(0)}s`);
+    if ($("strataInstallMeta")) $("strataInstallMeta").textContent = metaBits.join(" · ");
+    const pct = clamp(Number(job.percent ?? (job.progress && job.progress.percent) ?? 0) || 0, 0, 100);
+    setBar($("strataInstallBar"), pct, 101, 102);
+    if ($("strataInstallPercent")) $("strataInstallPercent").textContent = `${Math.round(pct)}%`;
+    if ($("strataInstallLatest")) $("strataInstallLatest").textContent = job.latest_log || "";
+    const errEl = $("strataInstallError");
+    if (errEl) {
+      if (job.error) {
+        errEl.textContent = job.error_hint ? `${job.error} — ${job.error_hint}` : job.error;
+        errEl.classList.remove("hidden");
+      } else {
+        errEl.textContent = "";
+        errEl.classList.add("hidden");
+      }
+    }
+    const logEl = $("strataInstallLog");
+    if (logEl) {
+      const lines = Array.isArray(job.output) ? job.output : [];
+      logEl.textContent = lines.join("\n");
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+    const cancelBtn = $("strataInstallCancel");
+    if (cancelBtn) {
+      const active = strataJobActive(job);
+      const cancelling = status === "cancelling" || !!job.cancel_requested;
+      cancelBtn.classList.toggle("hidden", !active);
+      cancelBtn.disabled = !active || cancelling;
+      cancelBtn.textContent = cancelling ? "กำลังยกเลิก…" : "ยกเลิก";
     }
   }
 
@@ -2403,9 +2921,21 @@
     const installed = !!caps.strata_installed;
     const available = !!caps.strata_available;
     const running = !!caps.strata_running;
-    const backend = sel.value === "strata" ? "strata" : "llama-swap";
+    const allowedRaw = Array.isArray(caps.allowed_backends) ? caps.allowed_backends : null;
+    const allowed = allowedRaw && allowedRaw.length
+      ? allowedRaw
+      : (available ? ["llama-swap", "strata"] : ["llama-swap"]);
+    const allowLlama = allowed.includes("llama-swap");
+    const allowStrata = allowed.includes("strata");
+    const llamaOpt = [...sel.options].find((o) => o.value === "llama-swap");
+    if (llamaOpt) llamaOpt.disabled = !allowLlama;
     const strataOpt = [...sel.options].find((o) => o.value === "strata");
-    if (strataOpt) strataOpt.disabled = !available;
+    if (strataOpt) strataOpt.disabled = !allowStrata || !available;
+    let backend = sel.value === "strata" ? "strata" : "llama-swap";
+    if (!allowed.includes(backend)) {
+      backend = allowStrata ? "strata" : "llama-swap";
+      if (sel.value !== backend) sel.value = backend;
+    }
     const archEl = $("msBackendArch");
     if (archEl) {
       const archs = (caps.supported_architectures || []).join(", ") || "—";
@@ -8579,6 +9109,8 @@
     $("modelType").addEventListener("change", renderModels);
     $("modelLoadedOnly").addEventListener("change", renderModels);
     $("modelsRefresh").addEventListener("click", refreshModels);
+    $("strataCatalogRefresh")?.addEventListener("click", refreshStrataCatalogManual);
+    $("strataInstallCancel")?.addEventListener("click", cancelStrataInstallJob);
 
     $("loadForm").addEventListener("submit", submitLoad);
     $("loadClose").addEventListener("click", closeLoadModal);

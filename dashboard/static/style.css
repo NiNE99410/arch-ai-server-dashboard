@@ -2103,3 +2103,18 @@ body.chat-active #tab-chat.active {
 :root[data-theme="classic"] .composer { background: var(--panel-2); }
 :root[data-theme="classic"] .pill-shortcut { background: rgba(255, 255, 255, .03); }
 :root[data-theme="classic"] .sidebar .tab.active { background: linear-gradient(180deg, rgba(255, 255, 255, .09), rgba(255, 255, 255, .04)); border-color: var(--line-strong); }
+
+/* ---------- Strata model catalog / download ---------- */
+#strataCatalogPanel { margin-top: 16px; }
+.table.strata-table { min-width: 640px; }
+.strata-act-cell { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.strata-row-warn { flex-basis: 100%; color: var(--warn); font-size: 10.5px; line-height: 1.4; }
+.strata-install-box { margin-top: 14px; background: rgba(255, 255, 255, .02); }
+.strata-install-box .component-job-head { margin-bottom: 4px; }
+#strataInstallCancel { margin-left: auto; }
+.strata-progress-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 6px; }
+.strata-progress-row .bar { flex: 1 1 auto; margin: 0; }
+.strata-progress-row #strataInstallPercent { flex: 0 0 auto; min-width: 38px; text-align: right; font-size: 11px; }
+#strataInstallLatest { margin: 2px 0 6px; overflow-wrap: anywhere; }
+#strataInstallLog { max-height: 180px; }
+.confirm-card .confirm-detail { white-space: pre-line; }

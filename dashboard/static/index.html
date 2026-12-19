@@ -328,6 +328,51 @@
         </table>
       </div>
     </div>
+
+    <div class="panel" id="strataCatalogPanel">
+      <div class="panel-head wrap">
+        <h2>Strata Models <span id="strataCatalogCount" class="muted mono"></span> <span class="help-tip" title="แคตตาล็อกโมเดล Strata — ดาวน์โหลดและติดตั้งผ่าน strata install โดยไม่ใช้ sudo • โมเดลที่ติดตั้งแล้วจะแสดงในตาราง Models ด้านบนและโหลดผ่าน Strata ได้">?</span></h2>
+        <div class="toolbar">
+          <span id="strataCatalogDisk" class="pill mono">—</span>
+          <button class="btn ghost" id="strataCatalogRefresh" type="button">Refresh</button>
+        </div>
+      </div>
+      <p id="strataCatalogStatus" class="hint">กำลังโหลดแคตตาล็อกโมเดล Strata…</p>
+      <p id="strataCatalogError" class="hint warn-text hidden"></p>
+      <div class="table-wrap">
+        <table class="table strata-table">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Quant</th>
+              <th>Size</th>
+              <th>Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="strataCatalogBody">
+            <tr><td colspan="5" class="muted">กำลังโหลด…</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div id="strataInstallBox" class="component-job strata-install-box hidden">
+        <div class="component-job-head">
+          <b>งานดาวน์โหลด Strata</b>
+          <span id="strataInstallName" class="mono"></span>
+          <span id="strataInstallStatus" class="badge"></span>
+          <button id="strataInstallCancel" class="btn danger-ghost small" type="button">ยกเลิก</button>
+        </div>
+        <div id="strataInstallMeta" class="hint"></div>
+        <div class="strata-progress-row">
+          <div class="bar"><i id="strataInstallBar"></i></div>
+          <span id="strataInstallPercent" class="mono">0%</span>
+        </div>
+        <div id="strataInstallLatest" class="hint mono"></div>
+        <div id="strataInstallError" class="hint warn-text hidden"></div>
+        <pre id="strataInstallLog" class="logbox small"></pre>
+      </div>
+      <p class="hint">ดาวน์โหลดผ่าน ~/.local/bin/strata (ไม่ใช้ sudo) — เมื่อติดตั้งเสร็จ ระบบจะสร้าง run config ให้โมเดลปรากฏในตาราง Models และโหลดผ่าน Strata ได้ทันที</p>
+    </div>
   </section>
 
   <!-- ================= CHAT ================= -->
