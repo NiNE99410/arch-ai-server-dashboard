@@ -2288,6 +2288,9 @@
         profile: String(strataProfile || "").trim(),
       },
     };
+    state.msProvision = res.strata_provision && typeof res.strata_provision === "object"
+      ? res.strata_provision
+      : null;
     updateMsBackendUi();
     const modelKey = $("msModelKey").value;
     const cached = modelByKey(modelKey) || {};
@@ -2432,6 +2435,34 @@
       }
       profileHintEl.textContent = ptext;
       profileHintEl.classList.toggle("hidden", !ptext);
+    }
+    const provHintEl = $("msStrataProvisionHint");
+    if (provHintEl) {
+      provHintEl.textContent = "";
+      const prov = state.msProvision;
+      const pushProvLine = (text, className) => {
+        if (!text) return;
+        if (provHintEl.childNodes.length) provHintEl.appendChild(document.createElement("br"));
+        const span = document.createElement("span");
+        if (className) span.className = className;
+        span.textContent = String(text);
+        provHintEl.appendChild(span);
+      };
+      if (backend === "strata" && !profileChanged && prov && typeof prov === "object") {
+        const status = String(prov.status || "");
+        if (status === "provisioned") {
+          pushProvLine("สร้าง Strata run config อัตโนมัติแล้ว");
+          if (prov.profile) pushProvLine(`(${prov.profile})`, "mono");
+          if (prov.recipe_saved) pushProvLine("บันทึกสูตร strata_provision แล้ว");
+        } else if (status === "missing_files" || status === "unsupported" || status === "error") {
+          pushProvLine(prov.error, "warn-text");
+          pushProvLine(prov.guidance);
+        } else if (status === "skipped" && prov.guidance) {
+          pushProvLine(prov.guidance);
+        }
+      }
+      provHintEl.dataset.status = prov && typeof prov === "object" ? String(prov.status || "") : "";
+      provHintEl.classList.toggle("hidden", !provHintEl.childNodes.length);
     }
     const planEl = $("msBackendPlan");
     if (planEl) planEl.textContent = backend === "strata" ? cmd : "";
@@ -2586,6 +2617,7 @@
         strata_profile: res.strata_profile ?? null,
         strata_profile_resolved: res.strata_profile_resolved ?? null,
         strata_profile_error: res.strata_profile_error ?? null,
+        strata_provision: res.strata_provision ?? null,
         resync: res.resync || null,
       }, null, 2);
       out.classList.remove("hidden");
@@ -2602,6 +2634,9 @@
       } else if (backendChanged) {
         if (backend === "strata") {
           toast(`บันทึก backend เป็น Strata (พอร์ต ${res.strata_port || strataPort}) แล้ว — แชทของโมเดลนี้จะส่งไป Strata โดยไม่โหลดผ่าน llama-swap`);
+          if (res.strata_provision && res.strata_provision.status === "provisioned") {
+            toast("สร้าง Strata run config อัตโนมัติแล้ว");
+          }
           if (res.strata_profile_error) {
             toast(`Strata profile ยังใช้ไม่ได้: ${res.strata_profile_error}`, true);
           }

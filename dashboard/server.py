@@ -178,6 +178,18 @@ STRATA_UNLOAD_TIMEOUT = max(1.0, env_float("STRATA_UNLOAD_TIMEOUT_SEC", 120.0))
 STRATA_HEALTH_INTERVAL = max(0.05, env_float("STRATA_HEALTH_INTERVAL_SEC", 0.4))
 STRATA_LOG_LINES = max(10, min(500, env_int("STRATA_LOG_LINES", 120)))
 STRATA_PORT_SCAN_LIMIT = max(1, min(512, env_int("STRATA_PORT_SCAN_LIMIT", 64)))
+STRATA_PROVISION_SCAN_TIMEOUT = max(
+    1.0, env_float("STRATA_PROVISION_SCAN_TIMEOUT_SEC", 30.0)
+)
+STRATA_PROVISION_INSTALL_TIMEOUT = max(
+    5.0, env_float("STRATA_PROVISION_INSTALL_TIMEOUT_SEC", 1800.0)
+)
+STRATA_PROVISION_DISCOVERY_MAX_DEPTH = max(
+    0, min(12, env_int("STRATA_PROVISION_DISCOVERY_MAX_DEPTH", 6))
+)
+STRATA_PROVISION_DISCOVERY_MAX_ENTRIES = max(
+    50, min(20000, env_int("STRATA_PROVISION_DISCOVERY_MAX_ENTRIES", 4000))
+)
 
 # ---- categorized log store (on disk, size + age rotation) -------------------
 LOG_DIR = str(env("DASHBOARD_LOG_DIR", os.path.join(LLAMA_SWAP_BASE, "logs")))
@@ -4410,6 +4422,136 @@ def _strata_scan_run_configs(install_dirs: list[tuple[str, str]]) -> list[dict]:
     return entries
 
 
+STRATA_PROVISION_FAMILIES = frozenset(
+    {
+        "qwen",
+        "swift",
+        "coder",
+        "unsloth",
+        "gyro",
+        "nvfp4",
+        "qwen36",
+        "ornith",
+        "hy4-flash",
+        "inkling-2-mini",
+        "ling-3.2-air",
+        "qwen4-35b-a3b",
+    }
+)
+STRATA_PROVISION_RECIPE_KEYS = frozenset(
+    {"schema_version", "family", "model", "basename", "dir_name", "run_config"}
+)
+STRATA_PROVISION_RECIPE_ALIASES = {
+    "schema": "schema_version",
+    "version": "schema_version",
+    "family_name": "family",
+    "strata_family": "family",
+    "model_name": "model",
+    "modelName": "model",
+    "strata_model": "model",
+    "file": "basename",
+    "filename": "basename",
+    "file_name": "basename",
+    "model_file": "basename",
+    "gguf": "basename",
+    "gguf_basename": "basename",
+    "dir": "dir_name",
+    "dirname": "dir_name",
+    "directory": "dir_name",
+    "folder": "dir_name",
+    "config": "run_config",
+    "runConfig": "run_config",
+    "run_config_name": "run_config",
+    "config_basename": "run_config",
+}
+STRATA_PROVISION_FAMILY_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
+STRATA_PROVISION_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+@-]{0,127}\Z")
+
+
+def _strata_provision_safe_name(value, limit: int = 255) -> bool:
+    if not isinstance(value, str) or not value or len(value) > limit:
+        return False
+    if value != os.path.basename(value) or "/" in value or "\\" in value:
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return False
+    return True
+
+
+def _strata_provision_recipe_normalize(raw):
+    if not isinstance(raw, dict):
+        return None, "invalid"
+    mapped: dict = {}
+    for key, value in raw.items():
+        if not isinstance(key, str):
+            return None, "invalid"
+        canon = STRATA_PROVISION_RECIPE_ALIASES.get(key, key)
+        if canon in mapped:
+            if mapped[canon] != value:
+                return None, "invalid"
+            continue
+        mapped[canon] = value
+    if set(mapped) - STRATA_PROVISION_RECIPE_KEYS:
+        return None, "invalid"
+    version = mapped.get("schema_version")
+    if type(version) is not int or version != 1:
+        return None, "invalid"
+    family = mapped.get("family")
+    if (
+        not isinstance(family, str)
+        or not STRATA_PROVISION_FAMILY_RE.fullmatch(family)
+        or family not in STRATA_PROVISION_FAMILIES
+    ):
+        return None, "invalid"
+    model = mapped.get("model")
+    if not isinstance(model, str) or not STRATA_PROVISION_MODEL_RE.fullmatch(model):
+        return None, "invalid"
+    basename = mapped.get("basename")
+    if (
+        not _strata_provision_safe_name(basename)
+        or len(basename) <= len(".gguf")
+        or not basename.lower().endswith(".gguf")
+        or basename.startswith(".")
+    ):
+        return None, "invalid"
+    recipe = {
+        "schema_version": 1,
+        "family": family,
+        "model": model,
+        "basename": basename,
+    }
+    if "dir_name" in mapped:
+        dir_name = mapped.get("dir_name")
+        if (
+            not _strata_provision_safe_name(dir_name, 128)
+            or dir_name in (".", "..")
+            or dir_name.strip() != dir_name
+        ):
+            return None, "invalid"
+        recipe["dir_name"] = dir_name
+    if "run_config" in mapped:
+        run_config = mapped.get("run_config")
+        if (
+            not _strata_provision_safe_name(run_config)
+            or not run_config.startswith("strata-")
+            or not run_config.endswith(".json")
+            or run_config.endswith(".shared-settings.json")
+            or len(run_config) <= len("strata-.json")
+        ):
+            return None, "invalid"
+        recipe["run_config"] = run_config
+    return recipe, None
+
+
+def _strata_recipe_from_cfg(cfg: dict | None):
+    if not isinstance(cfg, dict) or "strata_provision" not in cfg:
+        return None, None
+    recipe, err = _strata_provision_recipe_normalize(cfg.get("strata_provision"))
+    if err or recipe is None:
+        return None, "invalid"
+    return recipe, None
+
+
 def _strata_profile_payload(res: dict) -> dict:
     return {
         "profile_ok": bool(res.get("ok")),
@@ -4619,6 +4761,20 @@ def _strata_resolve_profile(
     if len(prefix_valid) == 1:
         entry = prefix_valid[0]
         return success(entry["path"], "run_config", entry["path"], entry["config"])
+    recipe, _recipe_err = _strata_recipe_from_cfg(cfg)
+    if recipe and recipe.get("run_config"):
+        for directory, _src in install_dirs:
+            candidate = os.path.join(directory, recipe["run_config"])
+            if not os.path.isfile(candidate):
+                continue
+            cfg_data, err = _strata_validate_run_config(candidate)
+            if not err and cfg_data is not None:
+                return success(
+                    os.path.abspath(candidate),
+                    "run_config",
+                    os.path.abspath(candidate),
+                    cfg_data,
+                )
     if prefix_invalid:
         if len(prefix_invalid) > 1:
             return ambiguous(prefix_invalid)
@@ -4665,6 +4821,805 @@ def strata_serve_plan(model: str, cfg: dict | None = None) -> dict:
         ),
         **_strata_profile_payload(resolution),
     }
+
+
+STRATA_PROVISION_PAYLOAD_KEYS = (
+    "ok",
+    "status",
+    "error",
+    "guidance",
+    "family",
+    "model",
+    "basename",
+    "source_basename",
+    "setup_ran",
+    "recipe_saved",
+    "profile",
+    "download_gb",
+)
+_strata_provision_lock = threading.Lock()
+
+
+def _strata_provision_payload(status: str, ok: bool, **fields) -> dict:
+    out = {
+        "ok": bool(ok),
+        "status": str(status),
+        "error": None,
+        "guidance": None,
+        "family": None,
+        "model": None,
+        "basename": None,
+        "source_basename": None,
+        "setup_ran": False,
+        "recipe_saved": False,
+        "profile": None,
+        "download_gb": None,
+    }
+    for key in STRATA_PROVISION_PAYLOAD_KEYS:
+        if key in fields:
+            out[key] = fields[key]
+    return out
+
+
+def _strata_provision_run_config_name_ok(name) -> bool:
+    return bool(
+        _strata_provision_safe_name(name)
+        and name.startswith("strata-")
+        and name.endswith(".json")
+        and not name.endswith(".shared-settings.json")
+        and len(name) > len("strata-.json")
+    )
+
+
+def _strata_provision_target_dir() -> str:
+    explicit = str(env("STRATA_INSTALL_DIR") or "").strip()
+    if explicit:
+        return _strata_expand_path(explicit)
+    data_root = str(env("STRATA_DATA_DIR") or "").strip()
+    if data_root:
+        return os.path.join(_strata_expand_path(data_root), "install")
+    xdg_data = str(env("XDG_DATA_HOME") or "").strip()
+    data_base = (
+        _strata_expand_path(xdg_data)
+        if xdg_data
+        else os.path.join(HOME, ".local", "share")
+    )
+    return os.path.normpath(os.path.join(data_base, "strata", "install"))
+
+
+def _strata_provision_install_dirs() -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(path: str) -> None:
+        if not path:
+            return
+        norm = os.path.normpath(os.path.abspath(path))
+        key = os.path.normcase(norm)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(norm)
+
+    add(_strata_provision_target_dir())
+    for path, _source in _strata_install_dir_candidates():
+        add(path)
+    return out
+
+
+def _strata_provision_roots() -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw) -> None:
+        if not raw:
+            return
+        path = _strata_expand_path(str(raw))
+        if not path:
+            return
+        norm = os.path.normpath(os.path.abspath(path))
+        key = os.path.normcase(norm)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(norm)
+
+    add(env("STRATA_MODELS_DIR"))
+    data_root = str(env("STRATA_DATA_DIR") or "").strip()
+    if data_root:
+        add(os.path.join(_strata_expand_path(data_root), "models"))
+    xdg_data = str(env("XDG_DATA_HOME") or "").strip()
+    if xdg_data:
+        add(os.path.join(_strata_expand_path(xdg_data), "strata", "models"))
+    add(os.path.join(HOME, ".local", "share", "strata", "models"))
+    add(env("MODELS_ROOT"))
+    add(os.path.join(HOME, ".lmstudio", "models"))
+    add(os.path.join(HOME, "models"))
+    return out
+
+
+def _strata_discover_model_files(
+    model: str, reg_m: dict | None, recipe: dict | None
+) -> list[str]:
+    roots = _strata_provision_roots()
+    out: list[str] = []
+    seen: set[str] = set()
+    max_files = 6
+
+    def add(raw) -> None:
+        if len(out) >= max_files or not isinstance(raw, str) or not raw.strip():
+            return
+        text = raw.strip()
+        if text.startswith("~") or not os.path.isabs(text):
+            if text.startswith("~") or os.path.isabs(text):
+                path = _strata_expand_path(text)
+            else:
+                path = os.path.normpath(os.path.join(HOME, text))
+        else:
+            path = os.path.normpath(text)
+        if not path.lower().endswith(".gguf") or not os.path.isfile(path):
+            return
+        real = os.path.realpath(path)
+        key = os.path.normcase(real)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(os.path.abspath(path))
+
+    reg_m = reg_m if isinstance(reg_m, dict) else {}
+    for key in ("path", "link_path"):
+        value = reg_m.get(key)
+        if isinstance(value, str) and value.strip():
+            raw = value.strip()
+            path = raw if os.path.isabs(raw) else os.path.join(HOME, raw)
+            if os.path.isfile(path):
+                add(path)
+            elif os.path.isdir(path):
+                if recipe:
+                    add(os.path.join(path, recipe["basename"]))
+                add(os.path.join(path, model + ".gguf"))
+
+    recipe_basename = recipe["basename"] if recipe else ""
+    recipe_dir = recipe.get("dir_name") if recipe else None
+    if recipe:
+        for root in roots:
+            if recipe_dir:
+                add(os.path.join(root, recipe_dir, recipe_basename))
+            add(os.path.join(root, recipe_basename))
+    else:
+        for root in roots:
+            add(os.path.join(root, model + ".gguf"))
+
+    budget = STRATA_PROVISION_DISCOVERY_MAX_ENTRIES
+    target_key = _strata_norm_key(model)
+    for root in roots:
+        if len(out) >= max_files or budget <= 0:
+            break
+        if not os.path.isdir(root):
+            continue
+        root_abs = os.path.abspath(root)
+        base_depth = root_abs.rstrip(os.sep).count(os.sep)
+        for cur, dirs, files in os.walk(root_abs, topdown=True, followlinks=False):
+            if len(out) >= max_files or budget <= 0:
+                break
+            depth = os.path.normpath(cur).count(os.sep) - base_depth
+            if depth >= STRATA_PROVISION_DISCOVERY_MAX_DEPTH:
+                dirs[:] = []
+            else:
+                dirs[:] = sorted(
+                    d
+                    for d in dirs
+                    if not d.startswith(".")
+                    and not os.path.islink(os.path.join(cur, d))
+                )
+            budget -= 1 + len(dirs)
+            for fname in sorted(files):
+                budget -= 1
+                if budget < 0 or len(out) >= max_files:
+                    break
+                low = fname.lower()
+                if (
+                    fname.startswith(".")
+                    or not low.endswith(".gguf")
+                    or low.endswith((".part", ".bad"))
+                ):
+                    continue
+                if recipe:
+                    matched = fname.casefold() == recipe_basename.casefold()
+                else:
+                    file_key = _strata_norm_key(fname[:-5])
+                    matched = bool(
+                        target_key
+                        and len(target_key) >= 4
+                        and (target_key in file_key or file_key.startswith(target_key))
+                    )
+                if matched:
+                    add(os.path.join(cur, fname))
+            if len(out) >= max_files:
+                break
+    return out
+
+
+def _strata_provision_run_env(binary: str) -> dict:
+    envp = os.environ.copy()
+    for key in (
+        "STRATA_INSTALL_DIR",
+        "STRATA_DATA_DIR",
+        "STRATA_MODELS_DIR",
+        "STRATA_COMPONENTS_DIR",
+        "STRATA_SETTINGS_FILE",
+        "STRATA_PROFILE_DIR",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DOCUMENTS_DIR",
+        "MODELS_ROOT",
+    ):
+        value = env(key)
+        if value:
+            envp[key] = _strata_expand_path(str(value))
+    envp["HOME"] = HOME
+    envp["PYTHONUNBUFFERED"] = "1"
+    parts = [p for p in str(envp.get("PATH") or "").split(os.pathsep) if p]
+    for extra in (os.path.dirname(binary), os.path.join(HOME, ".local", "bin")):
+        if extra and extra not in parts:
+            parts.insert(0, extra)
+    envp["PATH"] = os.pathsep.join(parts)
+    return envp
+
+
+def _strata_provision_scan(binary: str, candidate: str):
+    envp = _strata_provision_run_env(binary)
+    try:
+        proc = subprocess.run(
+            [binary, "scan", candidate, "--output", "json"],
+            capture_output=True,
+            text=True,
+            timeout=STRATA_PROVISION_SCAN_TIMEOUT,
+            env=envp,
+            stdin=subprocess.DEVNULL,
+            cwd=HOME,
+        )
+    except subprocess.TimeoutExpired:
+        log_event("service", f"strata scan timeout file={os.path.basename(candidate)}", "WARNING")
+        return None, "timeout"
+    except Exception as e:
+        log_event("service", f"strata scan error: {str(e)[:200]}", "WARNING")
+        return None, "error"
+    stdout = proc.stdout or ""
+    if len(stdout) > 8 * 1024 * 1024:
+        return None, "too_large"
+    try:
+        data = json.loads(stdout)
+    except Exception:
+        return None, "invalid"
+    if (
+        not isinstance(data, dict)
+        or type(data.get("schema_version")) is not int
+        or data.get("schema_version") != 1
+        or not isinstance(data.get("ok"), bool)
+    ):
+        return None, "invalid"
+    return data, None
+
+
+def _strata_provision_accept_build(scan_data: dict, candidate: str):
+    if not isinstance(scan_data, dict) or scan_data.get("ok") is not True:
+        return None
+    problems = scan_data.get("problems")
+    if problems:
+        return None
+    files = scan_data.get("files")
+    if not isinstance(files, list):
+        return None
+    for row in files:
+        if isinstance(row, dict) and row.get("verified") == "mismatch":
+            return None
+    builds = scan_data.get("builds")
+    if not isinstance(builds, list):
+        return None
+    cand_real = os.path.normcase(os.path.realpath(candidate))
+    for build in builds:
+        if not isinstance(build, dict):
+            continue
+        if build.get("custom", False) is not False:
+            continue
+        family = build.get("family")
+        model = build.get("model")
+        if (
+            not isinstance(family, str)
+            or not STRATA_PROVISION_FAMILY_RE.fullmatch(family)
+            or family not in STRATA_PROVISION_FAMILIES
+        ):
+            continue
+        if not isinstance(model, str) or not STRATA_PROVISION_MODEL_RE.fullmatch(model):
+            continue
+        if build.get("state") != "complete" or build.get("can_start") is not True:
+            continue
+        missing = build.get("missing")
+        if not isinstance(missing, list) or len(missing) != 0:
+            continue
+        optional_missing = build.get("optional_missing")
+        if optional_missing is None:
+            optional_missing = []
+        if not isinstance(optional_missing, list):
+            continue
+        unsafe_optional = False
+        for item in optional_missing:
+            if not isinstance(item, dict):
+                unsafe_optional = True
+                break
+            role = str(item.get("role") or "").lower()
+            name = str(item.get("name") or "").lower()
+            if role in ("mmproj", "vision") or "mmproj" in name:
+                unsafe_optional = True
+                break
+        if unsafe_optional:
+            continue
+        download_gb = build.get("download_gb")
+        if (
+            isinstance(download_gb, bool)
+            or not isinstance(download_gb, (int, float))
+            or float(download_gb) != 0.0
+        ):
+            continue
+        build_files = build.get("files")
+        if not isinstance(build_files, list) or not build_files:
+            continue
+        paths: list[str] = []
+        bad = False
+        candidate_in_build = False
+        for item in build_files:
+            if not isinstance(item, dict):
+                bad = True
+                break
+            if item.get("verified") == "mismatch":
+                bad = True
+                break
+            raw_path = item.get("path")
+            if not isinstance(raw_path, str) or not raw_path or not os.path.isabs(raw_path):
+                bad = True
+                break
+            if os.path.normcase(os.path.realpath(raw_path)) == cand_real:
+                candidate_in_build = True
+            if not os.path.isfile(raw_path):
+                bad = True
+                break
+            paths.append(os.path.abspath(raw_path))
+        if bad or not paths or not candidate_in_build:
+            continue
+        dirs = {os.path.normcase(os.path.dirname(p)) for p in paths}
+        if len(dirs) != 1:
+            continue
+        gguf_dir = os.path.dirname(paths[0])
+        if not os.path.isdir(gguf_dir):
+            continue
+        basename = os.path.basename(candidate)
+        if (
+            not _strata_provision_safe_name(basename)
+            or len(basename) <= len(".gguf")
+            or not basename.lower().endswith(".gguf")
+        ):
+            continue
+        dir_name = os.path.basename(gguf_dir.rstrip(os.sep))
+        if (
+            not _strata_provision_safe_name(dir_name, 128)
+            or dir_name in (".", "..")
+            or dir_name.strip() != dir_name
+        ):
+            continue
+        return {
+            "family": family,
+            "model": model,
+            "gguf_dir": gguf_dir,
+            "basename": basename,
+            "source_basename": basename,
+            "dir_name": dir_name,
+            "download_gb": 0.0,
+        }
+    return None
+
+
+def _strata_provision_run_config_snapshot(dirs: list[str]) -> dict:
+    snapshot: dict = {}
+    for directory in dirs:
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            continue
+        for name in names:
+            if not _strata_provision_run_config_name_ok(name):
+                continue
+            path = os.path.abspath(os.path.join(directory, name))
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            if not os.path.isfile(path):
+                continue
+            snapshot[path] = (st.st_mtime_ns, st.st_size)
+    return snapshot
+
+
+def _strata_provision_find_new_run_config(
+    done_run, dirs: list[str], snapshot: dict
+) -> str | None:
+    allowed = {os.path.normcase(os.path.abspath(d)) for d in dirs}
+
+    def consider(raw) -> str | None:
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        path = raw.strip()
+        if path.startswith("~") or not os.path.isabs(path):
+            path = _strata_expand_path(path) if path.startswith("~") else os.path.join(HOME, path)
+        path = os.path.abspath(path)
+        if os.path.normcase(os.path.dirname(path)) not in allowed:
+            return None
+        if not _strata_provision_run_config_name_ok(os.path.basename(path)):
+            return None
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        if snapshot.get(path) == (st.st_mtime_ns, st.st_size):
+            return None
+        cfg, err = _strata_validate_run_config(path)
+        if err or cfg is None:
+            return None
+        return path
+
+    if done_run:
+        path = consider(done_run)
+        if path:
+            return path
+    changed: list[tuple[int, str]] = []
+    for directory in dirs:
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            continue
+        for name in names:
+            if not _strata_provision_run_config_name_ok(name):
+                continue
+            path = os.path.abspath(os.path.join(directory, name))
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            if not os.path.isfile(path) or snapshot.get(path) == (st.st_mtime_ns, st.st_size):
+                continue
+            cfg, err = _strata_validate_run_config(path)
+            if err or cfg is None:
+                continue
+            changed.append((int(st.st_mtime_ns), path))
+    if changed:
+        changed.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return changed[0][1]
+    return None
+
+
+def _strata_provision_install(binary: str, accepted: dict) -> dict:
+    target = _strata_provision_target_dir()
+    try:
+        os.makedirs(target, exist_ok=True)
+    except OSError as e:
+        log_event("service", f"strata provision target mkdir failed: {str(e)[:200]}", "ERROR")
+        return {"ok": False, "error": "mkdir", "setup_ran": False}
+    dirs = _strata_provision_install_dirs()
+    snapshot = _strata_provision_run_config_snapshot(dirs)
+    argv = [
+        binary,
+        "install",
+        "--family",
+        accepted["family"],
+        "--model",
+        accepted["model"],
+        "--gguf-dir",
+        accepted["gguf_dir"],
+        "--yes",
+        "--no-start",
+        "--output",
+        "jsonl",
+        "--vision",
+        "no",
+        "--mtp",
+        "off",
+        "--loop",
+        "off",
+    ]
+    envp = _strata_provision_run_env(binary)
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=STRATA_PROVISION_INSTALL_TIMEOUT,
+            env=envp,
+            stdin=subprocess.DEVNULL,
+            cwd=HOME,
+        )
+    except subprocess.TimeoutExpired:
+        log_event("service", "strata provision install timeout", "ERROR")
+        return {"ok": False, "error": "timeout", "setup_ran": True}
+    except Exception as e:
+        log_event("service", f"strata provision install error: {str(e)[:200]}", "ERROR")
+        return {"ok": False, "error": "exit", "exit_code": 1, "setup_ran": True}
+    stdout = proc.stdout or ""
+    if len(stdout) > 8 * 1024 * 1024:
+        return {"ok": False, "error": "exit", "exit_code": 1, "setup_ran": True}
+    done = None
+    errors: list[dict] = []
+    for line in stdout.splitlines()[:5000]:
+        text = line.strip()
+        if not text.startswith("{"):
+            continue
+        try:
+            event_obj = json.loads(text)
+        except Exception:
+            continue
+        if not isinstance(event_obj, dict):
+            continue
+        name = event_obj.get("event")
+        if name == "error":
+            errors.append(event_obj)
+        elif name == "done":
+            done = event_obj
+    done_exit = None
+    if isinstance(done, dict):
+        raw_exit = done.get("exit_code")
+        if type(raw_exit) is int:
+            done_exit = raw_exit
+    code = proc.returncode if proc.returncode else done_exit
+    if code is None:
+        code = 0
+    if errors or code != 0:
+        detail = ""
+        if errors:
+            detail = str(errors[-1].get("message") or errors[-1].get("hint") or "")[:300]
+        log_event(
+            "service",
+            f"strata provision install failed code={code} detail={detail}",
+            "ERROR",
+        )
+        return {
+            "ok": False,
+            "error": "exit",
+            "exit_code": int(code or 1),
+            "setup_ran": True,
+            "detail": detail,
+        }
+    done_run = done.get("run_config") if isinstance(done, dict) else None
+    run_config = _strata_provision_find_new_run_config(done_run, dirs, snapshot)
+    if not run_config:
+        log_event("service", "strata provision found no new run config", "ERROR")
+        return {"ok": False, "error": "no_config", "setup_ran": True}
+    return {
+        "ok": True,
+        "run_config": run_config,
+        "setup_ran": True,
+    }
+
+
+def _strata_provision_save_recipe(model: str, recipe: dict) -> None:
+    cfg, cfg_path = read_model_config(model)
+    allowed = ("schema_version", "family", "model", "basename", "dir_name", "run_config")
+    cfg["strata_provision"] = {
+        key: recipe[key] for key in allowed if key in recipe and recipe[key] is not None
+    }
+    write_json(cfg_path, cfg)
+
+
+def _strata_auto_provision(
+    model: str, cfg: dict | None = None, reg_m: dict | None = None, trigger: str = "settings"
+) -> dict:
+    model = str(model or "").strip()
+    if not model:
+        return _strata_provision_payload("not_needed", True)
+    if not isinstance(cfg, dict):
+        try:
+            cfg, _cfg_path = read_model_config(model)
+        except Exception:
+            cfg = {}
+    if cfg.get("backend") != "strata":
+        return _strata_provision_payload("not_needed", True)
+    with _strata_provision_lock:
+        return _strata_auto_provision_locked(model, cfg, reg_m, trigger)
+
+
+def _strata_auto_provision_locked(
+    model: str, cfg: dict, reg_m: dict | None, trigger: str
+) -> dict:
+    env_ref = str(env("STRATA_PROFILE") or "").strip()
+    cfg_ref = (
+        str(cfg.get("strata_profile")).strip()
+        if isinstance(cfg.get("strata_profile"), str)
+        else ""
+    )
+    if env_ref or cfg_ref:
+        return _strata_provision_payload(
+            "skipped",
+            True,
+            guidance="ระบุ strata_profile ไว้แล้ว — ข้ามการสร้าง run config อัตโนมัติ",
+        )
+    recipe, recipe_err = _strata_recipe_from_cfg(cfg)
+    if recipe_err:
+        return _strata_provision_payload(
+            "error",
+            False,
+            error="ข้อมูล strata_provision ใน config ไม่ถูกต้อง — แก้ไขหรือลบออกแล้วลองใหม่",
+        )
+    resolution = _strata_resolve_profile(model, cfg, reg_m)
+    if resolution.get("ok"):
+        fields = {"profile": resolution.get("profile")}
+        if recipe:
+            fields.update(
+                {
+                    "family": recipe["family"],
+                    "model": recipe["model"],
+                    "basename": recipe["basename"],
+                }
+            )
+        return _strata_provision_payload("ready", True, **fields)
+    if trigger == "settings_get" and not recipe:
+        return _strata_provision_payload("not_needed", True)
+    binary = strata_binary()
+    recipe_fields = {}
+    if recipe:
+        recipe_fields = {
+            "family": recipe["family"],
+            "model": recipe["model"],
+            "basename": recipe["basename"],
+        }
+    if not binary:
+        return _strata_provision_payload(
+            "skipped",
+            True,
+            guidance="ยังไม่ได้ติดตั้ง Strata — ติดตั้งในแผง Components หรือรัน ./install.sh --with-strata",
+            **recipe_fields,
+        )
+    reg = reg_m if isinstance(reg_m, dict) and reg_m else (registry_model(model) or {})
+    candidates = _strata_discover_model_files(model, reg, recipe)
+    if not candidates:
+        return _strata_provision_payload(
+            "missing_files",
+            False,
+            error="ไม่พบไฟล์โมเดล GGUF ในเครื่องสำหรับสร้าง Strata run config",
+            guidance="วางไฟล์ GGUF ไว้ในโฟลเดอร์โมเดล หรือติดตั้งผ่าน Strata Setup/strata launch แล้วลองใหม่",
+            **recipe_fields,
+        )
+    chosen = None
+    scan_failed = False
+    source_basename = None
+    unsupported_download_gb = None
+    for candidate in candidates[:3]:
+        source_basename = os.path.basename(candidate)
+        scan_data, scan_err = _strata_provision_scan(binary, candidate)
+        if scan_err:
+            scan_failed = True
+            break
+        if isinstance(scan_data, dict):
+            builds = scan_data.get("builds")
+            if isinstance(builds, list):
+                for build in builds:
+                    if not isinstance(build, dict):
+                        continue
+                    gb = build.get("download_gb")
+                    if isinstance(gb, (int, float)) and not isinstance(gb, bool):
+                        unsupported_download_gb = float(gb)
+                        break
+        accepted = _strata_provision_accept_build(scan_data, candidate)
+        if accepted:
+            chosen = accepted
+            break
+    if scan_failed or chosen is None:
+        if scan_failed:
+            return _strata_provision_payload(
+                "error",
+                False,
+                error="ตรวจสอบไฟล์โมเดลด้วย Strata scan ไม่สำเร็จ — ลองใหม่ภายหลัง",
+                source_basename=source_basename,
+                **recipe_fields,
+            )
+        return _strata_provision_payload(
+            "unsupported",
+            False,
+            error="ไฟล์โมเดลนี้ไม่ใช่ build ที่ Strata รองรับครบถ้วน — ไม่ดาวน์โหลดหรือติดตั้งอัตโนมัติ",
+            guidance="ใช้ไฟล์ GGUF ที่ตรงกับ build ที่ Strata เผยแพร่ หรือติดตั้งผ่าน Strata Setup/strata launch ด้วยตัวเอง",
+            source_basename=source_basename,
+            download_gb=unsupported_download_gb,
+            **recipe_fields,
+        )
+    if recipe and (
+        recipe["family"] != chosen["family"] or recipe["model"] != chosen["model"]
+    ):
+        return _strata_provision_payload(
+            "error",
+            False,
+            error="ไฟล์โมเดลที่พบไม่ตรงกับ strata_provision ที่บันทึกไว้ — ตรวจสอบไฟล์หรือลบสูตรเดิม",
+            family=chosen["family"],
+            model=chosen["model"],
+            basename=chosen["basename"],
+            source_basename=chosen["source_basename"],
+            download_gb=chosen["download_gb"],
+        )
+    common = {
+        "family": chosen["family"],
+        "model": chosen["model"],
+        "basename": chosen["basename"],
+        "source_basename": chosen["source_basename"],
+        "download_gb": chosen["download_gb"],
+    }
+    installed = _strata_provision_install(binary, chosen)
+    if not installed.get("ok"):
+        kind = installed.get("error")
+        setup_ran = bool(installed.get("setup_ran"))
+        if kind == "mkdir":
+            return _strata_provision_payload(
+                "error",
+                False,
+                error="สร้างโฟลเดอร์ติดตั้ง Strata ไม่สำเร็จ — ตรวจสอบสิทธิ์การเขียน",
+                setup_ran=setup_ran,
+                **common,
+            )
+        if kind == "timeout":
+            return _strata_provision_payload(
+                "error",
+                False,
+                error="ติดตั้ง Strata ไม่ทันเวลา — ลองใหม่ภายหลัง",
+                guidance="ตรวจสอบ log ของ Strata Setup หรือรัน strata install ด้วยตัวเองแล้วลองใหม่",
+                setup_ran=setup_ran,
+                **common,
+            )
+        if kind == "no_config":
+            return _strata_provision_payload(
+                "error",
+                False,
+                error="ติดตั้ง Strata แล้วแต่ไม่พบ run config ที่สร้างใหม่ — ตรวจสอบโฟลเดอร์ติดตั้งของ Strata",
+                setup_ran=setup_ran,
+                **common,
+            )
+        code = int(installed.get("exit_code") or 1)
+        return _strata_provision_payload(
+            "error",
+            False,
+            error=f"ติดตั้ง Strata ไม่สำเร็จ (exit {code})",
+            guidance="ตรวจสอบ log ของ Strata Setup หรือรัน strata install ด้วยตัวเองแล้วลองใหม่",
+            setup_ran=setup_ran,
+            **common,
+        )
+    run_config = installed["run_config"]
+    new_recipe = {
+        "schema_version": 1,
+        "family": chosen["family"],
+        "model": chosen["model"],
+        "basename": chosen["basename"],
+        "dir_name": chosen["dir_name"],
+        "run_config": os.path.basename(run_config),
+    }
+    try:
+        _strata_provision_save_recipe(model, new_recipe)
+    except Exception as e:
+        log_event("service", f"strata provisioning recipe save failed: {str(e)[:200]}", "ERROR")
+        return _strata_provision_payload(
+            "error",
+            False,
+            error="บันทึกข้อมูล strata_provision ไม่สำเร็จ — ตรวจสอบสิทธิ์โฟลเดอร์ state",
+            setup_ran=True,
+            profile=run_config,
+            **common,
+        )
+    log_event(
+        "service",
+        f"strata provisioned model={model} family={chosen['family']} "
+        f"strata_model={chosen['model']} config={os.path.basename(run_config)}",
+    )
+    return _strata_provision_payload(
+        "provisioned",
+        True,
+        setup_ran=True,
+        recipe_saved=True,
+        profile=run_config,
+        **common,
+    )
 
 
 def model_backend_info(
@@ -4812,6 +5767,11 @@ def model_backend_route(model: str) -> dict:
             "log_tail": res.get("log_tail")
             or (res.get("runtime") or {}).get("log_tail")
             or [],
+            **(
+                {"strata_provision": res.get("strata_provision")}
+                if res.get("strata_provision") is not None
+                else {}
+            ),
         }
     return {
         "ok": True,
@@ -4829,6 +5789,11 @@ def model_backend_route(model: str) -> dict:
         "pid": res.get("pid"),
         "note": res.get("note"),
         "strata": res,
+        **(
+            {"strata_provision": res.get("strata_provision")}
+            if res.get("strata_provision") is not None
+            else {}
+        ),
     }
 
 
@@ -6256,6 +7221,7 @@ def strata_start_managed(
     profile = ""
     profile_meta = {}
     profile_res = {"ok": False, "error": None, "requested": "", "searched": []}
+    prov = None
 
     def _fail(status: int, error: str, **extra) -> dict:
         payload = {
@@ -6354,18 +7320,46 @@ def strata_start_managed(
             # A healthy external Strata serving this model can be reused even
             # when no local run config/profile exists; never spawn or stop it.
             probe = strata_probe(desired_url, timeout=1.2)
-            if not (
+            external_ready = bool(
                 probe.get("strata")
                 and probe.get("healthy")
                 and _strata_model_match(model, probe.get("data"))
-            ):
-                # Fail fast before stopping an existing managed Strata,
-                # unloading llama-swap, or spawning anything.
-                return _fail(
-                    409,
-                    profile_res.get("error")
-                    or "ไม่พบ profile ของ Strata สำหรับโมเดลนี้",
-                )
+            )
+            if not external_ready:
+                prov = _strata_auto_provision(model, cfg, None, trigger="load")
+                if prov.get("status") in ("provisioned", "ready") or prov.get("profile"):
+                    try:
+                        cfg_new, _cfg_new_path = read_model_config(model)
+                    except Exception:
+                        cfg_new = None
+                    if isinstance(cfg_new, dict):
+                        cfg = cfg_new
+                        profile_res = _strata_resolve_profile(model, cfg)
+                        profile = (
+                            str(profile_res.get("profile") or "")
+                            if profile_res.get("ok")
+                            else str(profile_res.get("requested") or "")
+                        )
+                        profile_meta = _strata_profile_payload(profile_res)
+                if not profile_res.get("ok"):
+                    # Fail fast before stopping an existing managed Strata,
+                    # unloading llama-swap, or spawning anything.
+                    err_text = (
+                        profile_res.get("error")
+                        or "ไม่พบ profile ของ Strata สำหรับโมเดลนี้"
+                    )
+                    if (
+                        prov
+                        and prov.get("status")
+                        not in ("missing_files", "not_needed", "skipped", "ready")
+                        and prov.get("error")
+                    ):
+                        err_text = prov["error"]
+                    return _fail(
+                        409,
+                        err_text,
+                        **({"strata_provision": prov} if prov else {}),
+                    )
         stopped_previous = None
         if snap.get("managed"):
             stopped_previous = strata_stop_managed(reason="switch-model")
@@ -6778,6 +7772,8 @@ def strata_start_managed(
             "stopped_previous": stopped_previous,
             "log_tail": snap.get("log_tail") or [],
             "runtime": snap,
+            **profile_meta,
+            **({"strata_provision": prov} if prov else {}),
         }
 
 
@@ -11095,6 +12091,11 @@ class Handler(BaseHTTPRequestHandler):
                 defaults = load_defaults_for_model(model)
                 effective_load = {**defaults, **stored_load}
                 reg_m = registry_model(model) or {}
+                prov = _strata_auto_provision(model, cfg, reg_m, trigger="settings_get")
+                if prov.get("status") == "provisioned":
+                    cfg, cfg_path = read_model_config(model)
+                    stored_load = _fields_to_dict(cfg.get("load"))
+                    effective_load = {**defaults, **stored_load}
                 backend_info = model_backend_info(model, cfg, reg_m)
                 self.send_json(
                     200,
@@ -11124,6 +12125,7 @@ class Handler(BaseHTTPRequestHandler):
                         "strata_profile_resolved": backend_info.get("strata_profile_resolved"),
                         "strata_profile_error": backend_info.get("strata_profile_error"),
                         "backend_capabilities": backend_info,
+                        "strata_provision": prov,
                     },
                 )
             except Exception as e:
@@ -11841,6 +12843,7 @@ class Handler(BaseHTTPRequestHandler):
                     "profile_kind",
                     "profile_resolved_path",
                     "profiles_searched",
+                    "strata_provision",
                 ):
                     if key in route:
                         err_obj[key] = route.get(key)
@@ -11972,10 +12975,13 @@ class Handler(BaseHTTPRequestHandler):
                     strata_profile=strata_profile if has_profile else None,
                 )
             cfg, cfg_path = read_model_config(model)
+            reg_m = registry_model(model) or {}
+            prov = _strata_auto_provision(model, cfg, reg_m, trigger="settings_post")
+            if prov.get("status") == "provisioned":
+                cfg, cfg_path = read_model_config(model)
             stored_load = _fields_to_dict(cfg.get("load"))
             defaults = load_defaults_for_model(model)
             effective_load = {**defaults, **stored_load}
-            reg_m = registry_model(model) or {}
             backend_info = model_backend_info(model, cfg, reg_m)
             resp = {
                 "ok": True,
@@ -12003,6 +13009,7 @@ class Handler(BaseHTTPRequestHandler):
                 "strata_profile_resolved": backend_info.get("strata_profile_resolved"),
                 "strata_profile_error": backend_info.get("strata_profile_error"),
                 "backend_capabilities": backend_info,
+                "strata_provision": prov,
             }
             if resync_result is not None:
                 resp["resync"] = resync_result
@@ -12114,6 +13121,11 @@ class Handler(BaseHTTPRequestHandler):
                         or (res.get("runtime") or {}).get("log_tail")
                         or [],
                         "runtime": res.get("runtime"),
+                        **(
+                            {"strata_provision": res.get("strata_provision")}
+                            if res.get("strata_provision") is not None
+                            else {}
+                        ),
                     },
                 )
                 return
@@ -12169,6 +13181,11 @@ class Handler(BaseHTTPRequestHandler):
                     "stopped_previous": res.get("stopped_previous"),
                     "log_tail": res.get("log_tail") or [],
                     "runtime": res.get("runtime"),
+                    **(
+                        {"strata_provision": res.get("strata_provision")}
+                        if res.get("strata_provision") is not None
+                        else {}
+                    ),
                 },
             )
             return
@@ -13220,6 +14237,7 @@ class Handler(BaseHTTPRequestHandler):
                 "profile_kind",
                 "profile_resolved_path",
                 "profiles_searched",
+                "strata_provision",
             ):
                 if key in route:
                     err_obj[key] = route.get(key)

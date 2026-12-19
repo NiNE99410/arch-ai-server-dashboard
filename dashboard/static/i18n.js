@@ -1037,6 +1037,36 @@
     "ไม่พบพอร์ตว่างสำหรับ Strata": "No free port found for Strata",
     "โมเดลที่โหลดอยู่จะถูก unload และคืน VRAM ให้ระบบ — รวมถึงหยุด Strata ที่ Dashboard ดูแลอยู่ (Strata ภายนอกจะไม่ถูกหยุด)":
       "Loaded models will be unloaded and VRAM returned to the system — including stopping Dashboard-managed Strata (external Strata is left running)",
+
+    /* --- Strata automatic provisioning --- */
+    "ไม่พบไฟล์โมเดล GGUF ในเครื่องสำหรับสร้าง Strata run config":
+      "No GGUF model file found on this machine to create a Strata run config",
+    "วางไฟล์ GGUF ไว้ในโฟลเดอร์โมเดล หรือติดตั้งผ่าน Strata Setup/strata launch แล้วลองใหม่":
+      "Place the GGUF file in a model folder, or install through Strata Setup/strata launch, then try again",
+    "ไฟล์โมเดลนี้ไม่ใช่ build ที่ Strata รองรับครบถ้วน — ไม่ดาวน์โหลดหรือติดตั้งอัตโนมัติ":
+      "This model file is not a complete build supported by Strata — no automatic download or install",
+    "ใช้ไฟล์ GGUF ที่ตรงกับ build ที่ Strata เผยแพร่ หรือติดตั้งผ่าน Strata Setup/strata launch ด้วยตัวเอง":
+      "Use a GGUF file matching a build published by Strata, or install it yourself through Strata Setup/strata launch",
+    "ข้อมูล strata_provision ใน config ไม่ถูกต้อง — แก้ไขหรือลบออกแล้วลองใหม่":
+      "Invalid strata_provision data in config — fix or remove it and try again",
+    "ไฟล์โมเดลที่พบไม่ตรงกับ strata_provision ที่บันทึกไว้ — ตรวจสอบไฟล์หรือลบสูตรเดิม":
+      "The discovered model file does not match the saved strata_provision — check the file or delete the old recipe",
+    "ตรวจสอบไฟล์โมเดลด้วย Strata scan ไม่สำเร็จ — ลองใหม่ภายหลัง":
+      "Strata scan failed to check the model file — try again later",
+    "ระบุ strata_profile ไว้แล้ว — ข้ามการสร้าง run config อัตโนมัติ":
+      "strata_profile is already set — skipped automatic run config creation",
+    "สร้างโฟลเดอร์ติดตั้ง Strata ไม่สำเร็จ — ตรวจสอบสิทธิ์การเขียน":
+      "Could not create the Strata install folder — check write permissions",
+    "ติดตั้ง Strata ไม่ทันเวลา — ลองใหม่ภายหลัง":
+      "Strata install timed out — try again later",
+    "ติดตั้ง Strata แล้วแต่ไม่พบ run config ที่สร้างใหม่ — ตรวจสอบโฟลเดอร์ติดตั้งของ Strata":
+      "Strata was installed but no new run config was found — check the Strata install folder",
+    "ตรวจสอบ log ของ Strata Setup หรือรัน strata install ด้วยตัวเองแล้วลองใหม่":
+      "Check the Strata Setup log or run strata install manually, then try again",
+    "บันทึกข้อมูล strata_provision ไม่สำเร็จ — ตรวจสอบสิทธิ์โฟลเดอร์ state":
+      "Could not save strata_provision data — check state folder permissions",
+    "สร้าง Strata run config อัตโนมัติแล้ว": "Strata run config created automatically",
+    "บันทึกสูตร strata_provision แล้ว": "strata_provision recipe saved",
   };
 
   /* ------------------------------------------------------------------------
@@ -1095,6 +1125,8 @@
       function (m) { return "Failed to start Strata: " + trPart(m[1]); }],
     [/^Strata เริ่มไม่ทันเวลา \((.+?) วิ\)$/,
       function (m) { return "Strata did not start in time (" + m[1] + "s)"; }],
+    [/^ติดตั้ง Strata ไม่สำเร็จ \(exit (.+?)\)$/,
+      function (m) { return "Strata install failed (exit " + m[1] + ")"; }],
 
     /* --- action verbs / component jobs (before generic rules) --- */
     [/^กำลัง (Start|Stop|Restart) ComfyUI…$/, function (m) {
