@@ -23,7 +23,7 @@
     })();
   </script>
   <meta name="robots" content="noindex, nofollow">
-  <title>ตั้งค่าครั้งแรก · Local AI Dashboard</title>
+  <title>ตั้งค่าครั้งแรก · Arch Local AI Dashboard</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -168,6 +168,8 @@
     }
     .setup-skip-row small { color: var(--muted-2); font-size: 11px; line-height: 1.45; }
     .setup-skip-row .btn { flex: 0 0 auto; min-height: 38px; padding: 8px 12px; font-size: 12px; border-radius: 10px; }
+    .setup-enable-after { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; font-size: 12px; color: var(--muted); min-height: 34px; }
+    .setup-enable-after input { width: 18px; height: 18px; accent-color: var(--accent); }
     .setup-qr {
       display: flex; justify-content: center; padding: 10px;
       background: #fff; border-radius: 16px; margin: 0 auto 12px;
@@ -226,9 +228,9 @@
 <div class="setup-shell">
   <div class="setup-top">
     <div class="setup-brand">
-      <div class="logo" aria-hidden="true">LM</div>
+      <div class="logo" aria-hidden="true">AL</div>
       <div>
-        <b>Local AI Dashboard</b>
+        <b>Arch Local AI Dashboard</b>
         <small data-i18n="brandSub">ตั้งค่าครั้งแรก</small>
       </div>
     </div>
@@ -248,15 +250,13 @@
 
     <!-- Step 1: welcome + language -->
     <section id="paneWelcome" class="setup-pane" aria-labelledby="setupTitle">
-      <div class="setup-hero-logo" aria-hidden="true">LM</div>
+      <div class="setup-hero-logo" aria-hidden="true">AL</div>
       <h1 id="setupTitle"><span data-i18n="title">ตั้งค่าครั้งแรก</span></h1>
-      <p class="setup-sub" data-i18n="sub">ตั้งค่าบัญชีแอดมิน เปิด 2FA และตรวจสอบระบบให้พร้อมใช้งาน</p>
       <ul class="setup-list">
         <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint1Title">บัญชีแอดมิน</b><span data-i18n="welcomePoint1Body">ชื่อผู้ใช้และรหัสผ่านสำหรับเข้า Dashboard</span></span></li>
         <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint2Title">Two-Factor (2FA)</b><span data-i18n="welcomePoint2Body">สแกน QR และเก็บรหัสกู้คืน</span></span></li>
         <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint3Title">สรุประบบ</b><span data-i18n="welcomePoint3Body">ตรวจสอบ llama-swap, Strata และ GPU</span></span></li>
       </ul>
-      <p class="setup-hint" data-i18n="welcomeLangHint">เลือกภาษาได้จากปุ่มด้านบน — เปลี่ยนได้ตลอด</p>
       <button id="welcomeStart" class="btn login-btn" type="button" data-i18n="welcomeCta">เริ่มตั้งค่า</button>
     </section>
 
@@ -312,6 +312,10 @@
                  autocomplete="one-time-code" maxlength="6" placeholder="123456"
                  pattern="[0-9]*" required>
         </label>
+        <label class="check setup-enable-after">
+          <input id="totpEnableAfter" type="checkbox" checked>
+          <span data-i18n="enableAfter">เปิดใช้ 2FA หลังยืนยันรหัส</span>
+        </label>
         <button id="totpSubmit" class="btn login-btn" type="submit" data-i18n="verify">ยืนยันและเปิด 2FA</button>
         <p class="setup-error hidden" id="totpError" role="alert"></p>
         <p class="setup-hint" style="margin-top:12px" data-i18n="manualHint">สแกนไม่ได้? ใช้ secret ด้านบนแบบ manual (Time-based, SHA1, 6 หลัก, 30 วิ)</p>
@@ -326,7 +330,6 @@
     <!-- Step 4: system summary + recovery codes + dashboard -->
     <section id="paneDone" class="setup-pane hidden">
       <h1><span data-i18n="doneTitle">พร้อมใช้งานแล้ว</span></h1>
-      <p class="setup-sub" data-i18n="doneHint">ตั้งค่าเสร็จสิ้น — ตรวจสอบสรุปแล้วเปิด Dashboard</p>
 
       <div class="setup-summary" id="setupSummary" aria-live="polite">
         <div class="summary-item">
@@ -357,9 +360,6 @@
     </section>
   </main>
 
-  <p class="setup-foot">
-    <span data-i18n="foot">บัญชีและ 2FA เก็บใน state/admin.json (0600)</span>
-  </p>
 </div>
 
 <script>
@@ -386,6 +386,7 @@
       showQr: "แสดง QR Code", totpTitle: "ตั้งค่า Two-Factor (2FA)",
       totpHint: "สแกน QR ด้วยแอป Authenticator แล้วกรอกรหัส 6 หลัก",
       code: "รหัส 6 หลัก", verify: "ยืนยันและเปิด 2FA",
+      enableAfter: "เปิดใช้ 2FA หลังยืนยันรหัส",
       manualHint: "สแกนไม่ได้? ใช้ secret ด้านบนแบบ manual (Time-based, SHA1, 6 หลัก, 30 วิ)",
       skipHint: "โหมดบังคับ 2FA เปิดอยู่ — ต้องยืนยันรหัสก่อนเข้าใช้งาน",
       skipHintAllowed: "2FA ไม่ได้บังคับ — ข้ามได้และเปิดภายหลังได้ที่หน้าตั้งค่าความปลอดภัย",
@@ -447,6 +448,7 @@
       showQr: "Show QR code", totpTitle: "Set up two-factor (2FA)",
       totpHint: "Scan the QR with your authenticator app, then enter the 6-digit code.",
       code: "6-digit code", verify: "Verify and enable 2FA",
+      enableAfter: "Enable 2FA after verifying the code",
       manualHint: "Can't scan? Use the secret above manually (Time-based, SHA1, 6 digits, 30s).",
       skipHint: "2FA is required — verify the code to continue.",
       skipHintAllowed: "2FA is optional — you can skip now and enable it later in Security settings.",
@@ -579,7 +581,7 @@
     document.querySelectorAll(".setup-lang button").forEach(function (b) {
       b.classList.toggle("on", b.getAttribute("data-lang") === lang);
     });
-    document.title = (lang === "en" ? "First-run setup" : "ตั้งค่าครั้งแรก") + " · Local AI Dashboard";
+    document.title = (lang === "en" ? "First-run setup" : "ตั้งค่าครั้งแรก") + " · Arch Local AI Dashboard";
     updateSkipUi();
     renderSummary();
   }
@@ -638,6 +640,11 @@
     }
     if (payload.can_skip != null) state.canSkip = !!payload.can_skip;
     updateSkipUi();
+    var enableAfter = $("totpEnableAfter");
+    if (enableAfter) {
+      enableAfter.disabled = !state.canSkip;
+      enableAfter.checked = true;
+    }
     setText("totpSubmit", tr("verify"));
     err("totpError", "");
     var code = $("setupCode");
@@ -821,10 +828,14 @@
     }
     var btn = $("totpSubmit");
     btn.disabled = true;
+    var enable = $("totpEnableAfter") ? !!$("totpEnableAfter").checked : true;
     try {
-      var r = await api("/api/setup/2fa", { code: code });
+      var r = await api("/api/setup/2fa", { code: code, enable: enable });
       if (!r.ok || !r.data.ok) throw new Error(r.data.error || tr("errGeneric"));
-      showDone(r.data.recovery_codes || [], { totp_enabled: true });
+      showDone(r.data.recovery_codes || [], {
+        totp_enabled: !!r.data.totp_enabled,
+        totp_skipped: !!r.data.totp_skipped
+      });
     } catch (e) {
       err("totpError", localizeServerError((e && e.message) || String(e)));
       $("setupCode").select();
@@ -862,7 +873,7 @@
   $("downloadCodes").addEventListener("click", function () {
     if (!recoveryCodes.length) return;
     var blob = new Blob([
-      "Local AI Dashboard — recovery codes\n",
+      "Arch Local AI Dashboard — recovery codes\n",
       "Each code works once. Keep this file offline.\n\n",
       recoveryCodes.join("\n"), "\n"
     ], { type: "text/plain" });

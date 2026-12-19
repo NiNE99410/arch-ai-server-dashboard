@@ -206,6 +206,7 @@ REPO_URL=https://<token>@github.com/NiNE99410/arch-ai-server-dashboard.git \
 2. ตั้ง **username** (default `admin`) และ **รหัสผ่าน ≥ 10 ตัวอักษร**
 3. ระบบสร้าง TOTP secret + **QR Code** (สร้างฝั่ง server ด้วย `qrencode`)
 4. สแกนด้วย Google Authenticator / Aegis / 1Password แล้วกรอกรหัส 6 หลัก
+   - เลือกได้ว่าจะ **เปิดใช้ 2FA หลังยืนยันรหัส** หรือไม่ (ช่องทำเครื่องหมายใต้รหัส) — ถ้า `SETUP_REQUIRE_2FA=true` จะบังคับเปิด
 5. ระบบแสดง **recovery codes 10 ชุด** (ใช้ได้ครั้งละ 1 ครั้ง) — บันทึกทันที จะไม่แสดงซ้ำ
 
 รายละเอียด:
@@ -215,10 +216,12 @@ REPO_URL=https://<token>@github.com/NiNE99410/arch-ai-server-dashboard.git \
 - ถ้าตั้งค่า 2FA ค้างกลางทาง ให้กลับมาที่ `/setup` แล้วใส่รหัสผ่านเพื่อขอ QR ใหม่
 - บังคับเปิด 2FA ด้วย `SETUP_REQUIRE_2FA=true` (ค่าเริ่มต้น) — ปิดได้ถ้าจำเป็น
 - หลังสร้างบัญชีแล้ว `/setup` จะปิดตัวเองและพาไป `/login`
+- หน้า **ตั้งค่า → ความปลอดภัย** มีปุ่ม **สร้างรหัสกู้คืนใหม่** (ต้องยืนยันรหัสผ่าน + รหัส 2FA/กู้คืน) และ **ออกจากระบบ** มีทั้งในแถบด้านข้างและแถบด้านบน
 
 ### Login
 
-- หน้า `/login` รับรหัสผ่าน → ถ้าเปิด 2FA จะขอรหัส 6 หลัก
+- หน้า `/login` รับรหัสผ่าน → ถ้าเปิด 2FA จะขอรหัส 6 หลัก หรือ **รหัสกู้คืน** (ใช้ได้ครั้งละ 1 รหัส)
+- ถ้าเข้าไม่ได้ให้รัน `sudo bash scripts/reset_2fa.sh` บนเครื่องเซิร์ฟเวอร์
 - ตัวเลือก "จำฉัน" = 30 วัน, ไม่เลือก = 12 ชั่วโมง (`DASHBOARD_SESSION_DAYS` / `DASHBOARD_SESSION_HOURS`)
 - **Rate limit ฝั่ง server** ทั้งรหัสผ่านและ TOTP (นับตาม IP):
   `LOGIN_MAX_FAILS=6` ครั้ง / `LOGIN_WINDOW=300s` → บล็อก `LOGIN_BLOCK=300s`
@@ -258,7 +261,7 @@ chmod 600 dashboard/.env
 | `TOTP_MAX_FAILS` | `5` | จำนวนครั้งที่รหัส 2FA ผิดก่อนบล็อก |
 | `TOTP_WINDOW` | `300` | หน้าต่างนับของ TOTP |
 | `TOTP_BLOCK` | `900` | เวลาบล็อก TOTP (วินาที) |
-| `TOTP_ISSUER` | `LM Studio Dashboard` | ชื่อที่แสดงในแอป Authenticator |
+| `TOTP_ISSUER` | `Arch Local AI Dashboard` | ชื่อที่แสดงในแอป Authenticator |
 | `SETUP_REQUIRE_2FA` | `true` | บังคับผูก 2FA ตอน setup |
 | `LLAMA_SWAP_URL` | `http://127.0.0.1:1234` | ที่อยู่ llama-swap |
 | `LLAMA_SWAP_BASE` | `~/local-ai-headless` | โฟลเดอร์โปรเจกต์ |
@@ -337,7 +340,7 @@ chmod 600 dashboard/.env
 | Stage | ไฟล์ | ทำอะไร |
 |---|---|---|
 | 01 | `scripts/01_preflight.sh` | ตรวจ OS/kernel/bootloader/cmdline, CPU/RAM/ดิสก์, GPU (`DETECTED_GPU="${MOCK_GPU_TYPE:-$(lspci ...)}"`), บริการเดิม, พอร์ต, เครือข่าย — เขียนผลลง `.install-state` |
-| 02 | `scripts/02_system_deps.sh` | ติดตั้ง base tools (`openssh`), AUR helper (`yay`/`paru`), ไดรเวอร์ตาม vendor (NVIDIA `nvidia-dkms`+`cuda`+`nvidia-container-toolkit`, AMD `mesa`/`vulkan-radeon`, Intel, CPU), docker — โหลด nvidia module และ `nvidia-ctk` (ข้ามใน mock) |
+| 02 | `scripts/02_system_deps.sh` | สแกน GPU ก่อนติดตั้งไดรเวอร์, ติดตั้ง base tools (`openssh`), AUR helper (`yay`/`paru`), ไดรเวอร์ตาม vendor (NVIDIA `nvidia-dkms`+`cuda`+`nvidia-container-toolkit`, AMD `mesa`/`vulkan-radeon`, Intel, CPU), ตรวจ/build DKMS ให้ครบทุก kernel ก่อน `mkinitcpio -P`, userspace ของ GPU รองในเครื่อง hybrid, docker — โหลด nvidia module และ `nvidia-ctk` (ข้ามใน mock) |
 | 03 | `scripts/03_ai_backends.sh` | build llama.cpp (`GGML_CUDA`/`HIP`/CPU), ดาวน์โหลด llama-swap release, รัน `install-llama-swap-root.sh`; Open WebUI + ComfyUI + OpenRGB + Strata + Tailscale เป็น **optional** (ข้ามโดย default เว้นแต่สั่ง `--with-openwebui` / `--with-comfyui` / `--with-openrgb` / `--with-strata` / `--with-tailscale`) รองรับ `COMPONENTS_ONLY=1` และ dry-run |
 | 04 | `scripts/04_network_headless.sh` | เปิด `sshd` (รัน `ssh-keygen -A` สร้าง host keys ที่ยังไม่มีก่อน `sshd -t`); ถ้า `--with-tailscale` จะติดตั้ง/เปิด `tailscaled`, ตั้ง operator เป็น user ของ Dashboard, แล้ว `tailscale up` ด้วย `TAILSCALE_AUTHKEY` (ถ้าไม่ตั้ง key จะข้ามไปล็อกอินในแท็บ Tailscale); ปิด display manager, `set-default multi-user.target` (จำค่าเดิม), เปิดพอร์ต firewalld ถ้ามี |
 | 05 | `scripts/05_dashboard_setup.sh` | สร้าง/รวม `.env` + สุ่ม secrets, สร้าง state dir `0700`, เขียน user unit `arch-ai-dashboard.service` (พร้อม migrate จาก `lmstudio-dashboard.service` เดิมอย่างปลอดภัย), `enable --now`, ติดตั้ง sudoers (จำกัดคำสั่ง) + polkit rule, ตรวจ health |
@@ -865,6 +868,18 @@ curl -s http://127.0.0.1:8188/system_stats | head -c 200; echo
 sudo ssh-keygen -A
 sudo sshd -t
 sudo systemctl enable --now sshd
+```
+
+**รีบูตแล้ว GPU ขึ้น `n/a` / `nvidia-smi` ต่อไดรเวอร์ไม่ได้**
+
+`dkms status` มักค้างเป็น `nvidia/<version>: added` (ยังไม่ build/install ให้ kernel ปัจจุบัน) — stage 02 รุ่นใหม่ตรวจและสั่ง build/install ให้อัตโนมัติก่อน `mkinitcpio -P` แล้ว ถ้ายังเจอจากรุ่นเก่าหรือรันด้วยมือ:
+
+```bash
+dkms status
+sudo dkms install nvidia/<version> -k "$(uname -r)"   # หรือ sudo dkms autoinstall -k "$(uname -r)"
+sudo mkinitcpio -P
+sudo modprobe nvidia
+nvidia-smi
 ```
 
 **รีบูตแล้ว SSH/Tailscale ไม่ต่อ**

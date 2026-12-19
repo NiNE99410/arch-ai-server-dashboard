@@ -8754,9 +8754,7 @@
       const on = !!res.enabled;
       if (badge) setBadge(badge, on ? "2FA: เปิดอยู่" : "2FA: ปิดอยู่", on ? "up" : "warn");
       const st = $("totpState");
-      if (st) st.textContent = on
-        ? "เปิดอยู่ — ตอนเข้าสู่ระบบต้องกรอกรหัสจากแอป Authenticator (หรือรหัสกู้คืน) เพิ่มจากรหัสผ่าน"
-        : "ปิดอยู่ — เปิดใช้เพื่อเพิ่มชั้นป้องกันอีกชั้นเวลาเข้าสู่ระบบ";
+      if (st) st.textContent = on ? "เปิดอยู่" : "ปิดอยู่";
       $("totpOnBox")?.classList.toggle("hidden", !on);
       $("totpOffBox")?.classList.toggle("hidden", on);
       if (on) $("totpSetupBox")?.classList.add("hidden");
@@ -8846,6 +8844,30 @@
       await loadSecurity();
     } catch (e) {
       secMsg("totpMsg", e.message, true);
+    }
+  }
+
+  async function regenerateRecoveryCodes() {
+    const pw = $("totpDisablePw").value;
+    const code = $("totpDisableCode").value.trim();
+    if (!pw || !code) { secMsg("totpMsg", "กรอกรหัสผ่านและรหัส 2FA/กู้คืนก่อนสร้างรหัสใหม่", true); return; }
+    if (!confirm("สร้างรหัสกู้คืนใหม่? รหัสเก่าทั้งหมดจะใช้ไม่ได้ทันที")) return;
+    $("totpRecoveryRegenBtn").disabled = true;
+    try {
+      const res = await api("/api/settings/2fa/recovery", {
+        method: "POST",
+        body: JSON.stringify({ password: pw, code }),
+      });
+      $("totpDisablePw").value = "";
+      $("totpDisableCode").value = "";
+      $("totpRecoveryCodes").value = (res.recovery_codes || []).join("\n");
+      $("totpRecoveryBox").classList.remove("hidden");
+      secMsg("totpMsg", "สร้างรหัสกู้คืนใหม่แล้ว — รหัสเก่าใช้ไม่ได้ เก็บรหัสใหม่ไว้ให้ปลอดภัย");
+      toast("สร้างรหัสกู้คืนใหม่แล้ว");
+    } catch (e) {
+      secMsg("totpMsg", e.message, true);
+    } finally {
+      $("totpRecoveryRegenBtn").disabled = false;
     }
   }
 
@@ -9303,41 +9325,46 @@
         if (title !== undefined) el.title = title;
       };
       const dirty = Array.isArray(data.dirty) ? data.dirty : [];
-      setText("sysOpsBranch", data.branch || "—");
+      setText("sysOpsBranch", data.branch || "—", data.branch || "");
       setText("sysOpsCommit", shortRef(data.commit_short || data.commit), data.commit || "");
-      setText("sysOpsUpstream", data.upstream || "—");
+      setText("sysOpsUpstream", data.upstream || "—", data.upstream || "");
       setText("sysOpsAheadBehind", `${data.ahead ?? "—"} / ${data.behind ?? "—"}`);
       setText("sysOpsClean", data.clean ? "สะอาด" : `สกปรก · ${fmtNum(dirty.length)} ไฟล์`, dirty.join("\n"));
       setText("sysOpsRemote", data.remote || "—");
       setText("sysOpsRemoteCommit", shortRef(data.remote_commit), data.remote_commit || "");
       setText("sysOpsRestartHook", data.restart_hook ? "พร้อม" : "ปิด");
-      const meta = $("sysOpsMeta");
-      if (meta) meta.textContent = `repo: ${data.repo_dir || "—"} · backup: ${data.backup_dir || "—"}`;
       const msg = $("sysOpsMessage");
       const badge = $("sysOpsStatus");
+      const setMsg = (text) => {
+        if (!msg) return;
+        msg.textContent = text || "";
+        msg.classList.toggle("hidden", !text);
+      };
+      setMsg("");
       const behindN = Number(data.behind ?? 0);
       const aheadN = Number(data.ahead ?? 0);
+      const dirtyNote = data.clean ? "" : `มีไฟล์แก้ค้าง ${fmtNum(dirty.length)} ไฟล์`;
       if (!data.ok || data.is_git === false) {
         setBadge(badge, data.is_git === false ? "ไม่ใช่ git" : "โหลดไม่ได้", "down");
-        if (msg) msg.textContent = data.error || "ไม่สามารถอ่านสถานะ repo ได้";
+        setMsg(data.error || "ไม่สามารถอ่านสถานะ repo ได้");
       } else if (data.fetch_error) {
         setBadge(badge, "fetch ไม่สำเร็จ", "warn");
-        if (msg) msg.textContent = `git fetch ไม่สำเร็จ: ${data.fetch_error}`;
+        setMsg(`git fetch ไม่สำเร็จ: ${data.fetch_error}`);
       } else if (!data.upstream) {
         setBadge(badge, "ไม่ทราบ", "warn");
-        if (msg) msg.textContent = "ยังไม่ได้ตั้ง upstream ให้ branch นี้";
+        setMsg("ยังไม่ได้ตั้ง upstream ให้ branch นี้");
       } else if (behindN > 0) {
         setBadge(badge, "มีอัปเดต", "warn");
-        if (msg) msg.textContent = `มี commit ใหม่ที่ upstream ${fmtNum(behindN)} รายการ${data.clean ? "" : ` · มีไฟล์แก้ค้าง ${fmtNum(dirty.length)} ไฟล์`}`;
+        setMsg(`มี commit ใหม่ที่ upstream ${fmtNum(behindN)} รายการ${dirtyNote ? ` · ${dirtyNote}` : ""}`);
       } else if (aheadN > 0) {
         setBadge(badge, "นำหน้า upstream", "up");
-        if (msg) msg.textContent = `นำหน้า upstream ${fmtNum(aheadN)} รายการ${data.clean ? "" : ` · มีไฟล์แก้ค้าง ${fmtNum(dirty.length)} ไฟล์`}`;
+        setMsg(dirtyNote);
       } else if (data.up_to_date === true) {
         setBadge(badge, "ล่าสุดแล้ว", "up");
-        if (msg) msg.textContent = data.clean ? "โค้ดล่าสุดแล้ว และ repo สะอาด" : `โค้ดล่าสุดแล้ว · มีไฟล์แก้ค้าง ${fmtNum(dirty.length)} ไฟล์ — ต้อง commit/stash ก่อนอัปเดต`;
+        setMsg(dirtyNote ? `${dirtyNote} — ต้อง commit/stash ก่อนอัปเดต` : "");
       } else {
         setBadge(badge, "ไม่ทราบ", "warn");
-        if (msg) msg.textContent = "ไม่สามารถเทียบ commit กับ upstream ได้";
+        setMsg("ไม่สามารถเทียบ commit กับ upstream ได้");
       }
       const backups = Array.isArray(data.backups) ? data.backups : [];
       if (backups.length) {
@@ -9378,10 +9405,11 @@
     } catch (e) {
       if (state.systemOps.seq !== seq) return;
       setBadge($("sysOpsStatus"), "โหลดไม่ได้", "down");
-      const meta = $("sysOpsMeta");
-      if (meta) meta.textContent = `ตรวจสถานะ repo ไม่สำเร็จ: ${e.message}`;
       const msg = $("sysOpsMessage");
-      if (msg) msg.textContent = e.message;
+      if (msg) {
+        msg.textContent = e.message;
+        msg.classList.remove("hidden");
+      }
       const raw = $("sysOpsRawJson");
       if (raw) raw.textContent = JSON.stringify({ error: e.message, status: e.status, body: e.body || null }, null, 2);
     } finally {
@@ -9415,14 +9443,15 @@
         ? `อัปเดตแล้ว ${shortRef(res.from)} → ${shortRef(res.to)}${res.restarted ? " · restart llama-swap แล้ว" : ""}`
         : (res.message || "อัปเดตล่าสุดแล้ว");
       toast(msg);
-      const box = $("sysOpsMessage");
-      if (box) box.textContent = msg;
       await loadSystemOps(false);
     } catch (e) {
       toast(`อัปเดตไม่สำเร็จ: ${e.message}`, true);
-      const box = $("sysOpsMessage");
-      if (box) box.textContent = `อัปเดตไม่สำเร็จ: ${e.message}`;
       await loadSystemOps(false);
+      const box = $("sysOpsMessage");
+      if (box) {
+        box.classList.remove("hidden");
+        box.textContent = `อัปเดตไม่สำเร็จ: ${e.message}`;
+      }
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -9450,14 +9479,15 @@
       const res = await api("/api/system/rollback", { method: "POST", body: JSON.stringify(payload) });
       const msg = `Rollback แล้ว ${shortRef(res.from)} → ${shortRef(res.to)} (${res.target || target || "backup"})${res.restarted ? " · restart llama-swap แล้ว" : ""}`;
       toast(msg);
-      const box = $("sysOpsMessage");
-      if (box) box.textContent = msg;
       await loadSystemOps(false);
     } catch (e) {
       toast(`Rollback ไม่สำเร็จ: ${e.message}`, true);
-      const box = $("sysOpsMessage");
-      if (box) box.textContent = `Rollback ไม่สำเร็จ: ${e.message}`;
       await loadSystemOps(false);
+      const box = $("sysOpsMessage");
+      if (box) {
+        box.classList.remove("hidden");
+        box.textContent = `Rollback ไม่สำเร็จ: ${e.message}`;
+      }
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -10063,6 +10093,7 @@
       const el = $(id);
       if (el) el.addEventListener("click", logout);
     }
+    document.querySelectorAll("[data-logout]").forEach((el) => el.addEventListener("click", logout));
     $("restartLmBtn").addEventListener("click", restartLm);
     $("lmResyncBtn")?.addEventListener("click", resyncLlamaSwap);
     $("termNewTab")?.addEventListener("click", () => {
@@ -10079,6 +10110,7 @@
     $("totpSetupBtn")?.addEventListener("click", startTotpSetup);
     $("totpEnableBtn")?.addEventListener("click", enableTotp);
     $("totpDisableBtn")?.addEventListener("click", disableTotp);
+    $("totpRecoveryRegenBtn")?.addEventListener("click", regenerateRecoveryCodes);
     $("totpRecoveryCopy")?.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText($("totpRecoveryCodes").value);

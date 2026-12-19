@@ -21,7 +21,7 @@
       }
     })();
   </script>
-  <title>Local AI Dashboard</title>
+  <title>Arch Local AI Dashboard</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -63,10 +63,9 @@
 <div class="app-shell">
   <aside class="sidebar" id="sidebar" aria-label="Main navigation">
     <div class="sidebar-brand">
-      <span class="logo">AI</span>
+      <span class="logo">AL</span>
       <div class="brand-text">
-        <h1>Local AI <em>Dashboard</em></h1>
-        <p id="subtitle">llama-swap · headless control &amp; telemetry</p>
+        <h1>Arch Local AI <em>Dashboard</em></h1>
       </div>
     </div>
     <nav class="tabs" id="tabs" role="tablist">
@@ -86,12 +85,9 @@
         <button class="tab" data-tab="settings" type="button"><svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg><span>ตั้งค่า</span></button>
         <button class="nav-action" type="button" data-open-components><svg class="ic" aria-hidden="true"><use href="#i-components"/></svg><span>คอมโพเนนต์เสริม</span></button>
         <button class="nav-action" type="button" data-goto="overview"><svg class="ic" aria-hidden="true"><use href="#i-doc"/></svg><span>Docs / Status</span></button>
+        <button class="nav-action" type="button" data-logout><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg><span>ออกจากระบบ</span></button>
       </div>
     </nav>
-    <div class="sidebar-foot">
-      <span class="sidebar-foot-dot" aria-hidden="true"></span>
-      <span>Local AI · headless</span>
-    </div>
   </aside>
   <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
 
@@ -115,12 +111,12 @@
             <p class="theme-pop-title">ธีม · Theme</p>
             <button class="theme-opt" type="button" role="menuitemradio" data-theme-choice="minimal" aria-checked="true">
               <span class="swatch swatch-minimal" aria-hidden="true"></span>
-              <span class="theme-opt-text"><b>Minimal</b><small>สะอาด มินิมอล พรีเมียม</small></span>
+              <span class="theme-opt-text"><b>Minimal</b></span>
               <svg class="ic theme-check" aria-hidden="true"><use href="#i-check"/></svg>
             </button>
             <button class="theme-opt" type="button" role="menuitemradio" data-theme-choice="classic" aria-checked="false">
               <span class="swatch swatch-classic" aria-hidden="true"></span>
-              <span class="theme-opt-text"><b>Classic</b><small>Dark teal bento เดิม</small></span>
+              <span class="theme-opt-text"><b>Classic</b></span>
               <svg class="ic theme-check" aria-hidden="true"><use href="#i-check"/></svg>
             </button>
           </div>
@@ -128,7 +124,7 @@
         <button id="unloadAllBtn" class="btn danger-ghost small" type="button" title="Unload every model and free VRAM"><svg class="ic" aria-hidden="true"><use href="#i-eject"/></svg><span>Unload All</span></button>
         <a id="openWebuiBtn" class="btn ghost small hide-sm hidden" href="http://127.0.0.1:3000" target="_blank" rel="noopener">Open WebUI</a>
         <button id="refreshBtn" class="btn ghost small icon-btn" type="button" title="Refresh" aria-label="Refresh"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button>
-        <button id="topLogoutBtn" class="btn ghost small icon-btn hide-sm" type="button" title="ออกจากระบบ" aria-label="ออกจากระบบ"><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg></button>
+        <button id="topLogoutBtn" class="btn ghost small" type="button" title="ออกจากระบบ" aria-label="ออกจากระบบ"><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg><span class="hide-sm">ออกจากระบบ</span></button>
       </div>
     </header>
 
@@ -564,7 +560,6 @@
       <div class="panel-head wrap">
         <div>
           <h2>คอมโพเนนต์สำหรับสร้างรูปภาพ</h2>
-          <p class="muted small">บางคอมโพเนนต์ยังไม่ได้ติดตั้ง — ติดตั้งได้จากแผงคอมโพเนนต์เสริมในหน้าตั้งค่า</p>
         </div>
         <button class="btn ghost small" type="button" data-open-components>เปิดคอมโพเนนต์เสริม</button>
       </div>
@@ -723,7 +718,6 @@
                 <button class="btn ghost small" id="imgSourceClear" type="button">เอารูปออก</button>
               </div>
             </div>
-            <p class="hint">แนบรูปต้นฉบับเพื่อแก้ด้วย img2img ตามค่า Denoise (ยิ่งต่ำยิ่งคงรูปเดิม)</p>
           </div>
 
           <label class="field">
@@ -766,7 +760,6 @@
 
       <div class="img-upload">
         <h3>อัปโหลดไฟล์โมเดลจากเครื่องนี้</h3>
-        <p class="hint">เลือกชนิดไฟล์ + ไฟล์ — อัปโหลดเสร็จใช้ได้ทันที ไม่ต้องรีสตาร์ท ComfyUI</p>
         <div class="row2">
           <label class="field">
             <span>ชนิดไฟล์</span>
@@ -884,7 +877,6 @@
           <div id="strataInstallError" class="hint warn-text hidden"></div>
           <pre id="strataInstallLog" class="logbox small"></pre>
         </div>
-        <p class="hint">ติดตั้งผ่าน ~/.local/bin/strata (ไม่ใช้ sudo) — พร้อมใช้ใน Models ทันที</p>
       </div>
     </div>
 
@@ -893,7 +885,6 @@
       <div class="panel-head wrap">
         <div>
           <h2>ดาวน์โหลดด้วย URL</h2>
-          <p class="hint">วาง URL ไฟล์โมเดล — เลือกชนิดให้ตรงไฟล์</p>
         </div>
       </div>
       <div class="hf-search">
@@ -917,7 +908,6 @@
       <div class="panel-head jobs-head">
         <div class="jobs-title">
           <h2>งานดาวน์โหลด <span id="hfJobsCount" class="muted mono"></span></h2>
-          <p class="hint">อัปเดตอัตโนมัติทุก 2 วินาที</p>
         </div>
         <div class="toolbar">
           <button id="hfJobsRefresh" class="btn ghost small" type="button">Refresh</button>
@@ -925,7 +915,6 @@
         </div>
       </div>
       <div id="hfJobs" class="downloads-list"><p class="muted">ยังไม่มีงานดาวน์โหลด</p></div>
-      <p class="hint">ทำงานต่อแม้ปิดหน้าเว็บ • รองรับ resume (.part) • LLM → ~/.lmstudio/models/ • รูปภาพ → ComfyUI/models/</p>
     </div>
   </section>
 
@@ -1066,7 +1055,6 @@
       <div class="panel-head"><h2>Quick start</h2></div>
       <h3>OpenAI-compatible (curl)</h3>
       <pre id="apiExampleOpenai" class="logbox small"></pre>
-      <p class="hint">llama-swap โหลดโมเดลอัตโนมัติเมื่อเรียก <code>/v1/chat/completions</code> • ถ้าเปิด Require API key ให้ใส่ <code>Authorization: Bearer lmsd_…</code> • native API เดิมถูกยกเลิก (410)</p>
     </div>
   </section>
 
@@ -1133,7 +1121,6 @@
             <button id="setupRefreshBtn" class="btn ghost small" type="button">Refresh</button>
           </div>
         </div>
-        <p class="muted">3 ขั้นตอน: บัญชีแอดมิน → 2FA → ใช้งานได้</p>
         <div class="setup-flow">
           <div class="setup-flow-step" id="setupStep1">
             <span class="step-no">1</span>
@@ -1249,8 +1236,6 @@
         </div>
         <details class="adv">
           <summary>?</summary>
-          <p class="muted">component เสริมเป็น optional (ค่าเริ่มต้นปิด) — รัน install.sh ซ้ำด้วย flag ที่ต้องการเพื่อเพิ่มโดยไม่ลบข้อมูลเดิม</p>
-          <p class="muted">ค่าที่รองรับ: <code>--with-openwebui</code> <code>--with-comfyui</code> <code>--with-openrgb</code> <code>--with-strata</code> <code>--with-tailscale</code> · <code>--without-*</code> เพื่อปิด</p>
         </details>
       </article>
     </div>
@@ -1276,7 +1261,6 @@
         <div class="quick">
           <button id="tailscaleInstallBtn" class="btn" type="button">ติดตั้ง Tailscale</button>
         </div>
-        <p class="hint">หรือรันด้วยมือ: <code>./install.sh --with-tailscale</code> (ต้องมี sudo)</p>
       </div>
 
       <div id="tailscaleMainBox" class="hidden">
@@ -1299,7 +1283,6 @@
           </div>
           <div>
             <h3>ล็อกอิน / เชื่อมต่อ</h3>
-            <p class="hint">เว้น auth key ว่าง: ระบบจะรัน <code>tailscale up</code> แล้วแสดงลิงก์ล็อกอินให้เปิดในเบราว์เซอร์</p>
             <form id="tailscaleLoginForm" autocomplete="off">
               <label class="field">
                 <span>Auth key (ไม่บังคับ)</span>
@@ -1320,7 +1303,6 @@
             </form>
             <div id="tailscaleLoginBox" class="panel hidden">
               <h3>เปิดลิงก์เพื่อล็อกอิน</h3>
-              <p class="hint">เปิดลิงก์นี้ในเบราว์เซอร์แล้วลงชื่อเข้าใช้ Tailscale ระบบจะเชื่อมต่อให้อัตโนมัติ</p>
               <p><a id="tailscaleLoginLink" class="mono" href="#" target="_blank" rel="noopener noreferrer">—</a></p>
               <div class="quick">
                 <button id="tailscaleCopyLogin" class="btn ghost small" type="button">คัดลอกลิงก์</button>
@@ -1344,7 +1326,6 @@
       <div class="panel-head wrap">
         <div>
           <h2>ความปลอดภัย <span id="secStatus" class="badge">—</span></h2>
-          <p class="hint">เปลี่ยนรหัสผ่านแอดมินและเปิด 2FA (TOTP) ได้จากที่นี่ ไม่ต้องแก้ไฟล์เอง</p>
         </div>
       </div>
       <div class="settings-grid">
@@ -1366,7 +1347,6 @@
             <button id="secChangePwBtn" class="btn" type="button">เปลี่ยนรหัสผ่าน</button>
           </div>
           <p class="hint" id="secPwMsg"></p>
-          <p class="hint">เปลี่ยนแล้วเซสชันเดิมทุกเครื่องถูกยกเลิกทันที • รหัสใหม่เขียนลง <code>dashboard/.env</code> (0600)</p>
         </div>
         <div>
           <h3>Two-Factor Authentication (2FA)</h3>
@@ -1418,6 +1398,7 @@
             </label>
             <div class="quick">
               <button id="totpDisableBtn" class="btn danger" type="button">ปิด 2FA</button>
+              <button id="totpRecoveryRegenBtn" class="btn ghost" type="button">สร้างรหัสกู้คืนใหม่</button>
             </div>
           </div>
           <p class="hint" id="totpMsg"></p>
@@ -1432,14 +1413,12 @@
       </div>
       <div class="settings-grid">
         <div>
-          <p class="hint">llama-swap (CUDA llama.cpp) ฟังที่ <code>0.0.0.0:1234</code> • โหลดทีละโมเดลและคืน VRAM • config สร้างอัตโนมัติจาก GGUF (read-only)</p>
           <div class="quick">
             <button id="lmResyncBtn" class="btn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg> Rescan / Resync โมเดล</button>
             <button id="restartLmBtn" class="btn danger" type="button">Restart llama-swap</button>
             <button id="reloadLmSettings" class="btn ghost small" type="button">โหลดใหม่</button>
           </div>
           <p class="hint" id="lmConfigPath"></p>
-          <p class="hint">Rescan สแกน <code>~/.lmstudio/models</code> แล้วอัปเดต config (ไม่แตะไฟล์โมเดล) • ต้องมี sudoers จาก install-llama-swap-root.sh</p>
         </div>
         <div>
           <h3>llama-swap info JSON</h3>
@@ -1453,7 +1432,6 @@
         <h2>Auto-Unload เมื่อไม่ได้ใช้งาน</h2>
         <span id="idleStatus" class="badge">—</span>
       </div>
-      <p class="muted">คืน VRAM อัตโนมัติเมื่อไม่มี request เข้ามาตามเวลาที่กำหนด (มีผลกับ LLM ที่โหลดอยู่)</p>
       <div class="row2">
         <label class="field">
           <span>เปิดใช้งาน</span>
@@ -1528,7 +1506,6 @@
         <h2>Backup / Restore</h2>
         <span id="backupStatus" class="badge">—</span>
       </div>
-      <p class="muted">สำรอง presets, API keys, ค่าต่อโมเดล, idle และ benchmark เป็นไฟล์ .json</p>
       <div class="quick">
         <button id="backupExport" class="btn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg> Export .json</button>
         <label class="btn ghost" for="backupImport"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> Import .json</label>
@@ -1542,7 +1519,6 @@
         <h2>Config Backup / Restore (.zip)</h2>
         <span id="configBackupStatus" class="badge">—</span>
       </div>
-      <p class="muted">รวม presets, ชื่อ API key, per-model configs, idle/benchmarks และ gateway switches เป็น .zip เดียว (ไม่มี token/hash)</p>
       <div class="quick">
         <button id="configBackupExport" class="btn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg> Backup config .zip</button>
         <label class="btn ghost" for="configBackupImport"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> Restore config .zip</label>
@@ -1556,7 +1532,6 @@
         <h2>Disk &amp; Cache</h2>
         <span id="diskCacheStatus" class="badge">—</span>
       </div>
-      <p class="muted">พื้นที่ดิสก์รวมและขนาดข้อมูล — ปุ่มเคลียร์ลบเฉพาะ <code>__pycache__</code>, <code>.part</code> ที่ค้าง, <code>.tmp</code> เก่า (ไม่แตะโมเดล/รูปภาพ/presets/API keys)</p>
       <div class="kv"><span>Disk / total</span><b id="diskOverviewTotal" class="mono">—</b></div>
       <div class="kv"><span>Used / Free</span><b id="diskOverviewUsage" class="mono">—</b></div>
       <div class="kv"><span>Models on disk</span><b id="diskOverviewModels" class="mono">—</b></div>
@@ -1769,7 +1744,6 @@
       <div class="panel-head wrap">
         <div>
           <h2>อัปเดต / Rollback <span id="sysOpsStatus" class="badge">…</span></h2>
-          <p class="muted small" id="sysOpsMeta">กำลังตรวจสอบสถานะ repo…</p>
         </div>
         <div class="toolbar">
           <button class="btn ghost small" id="sysOpsRefresh" type="button">ตรวจอัปเดต (fetch)</button>
@@ -1781,14 +1755,14 @@
         <div class="stat"><span>Upstream</span><b id="sysOpsUpstream" class="mono">—</b></div>
         <div class="stat"><span>Ahead / Behind</span><b id="sysOpsAheadBehind" class="mono">—</b></div>
         <div class="stat"><span>เงื่อนไข repo</span><b id="sysOpsClean" class="mono">—</b></div>
-        <div class="stat"><span>Remote</span><b id="sysOpsRemote" class="mono">—</b></div>
         <div class="stat"><span>Remote commit</span><b id="sysOpsRemoteCommit" class="mono">—</b></div>
+        <div class="stat stat-wide"><span>Remote</span><b id="sysOpsRemote" class="mono">—</b></div>
         <div class="stat"><span>Restart hook</span><b id="sysOpsRestartHook" class="mono">—</b></div>
       </div>
-      <p class="muted small" id="sysOpsMessage">—</p>
+      <p class="muted small hidden" id="sysOpsMessage"></p>
       <div class="row2">
         <label class="field">
-          <span>เป้าหมาย Rollback (tag / commit — เว้นว่างใช้ backup ล่าสุด)</span>
+          <span>เป้าหมาย Rollback (tag / commit)</span>
           <input id="rollbackTarget" class="input mono" type="text" placeholder="backup-..." autocomplete="off" spellcheck="false">
         </label>
         <div class="field">
@@ -1864,11 +1838,9 @@
       <div class="panel-head wrap">
         <div>
           <h2>Reset AI เป็นค่าเริ่มต้น <span id="resetAiBadge" class="badge">…</span></h2>
-          <p class="muted small">ล้าง presets, idle, benchmarks และ per-model overrides กลับค่าเริ่มต้น โดยไม่แตะบัญชี/คีย์ API/โมเดล/ประวัติ</p>
         </div>
       </div>
       <div id="resetAiPreview" class="preview-grid">
-        <p class="muted small">กด “เตรียม Reset” เพื่อดูล่วงหน้าว่าอะไรจะถูกล้างและอะไรถูกเก็บไว้</p>
       </div>
       <div class="quick">
         <button id="resetAiPrepareBtn" class="btn danger-ghost" type="button">เตรียม Reset</button>
@@ -1932,7 +1904,6 @@
       <div class="panel-head wrap">
         <div>
           <h2>ความปลอดภัย (Single Admin)</h2>
-          <p class="hint">เข้าสู่ระบบด้วยรหัสผ่านเดียวจาก <code>dashboard/.env</code> • Session เป็น HttpOnly Cookie (SameSite=Lax)</p>
         </div>
         <button id="logoutBtn" class="btn danger-ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg> ออกจากระบบ</button>
       </div>
@@ -1944,8 +1915,6 @@
         </div>
         <div>
           <h3>Session / Cookie</h3>
-          <p class="hint">“จำการเข้าสู่ระบบ” 30 วัน • ถ้าไม่ได้เลือกจะหมดอายุใน 12 ชั่วโมง • รองรับ HTTP บน Tailscale (ไม่บังคับ Secure)</p>
-          <p class="hint">ไฟล์ Backup ไม่มีรหัสผ่านหรือ session secret อยู่ภายใน</p>
         </div>
       </div>
     </div>
@@ -1973,7 +1942,6 @@
       </div>
 
       <h3>ตั้งค่าการโหลดโมเดลนี้</h3>
-      <p class="hint">บันทึกแยกต่อโมเดลและเขียนลง config ของ llama-swap ก่อนโหลด (มีผลทุกช่องทางรวม API)</p>
       <div class="row2">
         <label class="field">
           <span>Context length (ตัวเลือกสำเร็จรูป)</span>
@@ -2103,7 +2071,6 @@
         </div>
       </div>
 
-      <p class="hint">llama-swap โหลดโมเดลอัตโนมัติเมื่อมี request แรก — บันทึกค่าก่อนโหลด (โหลดทีละโมเดลเพื่อคืน VRAM)</p>
       <div class="quick">
         <button id="loadOpenSettings" class="btn ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg> ตั้งค่าละเอียดทั้งหมด (b/ub/threads/cache ฯลฯ)…</button>
         <button id="loadResetDefaults" class="btn ghost small" type="button">↺ คืนค่าโหลดเริ่มต้น</button>
@@ -2417,7 +2384,6 @@
       <details class="adv">
         <summary>Operation fields อื่น ๆ / ค่าเฉพาะโมเดล (JSON)</summary>
         <textarea id="msRawOperation" class="input mono" rows="8" spellcheck="false"></textarea>
-        <p class="hint">key เสริมที่ไม่มีในฟอร์ม เช่น <code>ext.virtualModel.customField.*</code> — ค่าในฟอร์มด้านบนมาก่อน</p>
       </details>
 
       <details class="adv">
@@ -2447,7 +2413,6 @@
     <div class="modal-head">
       <div>
         <h2>Quick Presets</h2>
-        <p class="muted">สร้าง/แก้ไขปุ่ม Quick Switch บนหน้าแรก</p>
       </div>
       <button id="presetClose" class="btn ghost small icon-btn" type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
@@ -2456,7 +2421,6 @@
       <label class="btn ghost small" for="presetImportInput"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> Import presets .json</label>
       <input id="presetImportInput" type="file" accept="application/json,.json" class="hidden">
     </div>
-    <p class="hint">Export ไว้แชร์ preset ให้เครื่องอื่น หรือ Import ไฟล์จากคนอื่น — ระบบจะเพิ่มเป็นรายการใหม่และไม่ทับ id เดิม</p>
     <h3>รายการที่มีอยู่</h3>
     <div id="presetListEditor" class="preset-editor-list"></div>
     <form id="presetForm">

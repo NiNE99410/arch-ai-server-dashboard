@@ -24,7 +24,7 @@
     })();
   </script>
   <meta name="robots" content="noindex, nofollow">
-  <title>เข้าสู่ระบบ · LM Studio Dashboard</title>
+  <title>เข้าสู่ระบบ · Arch Local AI Dashboard</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -34,9 +34,8 @@
 <main class="login-wrap">
   <section class="login-card panel" aria-labelledby="loginTitle">
     <button id="loginLang" class="btn ghost small icon-btn login-lang" type="button" title="Language" aria-label="Language"><span id="loginLangLabel" class="mono" style="font-size:11px;letter-spacing:.06em">TH</span></button>
-    <div class="login-logo" aria-hidden="true">LM</div>
-    <h1 id="loginTitle">LM Studio <em>Dashboard</em></h1>
-    <p class="login-sub" data-i18n="login.sub">ใส่รหัสผ่านแอดมินเพื่อเข้าใช้งาน</p>
+    <div class="login-logo" aria-hidden="true">AL</div>
+    <h1 id="loginTitle">Arch Local AI <em>Dashboard</em></h1>
 
     <form id="loginForm" method="post" action="/api/login" novalidate>
       <label class="field login-field">
@@ -81,10 +80,7 @@
       <p id="loginError" class="login-error hidden" role="alert"></p>
     </form>
 
-    <p class="login-foot" id="loginFoot">
-      Single admin password (+ 2FA) · เปลี่ยนรหัสได้ที่แท็บ <b>ตั้งค่า → ความปลอดภัย</b> หรือ <code>dashboard/.env</code>
-      <br>รองรับ iPad / มือถือผ่าน Tailscale (HTTP)
-    </p>
+    <p class="login-recovery" id="loginRecovery" data-i18n="login.recovery">ใช้รหัสกู้คืนจาก 2FA ได้ในช่องรหัสด้านบน (ครั้งละ 1 รหัส) — ถ้าเข้าไม่ได้ให้รัน <code>scripts/reset_2fa.sh</code> บนเครื่องเซิร์ฟเวอร์</p>
   </section>
 </main>
 
@@ -93,16 +89,15 @@
   "use strict";
   const I18N = {
     th: {
-      "doc.title": "เข้าสู่ระบบ · LM Studio Dashboard",
+      "doc.title": "เข้าสู่ระบบ · Arch Local AI Dashboard",
       "langBtn": "เปลี่ยนภาษา",
-      "login.sub": "ใส่รหัสผ่านแอดมินเพื่อเข้าใช้งาน",
       "login.password": "รหัสผ่าน",
       "login.totp": "รหัส 2FA จากแอป Authenticator (หรือรหัสกู้คืน)",
+      "login.recovery": "ใช้รหัสกู้คืนจาก 2FA ได้ในช่องรหัสด้านบน (ครั้งละ 1 รหัส) — ถ้าเข้าไม่ได้ให้รัน <code>scripts/reset_2fa.sh</code> บนเครื่องเซิร์ฟเวอร์",
       "login.remember": "จำการเข้าสู่ระบบไว้ {d} วัน",
       "login.submit": "เข้าสู่ระบบ",
       "login.verify": "ยืนยันรหัส 2FA",
       "login.busy": "กำลังเข้าสู่ระบบ…",
-      "login.foot": "Single admin password (+ 2FA) · เปลี่ยนรหัสได้ที่แท็บ <b>ตั้งค่า → ความปลอดภัย</b> หรือ <code>dashboard/.env</code><br>รองรับ iPad / มือถือผ่าน Tailscale (HTTP)",
       "err.default": "เข้าสู่ระบบไม่สำเร็จ",
       "err.emptyPw": "กรุณากรอกรหัสผ่าน",
       "err.emptyTotp": "กรอกรหัส 2FA จากแอป หรือรหัสกู้คืน",
@@ -117,16 +112,15 @@
       "err.firstRun": "ต้องตั้งค่าครั้งแรกก่อน",
     },
     en: {
-      "doc.title": "Sign in · LM Studio Dashboard",
+      "doc.title": "Sign in · Arch Local AI Dashboard",
       "langBtn": "Language",
-      "login.sub": "Enter the admin password to continue",
       "login.password": "Password",
       "login.totp": "2FA code from your authenticator (or a recovery code)",
+      "login.recovery": "Use a 2FA recovery code in the field above (one per code) — if you are locked out, run <code>scripts/reset_2fa.sh</code> on the server.",
       "login.remember": "Stay signed in for {d} days",
       "login.submit": "Sign in",
       "login.verify": "Verify 2FA code",
       "login.busy": "Signing in…",
-      "login.foot": "Single admin password (+ 2FA) · change it in <b>Settings → Security</b> or <code>dashboard/.env</code><br>iPad / mobile over Tailscale (HTTP) supported",
       "err.default": "Sign-in failed",
       "err.emptyPw": "Enter your password",
       "err.emptyTotp": "Enter the 2FA code or a recovery code",
@@ -177,10 +171,8 @@
       const val = dict[el.dataset.i18n];
       if (val != null) el.textContent = val;
     });
-    const foot = document.getElementById("loginFoot");
-    if (foot) foot.innerHTML = dict["login.foot"];
-    const sub = document.querySelector('[data-i18n="login.sub"]');
-    if (sub) sub.textContent = dict["login.sub"];
+    const recovery = document.getElementById("loginRecovery");
+    if (recovery) recovery.innerHTML = dict["login.recovery"];
     const label = document.getElementById("loginLangLabel");
     if (label) label.textContent = code.toUpperCase();
     const langBtn = document.getElementById("loginLang");

@@ -557,7 +557,7 @@ LOGIN_BLOCK = max(30, env_int("LOGIN_BLOCK", 300))
 TOTP_MAX_FAILS = max(3, env_int("TOTP_MAX_FAILS", 5))
 TOTP_WINDOW = max(60, env_int("TOTP_WINDOW", 300))
 TOTP_BLOCK = max(60, env_int("TOTP_BLOCK", 900))
-TOTP_ISSUER = str(env("TOTP_ISSUER", "LM Studio Dashboard"))
+TOTP_ISSUER = str(env("TOTP_ISSUER", "Arch Local AI Dashboard"))
 SETUP_REQUIRE_2FA = env_bool("SETUP_REQUIRE_2FA", True)
 _login_guard = threading.Lock()
 _login_state: dict = {}
@@ -13371,22 +13371,39 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(429, {"ok": False, "error": f"ลองผิดหลายครั้งเกินไป — รออีก {wait} วินาที", "retry_after": wait})
             return
         body = self.read_body()
+        # The user can verify the code and still choose not to enable 2FA yet.
+        # SETUP_REQUIRE_2FA forces it on for managed installs.
+        enable = body.get("enable")
+        enable = True if enable is None else bool(enable)
+        if SETUP_REQUIRE_2FA:
+            enable = True
+        codes = []
         with _totp_lock:
             data = _load_totp()
             secret = str(data.get("pending_secret") or data.get("secret") or "")
             ok = _verify_totp(body.get("code") or body.get("totp"), secret)
             if ok:
-                codes = _gen_recovery_codes()
-                hashes = [hashlib.sha256(re.sub(r"[^A-Z0-9]", "", c.upper()).encode()).hexdigest() for c in codes]
-                data.update(
-                    {
-                        "enabled": True,
-                        "secret": secret,
-                        "pending_secret": "",
-                        "recovery_hashes": hashes,
-                        "enabled_at": time.time(),
-                    }
-                )
+                if enable:
+                    codes = _gen_recovery_codes()
+                    hashes = [hashlib.sha256(re.sub(r"[^A-Z0-9]", "", c.upper()).encode()).hexdigest() for c in codes]
+                    data.update(
+                        {
+                            "enabled": True,
+                            "secret": secret,
+                            "pending_secret": "",
+                            "recovery_hashes": hashes,
+                            "enabled_at": time.time(),
+                        }
+                    )
+                else:
+                    data.update(
+                        {
+                            "enabled": False,
+                            "secret": "",
+                            "pending_secret": "",
+                            "recovery_hashes": [],
+                        }
+                    )
                 _save_totp(data)
         if not ok:
             _totp_failed(ip)
@@ -13394,19 +13411,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         admin = load_admin()
         admin["setup_pending"] = False
-        admin.setdefault("totp", {})["enabled"] = True
+        admin.setdefault("totp", {})["enabled"] = bool(enable)
         save_admin(admin)
         SETUP_PENDING = False
         _totp_ok(ip)
         login_ok(ip)
         token, expires = make_session(SESSION_DAYS)
-        print("[setup] 2FA enabled — setup complete", flush=True)
+        print("[setup] 2FA " + ("enabled" if enable else "verified then left disabled") + " — setup complete", flush=True)
         self.send_json(
             200,
             {
                 "ok": True,
                 "step": "done",
-                "totp_enabled": True,
+                "totp_enabled": bool(enable),
+                "totp_skipped": not enable,
                 "recovery_codes": codes,
             },
             {"Set-Cookie": self.session_cookie(token, int(expires - time.time()))},
@@ -13540,6 +13558,41 @@ class Handler(BaseHTTPRequestHandler):
         _totp_ok(ip)
         print("[auth] 2FA enabled", flush=True)
         self.send_json(200, {"ok": True, "enabled": True, "recovery_codes": codes})
+
+    def handle_2fa_recovery(self, body):
+        ip = self.client_address[0] if self.client_address else "?"
+        wait = _totp_guard_wait(ip)
+        if wait > 0:
+            self.send_json(429, {"ok": False, "error": f"ลองผิดหลายครั้งเกินไป — รออีก {wait} วินาที", "retry_after": wait})
+            return
+        if not _current_pw_ok(body.get("password") or body.get("current_password")):
+            login_failed(ip)
+            self.send_json(400, {"ok": False, "error": "รหัสผ่านไม่ถูกต้อง"})
+            return
+        with _totp_lock:
+            data = _load_totp()
+            if not data.get("enabled"):
+                self.send_json(400, {"ok": False, "error": "2FA ยังไม่ได้เปิด"})
+                return
+            code = body.get("code") or body.get("totp")
+            if not _verify_totp(code, str(data.get("secret") or "")) and not _verify_recovery(
+                code, data
+            ):
+                _totp_failed(ip)
+                self.send_json(400, {"ok": False, "error": "รหัส 2FA ไม่ถูกต้อง"})
+                return
+            codes = _gen_recovery_codes()
+            hashes = [
+                hashlib.sha256(
+                    re.sub(r"[^A-Z0-9]", "", c.upper()).encode("utf-8")
+                ).hexdigest()
+                for c in codes
+            ]
+            data["recovery_hashes"] = hashes
+            _save_totp(data)
+        _totp_ok(ip)
+        print("[auth] 2FA recovery codes regenerated", flush=True)
+        self.send_json(200, {"ok": True, "recovery_codes": codes})
 
     def handle_2fa_disable(self, body):
         ip = self.client_address[0] if self.client_address else "?"
@@ -15518,6 +15571,8 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_2fa_enable(body)
         elif path == "/api/settings/2fa/disable":
             self.handle_2fa_disable(body)
+        elif path == "/api/settings/2fa/recovery":
+            self.handle_2fa_recovery(body)
         elif path == "/api/settings/idle":
             cfg = save_idle_settings(body.get("enabled"), body.get("minutes"))
             self.send_json(200, {"ok": True, **cfg})

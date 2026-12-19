@@ -265,8 +265,73 @@ ensure_nvidia_boot_cmdline() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# DKMS validation — nvidia-open-dkms / nvidia-dkms must be `installed` for
+# every installed kernel before mkinitcpio -P. Fresh installs can be left at
+# `added`, which boots without the NVIDIA module (GPU: n/a).
+# ---------------------------------------------------------------------------
+installed_kernel_versions() {
+  local kdir
+  if [ -d /usr/lib/modules ]; then
+    for kdir in /usr/lib/modules/*; do
+      if [ -d "$kdir" ]; then basename "$kdir"; fi
+    done
+  fi
+  # Always include the running kernel (may be a custom kernel).
+  uname -r
+}
+
+ensure_nvidia_dkms_built() {
+  local pkg="$1"; shift
+  local -a kernels=("$@")
+  [ "${#kernels[@]}" -gt 0 ] || kernels=("$(uname -r)")
+  if is_dry; then
+    info "[dry-run] would check dkms status and run 'dkms autoinstall -k <kernel>' for: ${kernels[*]}"
+    return 0
+  fi
+  if ! have dkms; then
+    warn "dkms not found — cannot build $pkg; install dkms and rebuild"
+    return 1
+  fi
+  local status pair kver bad=0
+  status="$(dkms status 2>/dev/null || true)"
+  pair="$(printf '%s\n' "$status" | sed -n 's#^\([^/,:]*\)/\([^,:]*\).*#\1/\2#p' | head -1)"
+  if [ -n "$pair" ]; then
+    info "dkms module: $pair"
+  fi
+  for kver in "${kernels[@]}"; do
+    if [ -n "$pair" ] && printf '%s\n' "$status" | grep -F "$pair, $kver," | grep -q 'installed'; then
+      info "dkms: $pair installed for $kver"
+      continue
+    fi
+    log "building $pkg for kernel $kver (dkms status: $(printf '%s' "$status" | tr '\n' ';'))"
+    if [ -n "$pair" ]; then
+      run dkms install "$pair" -k "$kver" || run dkms autoinstall -k "$kver" || true
+    else
+      run dkms autoinstall -k "$kver" || true
+    fi
+  done
+  status="$(dkms status 2>/dev/null || true)"
+  for kver in "${kernels[@]}"; do
+    if [ -n "$pair" ] && printf '%s\n' "$status" | grep -F "$pair, $kver," | grep -q 'installed'; then
+      ok "dkms: $pair installed for $kver"
+    elif printf '%s\n' "$status" | grep -F "$kver," | grep -q 'installed'; then
+      ok "dkms: module installed for $kver"
+    else
+      bad=1
+      warn "dkms NOT installed for $kver — status: $(printf '%s' "$status" | tr '\n' ';')"
+    fi
+  done
+  [ "$bad" = "0" ]
+}
+
 if [ -n "$MOCK_GPU_TYPE" ]; then
   warn "mock GPU mode: skipping real driver installation (drivers are faked)"
+  if is_dry && [ "${MOCK_GPU_TYPE^^}" = "NVIDIA" ]; then
+    mapfile -t _kernels < <(installed_kernel_versions | sort -u)
+    ensure_nvidia_dkms_built nvidia-open-dkms "${_kernels[@]}"
+    unset _kernels
+  fi
 elif [ "$GPU_VENDOR" = "NVIDIA" ]; then
   # Prefer an already-installed driver package; otherwise choose what the
   # configured repos ship (Arch now defaults to nvidia-open-dkms on newer
@@ -295,6 +360,12 @@ elif [ "$GPU_VENDOR" = "NVIDIA" ]; then
   if ! pacman -Q "$_nvidia_pkg" >/dev/null 2>&1; then
     warn "$_nvidia_pkg is not installed — check the pacman output above before rebooting"
   fi
+  mapfile -t _kernels < <(installed_kernel_versions | sort -u)
+  info "kernels for DKMS: ${_kernels[*]}"
+  if ! ensure_nvidia_dkms_built "$_nvidia_pkg" "${_kernels[@]}"; then
+    warn "DKMS build incomplete — fix 'dkms status' before rebooting"
+  fi
+  unset _kernels
   unset _nvidia_pkg
   if is_dry; then
     info "[dry-run] would blacklist nouveau and set nvidia_drm.modeset=1 in /etc/modprobe.d"
@@ -351,6 +422,21 @@ elif [ "$GPU_VENDOR" = "INTEL" ]; then
   pac_install mesa vulkan-intel intel-media-driver
 else
   warn "no supported GPU detected — CPU-only stack"
+fi
+
+# Hybrid / multi-GPU systems (e.g. Intel iGPU + NVIDIA dGPU): install userspace
+# for every other GPU vendor present so switching/display keeps working.
+if [ -z "$MOCK_GPU_TYPE" ]; then
+  _all_gpu_pci="$(gpu_lspci)"
+  if [ "$GPU_VENDOR" != "INTEL" ] && printf '%s' "$_all_gpu_pci" | grep -qi 'intel'; then
+    log "Intel graphics userspace (secondary GPU)"
+    pac_install mesa vulkan-intel intel-media-driver
+  fi
+  if [ "$GPU_VENDOR" != "AMD" ] && printf '%s' "$_all_gpu_pci" | grep -qiE 'amd|ati|radeon'; then
+    log "AMD graphics userspace (secondary GPU)"
+    pac_install mesa vulkan-radeon libva-mesa-driver libva-utils
+  fi
+  unset _all_gpu_pci
 fi
 
 # --- docker ---------------------------------------------------------------
