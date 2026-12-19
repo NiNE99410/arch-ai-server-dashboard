@@ -250,20 +250,20 @@
     <section id="paneWelcome" class="setup-pane" aria-labelledby="setupTitle">
       <div class="setup-hero-logo" aria-hidden="true">LM</div>
       <h1 id="setupTitle"><span data-i18n="title">ตั้งค่าครั้งแรก</span></h1>
-      <p class="setup-sub" data-i18n="sub">ยินดีต้อนรับ — ตั้งค่าบัญชีแอดมิน เปิด 2FA และตรวจสอบระบบให้พร้อมใช้งานในไม่กี่ขั้นตอน</p>
+      <p class="setup-sub" data-i18n="sub">ตั้งค่าบัญชีแอดมิน เปิด 2FA และตรวจสอบระบบให้พร้อมใช้งาน</p>
       <ul class="setup-list">
-        <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint1Title">บัญชีแอดมิน</b><span data-i18n="welcomePoint1Body">สร้างชื่อผู้ใช้และรหัสผ่านสำหรับเข้า Dashboard</span></span></li>
-        <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint2Title">Two-Factor (2FA)</b><span data-i18n="welcomePoint2Body">สแกน QR ด้วยแอป Authenticator และเก็บรหัสกู้คืน</span></span></li>
-        <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint3Title">สรุประบบ</b><span data-i18n="welcomePoint3Body">ตรวจสอบ llama-swap, Strata และ GPU ก่อนเข้าใช้งาน</span></span></li>
+        <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint1Title">บัญชีแอดมิน</b><span data-i18n="welcomePoint1Body">ชื่อผู้ใช้และรหัสผ่านสำหรับเข้า Dashboard</span></span></li>
+        <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint2Title">Two-Factor (2FA)</b><span data-i18n="welcomePoint2Body">สแกน QR และเก็บรหัสกู้คืน</span></span></li>
+        <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint3Title">สรุประบบ</b><span data-i18n="welcomePoint3Body">ตรวจสอบ llama-swap, Strata และ GPU</span></span></li>
       </ul>
-      <p class="setup-hint" data-i18n="welcomeLangHint">เลือกภาษาไทยหรือ English ได้จากปุ่มด้านบน — เปลี่ยนภาษาได้ตลอดการตั้งค่า</p>
+      <p class="setup-hint" data-i18n="welcomeLangHint">เลือกภาษาได้จากปุ่มด้านบน — เปลี่ยนได้ตลอด</p>
       <button id="welcomeStart" class="btn login-btn" type="button" data-i18n="welcomeCta">เริ่มตั้งค่า</button>
     </section>
 
     <!-- Step 2: account -->
     <section id="paneAccount" class="setup-pane hidden">
       <h1><span data-i18n="accountTitle">สร้างบัญชีแอดมิน</span></h1>
-      <p class="setup-sub" data-i18n="accHint">ตั้งชื่อผู้ใช้และรหัสผ่านแอดมิน (อย่างน้อย 10 ตัวอักษร)</p>
+      <p class="setup-sub" data-i18n="accHint">ตั้งชื่อผู้ใช้และรหัสผ่าน (อย่างน้อย 10 ตัวอักษร)</p>
       <form id="formAccount" novalidate>
         <label class="field login-field">
           <span data-i18n="username">ชื่อผู้ใช้</span>
@@ -314,7 +314,7 @@
         </label>
         <button id="totpSubmit" class="btn login-btn" type="submit" data-i18n="verify">ยืนยันและเปิด 2FA</button>
         <p class="setup-error hidden" id="totpError" role="alert"></p>
-        <p class="setup-hint" style="margin-top:12px" data-i18n="manualHint">สแกนไม่ได้? ใช้ secret ด้านบนแบบ manual (Time-based, SHA1, 6 หลัก, 30 วินาที)</p>
+        <p class="setup-hint" style="margin-top:12px" data-i18n="manualHint">สแกนไม่ได้? ใช้ secret ด้านบนแบบ manual (Time-based, SHA1, 6 หลัก, 30 วิ)</p>
       </form>
 
       <div class="setup-skip-row">
@@ -326,7 +326,7 @@
     <!-- Step 4: system summary + recovery codes + dashboard -->
     <section id="paneDone" class="setup-pane hidden">
       <h1><span data-i18n="doneTitle">พร้อมใช้งานแล้ว</span></h1>
-      <p class="setup-sub" data-i18n="doneHint">ตั้งค่าเสร็จสิ้น — ตรวจสอบสรุประบบด้านล่างแล้วเข้าใช้งาน Dashboard</p>
+      <p class="setup-sub" data-i18n="doneHint">ตั้งค่าเสร็จสิ้น — ตรวจสอบสรุปแล้วเปิด Dashboard</p>
 
       <div class="setup-summary" id="setupSummary" aria-live="polite">
         <div class="summary-item">
@@ -358,7 +358,7 @@
   </main>
 
   <p class="setup-foot">
-    <span data-i18n="foot">บัญชีและ 2FA เก็บใน state/admin.json (0600) — ไม่อยู่ใน git</span>
+    <span data-i18n="foot">บัญชีและ 2FA เก็บใน state/admin.json (0600)</span>
   </p>
 </div>
 
@@ -369,34 +369,34 @@
     th: {
       langTh: "ไทย", langEn: "EN",
       brandSub: "ตั้งค่าครั้งแรก", title: "ตั้งค่าครั้งแรก",
-      sub: "ยินดีต้อนรับ — ตั้งค่าบัญชีแอดมิน เปิด 2FA และตรวจสอบระบบให้พร้อมใช้งานในไม่กี่ขั้นตอน",
+      sub: "ตั้งค่าบัญชีแอดมิน เปิด 2FA และตรวจสอบระบบให้พร้อมใช้งาน",
       welcomePoint1Title: "บัญชีแอดมิน",
-      welcomePoint1Body: "สร้างชื่อผู้ใช้และรหัสผ่านสำหรับเข้า Dashboard",
+      welcomePoint1Body: "ชื่อผู้ใช้และรหัสผ่านสำหรับเข้า Dashboard",
       welcomePoint2Title: "Two-Factor (2FA)",
-      welcomePoint2Body: "สแกน QR ด้วยแอป Authenticator และเก็บรหัสกู้คืน",
+      welcomePoint2Body: "สแกน QR และเก็บรหัสกู้คืน",
       welcomePoint3Title: "สรุประบบ",
-      welcomePoint3Body: "ตรวจสอบ llama-swap, Strata และ GPU ก่อนเข้าใช้งาน",
-      welcomeLangHint: "เลือกภาษาไทยหรือ English ได้จากปุ่มด้านบน — เปลี่ยนภาษาได้ตลอดการตั้งค่า",
+      welcomePoint3Body: "ตรวจสอบ llama-swap, Strata และ GPU",
+      welcomeLangHint: "เลือกภาษาได้จากปุ่มด้านบน — เปลี่ยนได้ตลอด",
       welcomeCta: "เริ่มตั้งค่า",
       stepWelcome: "ยินดีต้อนรับ", step1: "บัญชี", step2: "2FA", step3: "สรุป", step4: "เสร็จสิ้น",
       accountTitle: "สร้างบัญชีแอดมิน",
-      accHint: "ตั้งชื่อผู้ใช้และรหัสผ่านแอดมิน (อย่างน้อย 10 ตัวอักษร)",
+      accHint: "ตั้งชื่อผู้ใช้และรหัสผ่าน (อย่างน้อย 10 ตัวอักษร)",
       username: "ชื่อผู้ใช้", password: "รหัสผ่าน", confirm: "ยืนยันรหัสผ่าน",
       create: "สร้างบัญชี", resumeHint: "ตั้งค่า 2FA ค้างอยู่ — ใส่รหัสผ่านเพื่อขอ QR Code ใหม่",
       showQr: "แสดง QR Code", totpTitle: "ตั้งค่า Two-Factor (2FA)",
       totpHint: "สแกน QR ด้วยแอป Authenticator แล้วกรอกรหัส 6 หลัก",
       code: "รหัส 6 หลัก", verify: "ยืนยันและเปิด 2FA",
-      manualHint: "สแกนไม่ได้? ใช้ secret ด้านบนแบบ manual (Time-based, SHA1, 6 หลัก, 30 วินาที)",
+      manualHint: "สแกนไม่ได้? ใช้ secret ด้านบนแบบ manual (Time-based, SHA1, 6 หลัก, 30 วิ)",
       skipHint: "โหมดบังคับ 2FA เปิดอยู่ — ต้องยืนยันรหัสก่อนเข้าใช้งาน",
       skipHintAllowed: "2FA ไม่ได้บังคับ — ข้ามได้และเปิดภายหลังได้ที่หน้าตั้งค่าความปลอดภัย",
       skip2fa: "ข้าม 2FA",
       skipDoneNote: "ข้าม 2FA แล้ว — สามารถเปิดใช้งานภายหลังได้ที่หน้าตั้งค่าความปลอดภัย",
       doneTitle: "พร้อมใช้งานแล้ว",
-      doneHint: "ตั้งค่าเสร็จสิ้น — ตรวจสอบสรุประบบด้านล่างแล้วเข้าใช้งาน Dashboard",
+      doneHint: "ตั้งค่าเสร็จสิ้น — ตรวจสอบสรุปแล้วเปิด Dashboard",
       recoveryNote: "รหัสกู้คืนใช้ได้ครั้งละ 1 ครั้ง และจะแสดงเพียงครั้งเดียว",
       copy: "คัดลอก", copied: "คัดลอกแล้ว", download: "ดาวน์โหลด .txt",
       goDashboard: "เข้าใช้งาน Dashboard",
-      foot: "บัญชีและ 2FA เก็บใน state/admin.json (0600) — ไม่อยู่ใน git",
+      foot: "บัญชีและ 2FA เก็บใน state/admin.json (0600)",
       loading: "กำลังตรวจสอบ…", summaryError: "ตรวจสอบระบบไม่สำเร็จ: ", summaryBadgeError: "ผิดพลาด",
       llamaOnline: "พร้อมใช้งาน", llamaOffline: "ไม่ตอบสนอง",
       llamaVersion: "เวอร์ชัน {v} · {n} โมเดล", llamaNoVersion: "ไม่พบการตอบสนองที่ {url}",
@@ -430,18 +430,18 @@
     en: {
       langTh: "TH", langEn: "EN",
       brandSub: "First-run setup", title: "First-run setup",
-      sub: "Welcome — create the admin account, enable 2FA and check your system in a few quick steps.",
+      sub: "Set up the admin account, enable 2FA and check your system.",
       welcomePoint1Title: "Admin account",
-      welcomePoint1Body: "Choose the username and password used to sign in to the Dashboard.",
+      welcomePoint1Body: "Username and password for Dashboard sign-in.",
       welcomePoint2Title: "Two-factor (2FA)",
-      welcomePoint2Body: "Scan the QR with an authenticator app and save your recovery codes.",
+      welcomePoint2Body: "Scan the QR and save recovery codes.",
       welcomePoint3Title: "System summary",
-      welcomePoint3Body: "Confirm llama-swap, Strata and GPU status before opening the Dashboard.",
-      welcomeLangHint: "Choose Thai or English with the buttons above — you can switch language at any time.",
+      welcomePoint3Body: "Check llama-swap, Strata and GPU.",
+      welcomeLangHint: "Pick Thai or English above — you can switch anytime.",
       welcomeCta: "Get started",
       stepWelcome: "Welcome", step1: "Account", step2: "2FA", step3: "Summary", step4: "Done",
       accountTitle: "Create admin account",
-      accHint: "Choose an admin username and a password (at least 10 characters).",
+      accHint: "Choose a username and password (at least 10 characters).",
       username: "Username", password: "Password", confirm: "Confirm password",
       create: "Create account", resumeHint: "2FA setup is pending — enter the password to get a new QR code.",
       showQr: "Show QR code", totpTitle: "Set up two-factor (2FA)",
@@ -453,11 +453,11 @@
       skip2fa: "Skip 2FA",
       skipDoneNote: "2FA was skipped — you can enable it later in Security settings.",
       doneTitle: "You're all set",
-      doneHint: "Setup is complete — review the system summary below and open the Dashboard.",
+      doneHint: "Setup complete — review the summary and open the Dashboard.",
       recoveryNote: "Each recovery code works once and is shown only once.",
       copy: "Copy", copied: "Copied", download: "Download .txt",
       goDashboard: "Open Dashboard",
-      foot: "Account and 2FA live in state/admin.json (0600) — never in git.",
+      foot: "Account and 2FA live in state/admin.json (0600).",
       loading: "Checking…", summaryError: "System check failed: ", summaryBadgeError: "Error",
       llamaOnline: "Online", llamaOffline: "Offline",
       llamaVersion: "Version {v} · {n} models", llamaNoVersion: "No response at {url}",

@@ -678,6 +678,7 @@
     "แนบไฟล์": "Attach",
     "แนบรูป": "Image",
     "แก้ไข System Prompt": "Edit System Prompt",
+    "คัดลอก Model ID": "Copy Model ID",
     "เอาไฟล์ออก": "Remove file",
     "บันทึกและส่งใหม่": "Save & resend",
     "สร้างใหม่": "Regenerate",
@@ -1181,6 +1182,58 @@
     "ไม่พบงานดาวน์โหลด Strata นี้": "Strata download job not found",
     "ไม่พบงานดาวน์โหลด Strata ที่กำลังทำงาน": "No active Strata download job found",
     "งานดาวน์โหลด Strata นี้จบแล้ว": "This Strata download job has already finished",
+
+    /* --- concise copy refresh --- */
+    "กดปุ่มเดียว — โหลดโมเดลและตั้ง Temperature อัตโนมัติ": "One click — loads the model and sets Temperature automatically",
+    "Load ตั้งค่าการโหลด/ประมาณ VRAM • ปุ่ม sliders แก้ค่าต่อโมเดล • ลบได้เฉพาะไฟล์ GGUF ปกติ":
+      "Load configures loading/VRAM estimate • sliders edit per-model settings • only plain GGUF files can be deleted",
+    "แนบรูปต้นฉบับเพื่อแก้ด้วย img2img ตามค่า Denoise (ยิ่งต่ำยิ่งคงรูปเดิม)":
+      "Attach a source image to edit with img2img at the Denoise value (lower keeps more of the original)",
+    "เฉพาะไฟล์ .gguf • เช็คขนาดเทียบ VRAM 12 GB": "Only .gguf files • checks size against 12 GB VRAM",
+    "แคตตาล็อก Strata — ติดตั้งผ่าน strata install (ไม่ใช้ sudo)": "Strata catalog — install via strata install (no sudo)",
+    "ติดตั้งผ่าน ~/.local/bin/strata (ไม่ใช้ sudo) — พร้อมใช้ใน Models ทันที":
+      "Installs via ~/.local/bin/strata (no sudo) — ready in Models right away",
+    "วาง URL ไฟล์โมเดล — เลือกชนิดให้ตรงไฟล์": "Paste a model file URL — pick the matching type",
+    "อัปเดตอัตโนมัติทุก 2 วินาที": "Updates automatically every 2 seconds",
+    "ทำงานต่อแม้ปิดหน้าเว็บ • รองรับ resume (.part) • LLM → ~/.lmstudio/models/ • รูปภาพ → ComfyUI/models/":
+      "Keeps running after you close the page • resume (.part) • LLM → ~/.lmstudio/models/ • images → ComfyUI/models/",
+    "เชลล์ของเครื่องนี้ผ่านเว็บ — ต้องเข้าสู่ระบบ และเปิดได้สูงสุด 3 เซสชัน":
+      "A web shell on this machine — sign-in required, up to 3 sessions",
+    "เรียก llama-swap (OpenAI-compatible :1234) ผ่านแดชบอร์ดเพื่อวัด token, ความเร็ว, TTFT และเวลาโหลด — นับ usage เมื่อเรียกผ่าน URL ด้านบนเท่านั้น":
+      "Calls llama-swap (OpenAI-compatible :1234) through the dashboard to measure tokens, speed, TTFT and load time — usage is counted only for calls to the URL above",
+    "• native API เดิมถูกยกเลิก (410)": "• old native API was retired (410)",
+    "component เสริมเป็น optional (ค่าเริ่มต้นปิด) — รัน install.sh ซ้ำด้วย flag ที่ต้องการเพื่อเพิ่มโดยไม่ลบข้อมูลเดิม":
+      "Extra components are optional (off by default) — rerun install.sh with the flags you want to add them without deleting existing data",
+    "เปลี่ยนแล้วเซสชันเดิมทุกเครื่องถูกยกเลิกทันที • รหัสใหม่เขียนลง":
+      "Existing sessions on all devices are revoked immediately • the new password is written to",
+    "เพิ่มบัญชีในแอป Authenticator ด้วย secret นี้ แล้วกรอกรหัส 6 หลัก:":
+      "Add an account in your authenticator app with this secret, then enter the 6-digit code:",
+    "• โหลดทีละโมเดลและคืน VRAM • config สร้างอัตโนมัติจาก GGUF (read-only)":
+      "• loads one model at a time and frees VRAM • config is generated from GGUF automatically (read-only)",
+    "Rescan สแกน": "Rescan scans",
+    "แล้วอัปเดต config (ไม่แตะไฟล์โมเดล) • ต้องมี sudoers จาก install-llama-swap-root.sh":
+      "then updates config (model files untouched) • requires sudoers from install-llama-swap-root.sh",
+    "สำรอง presets, API keys, ค่าต่อโมเดล, idle และ benchmark เป็นไฟล์ .json":
+      "Back up presets, API keys, per-model settings, idle and benchmarks as a .json file",
+    "รวม presets, ชื่อ API key, per-model configs, idle/benchmarks และ gateway switches เป็น .zip เดียว (ไม่มี token/hash)":
+      "Bundles presets, API key names, per-model configs, idle/benchmarks and gateway switches into one .zip (no tokens or hashes)",
+    "Restore เขียนทับ presets/model settings/benchmarks — คีย์และ token เดิมไม่เปลี่ยน":
+      "Restore overwrites presets/model settings/benchmarks — existing keys and tokens stay unchanged",
+    "พื้นที่ดิสก์รวมและขนาดข้อมูล — ปุ่มเคลียร์ลบเฉพาะ": "Total disk usage — clear removes only",
+    "ที่ค้าง,": "stale,",
+    "เก่า (ไม่แตะโมเดล/รูปภาพ/presets/API keys)": "old (models/images/presets/API keys untouched)",
+    "ปิด/รีบูตอย่างปลอดภัย — พิมพ์คำยืนยัน ติ๊กยืนยัน แล้วยืนยันในหน้าต่างอีกครั้ง • ต้องมี sudoers จาก installer":
+      "Reboot or power off safely — type the confirmation word, tick the box, then confirm in the dialog again • requires the installer sudoers rules",
+    "บันทึกแยกต่อโมเดลและเขียนลง config ของ llama-swap ก่อนโหลด (มีผลทุกช่องทางรวม API)":
+      "Stored per model and written to the llama-swap config before loading (applies to every client, including API)",
+    "llama-swap โหลดโมเดลอัตโนมัติเมื่อมี request แรก — บันทึกค่าก่อนโหลด (โหลดทีละโมเดลเพื่อคืน VRAM)":
+      "llama-swap loads the model automatically on the first request — save before loading (one model at a time, VRAM freed on switch)",
+    "ตั้งค่า context, GPU layers, flash, KV cache ต่อโมเดล — บันทึกแล้ว resync config ทันที":
+      "Configure context, GPU layers, flash, KV cache per model — saving resyncs the config immediately",
+    "key เสริมที่ไม่มีในฟอร์ม เช่น": "Extra keys not in the form, e.g.",
+    "— ค่าในฟอร์มด้านบนมาก่อน": "— values in the form above take precedence",
+    "โมเดลนี้มาจาก Strata โดยตรง — ใช้ backend strata เท่านั้น": "This model comes directly from Strata — use the strata backend only",
+    "อ่านแคตตาล็อกโมเดล Strata ไม่สำเร็จ": "Could not read the Strata model catalog",
   };
 
   /* ------------------------------------------------------------------------
@@ -1189,6 +1242,8 @@
      ---------------------------------------------------------------------- */
   var RULES = [
     /* --- Strata catalog / download UI --- */
+    [/^โหลดรายการไฟล์ repo ไม่สำเร็จ: (.+)$/,
+      function (m) { return "Could not load repo file list: " + trPart(m[1]); }],
     [/^\[error\] (.+)$/,
       function (m) { return "[error] " + trPart(m[1]); }],
     [/^\[warning\] (.+)$/,
@@ -1197,15 +1252,15 @@
       function (m) { return "Download " + trPart(m[1]) + "?"; }],
     [/^จะดาวน์โหลดโมเดล Strata \((.+?)\) ขนาด (.+?) ไปยังเครื่องนี้$/,
       function (m) { return "Will download the Strata model (" + trPart(m[1]) + "), size " + m[2] + ", to this machine"; }],
-    [/^พื้นที่ดิสก์ว่าง (.+) · ต้องใช้ (.+) · เหลือหลังดาวน์โหลดประมาณ (.+) ติดตั้งผ่าน ~\/\.local\/bin\/strata \(ไม่ใช้ sudo\) — เมื่อเสร็จจะสร้าง run config และแสดงโมเดลในตาราง Models$/,
+    [/^ว่าง (.+) · ต้องใช้ (.+) · เหลือ ~(.+) ติดตั้งผ่าน ~\/\.local\/bin\/strata \(ไม่ใช้ sudo\) — พร้อมใช้ใน Models ทันที$/,
       function (m) {
-        return "Free disk space " + m[1] + " · needs " + m[2] + " · about " + m[3] +
-          " free after download — installs via ~/.local/bin/strata (no sudo); when finished it creates a run config and shows the model in the Models table";
+        return "Free " + m[1] + " · needs " + m[2] + " · about " + m[3] +
+          " left — installs via ~/.local/bin/strata (no sudo) — ready in Models right away";
       }],
-    [/^ต้องใช้พื้นที่ประมาณ (.+) ติดตั้งผ่าน ~\/\.local\/bin\/strata \(ไม่ใช้ sudo\) — เมื่อเสร็จจะสร้าง run config และแสดงโมเดลในตาราง Models$/,
+    [/^ต้องใช้ (.+) ติดตั้งผ่าน ~\/\.local\/bin\/strata \(ไม่ใช้ sudo\) — พร้อมใช้ใน Models ทันที$/,
       function (m) {
-        return "Needs about " + m[1] +
-          " of disk space — installs via ~/.local/bin/strata (no sudo); when finished it creates a run config and shows the model in the Models table";
+        return "Needs " + m[1] +
+          " — installs via ~/.local/bin/strata (no sudo) — ready in Models right away";
       }],
     [/^(\d+) โมเดล · ติดตั้งแล้ว (\d+)$/,
       function (m) { return m[1] + " models · " + m[2] + " installed"; }],
@@ -1444,8 +1499,8 @@
     [/^ComfyUI (.+?) สำเร็จ(.*)$/, function (m) { return "ComfyUI " + m[1] + " succeeded" + trPart(m[2]); }],
     [/^ComfyUI (.+?) ไม่สำเร็จ: (.*)$/, function (m) { return "ComfyUI " + m[1] + " failed: " + trPart(m[2]); }],
     [/^ComfyUI (.+?) ไม่สำเร็จ$/, function (m) { return "ComfyUI " + m[1] + " failed"; }],
-    [/^พร้อมใช้งาน • llama-swap (.*?) • โหลดอยู่ (\d+) โมเดล • มี ([\d,]+) โมเดลใน registry$/,
-      function (m) { return "Ready • llama-swap " + m[1] + " • " + m[2] + " loaded • " + m[3] + " models in the registry"; }],
+    [/^พร้อมใช้งาน • llama-swap (.*?) • โหลดอยู่ (\d+) โมเดล( \(รวม Strata\))? • มี ([\d,]+) โมเดลใน registry$/,
+      function (m) { return "Ready • llama-swap " + m[1] + " • " + m[2] + " loaded" + (m[3] ? " (including Strata)" : "") + " • " + m[4] + " models in the registry"; }],
     [/^Loaded (.+?)( in [\d.]+ s)? · บันทึกค่าโหลดใหม่แล้ว$/,
       function (m) { return "Loaded " + m[1] + (m[2] || "") + " · new load settings saved"; }],
     [/^โหลด (.+?) แล้ว(.*)$/, function (m) { return "Loaded " + m[1] + m[2]; }],
@@ -1661,8 +1716,8 @@
     [/^เปิดไฟ RGB แล้ว \((\d+) อุปกรณ์\)$/, function (m) { return "RGB turned on (" + m[1] + " device(s))"; }],
     [/^(.*?) · การ์ด RGB แสดงอยู่$/, function (m) { return m[1] + " · RGB card visible"; }],
     [/^(.*?) · ซ่อน\/แสดงการ์ด RGB อัตโนมัติ$/, function (m) { return m[1] + " · RGB card auto-hidden/shown"; }],
-    [/^พร้อมใช้งาน • llama-swap v(.+?) • โหลดอยู่ (\d+) โมเดล • มี (\d+) โมเดลใน registry$/,
-      function (m) { return "Ready • llama-swap v" + m[1] + " • " + m[2] + " loaded • " + m[3] + " models in the registry"; }],
+    [/^พร้อมใช้งาน • llama-swap v(.+?) • โหลดอยู่ (\d+) โมเดล( \(รวม Strata\))? • มี ([\d,]+) โมเดลใน registry$/,
+      function (m) { return "Ready • llama-swap v" + m[1] + " • " + m[2] + " loaded" + (m[3] ? " (including Strata)" : "") + " • " + m[4] + " models in the registry"; }],
     [/^ค่าเริ่มต้น (.+?) · สูงสุดของโมเดล (.+?) · flags: (.+)$/,
       function (m) { return "Default " + m[1] + " · model max " + m[2] + " · flags: " + m[3]; }],
     [/^ค่าเริ่มต้น (.+?) · สูงสุดของโมเดล (.+?) · แก้ไขจากค่าเริ่มต้น \(ยังไม่บันทึก\)$/,

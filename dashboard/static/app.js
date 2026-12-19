@@ -1925,9 +1925,9 @@
     if (diskInfo) {
       const freeTxt = fmtStrataGb(diskInfo.freeGb);
       const afterGb = Math.max(0, diskInfo.freeGb - (Number(sizeGb) || 0));
-      detail = `พื้นที่ดิสก์ว่าง ${freeTxt} · ต้องใช้ ${sizeTxt} · เหลือหลังดาวน์โหลดประมาณ ${fmtStrataGb(afterGb)}\nติดตั้งผ่าน ~/.local/bin/strata (ไม่ใช้ sudo) — เมื่อเสร็จจะสร้าง run config และแสดงโมเดลในตาราง Models`;
+      detail = `ว่าง ${freeTxt} · ต้องใช้ ${sizeTxt} · เหลือ ~${fmtStrataGb(afterGb)}\nติดตั้งผ่าน ~/.local/bin/strata (ไม่ใช้ sudo) — พร้อมใช้ใน Models ทันที`;
     } else {
-      detail = `ต้องใช้พื้นที่ประมาณ ${sizeTxt}\nติดตั้งผ่าน ~/.local/bin/strata (ไม่ใช้ sudo) — เมื่อเสร็จจะสร้าง run config และแสดงโมเดลในตาราง Models`;
+      detail = `ต้องใช้ ${sizeTxt}\nติดตั้งผ่าน ~/.local/bin/strata (ไม่ใช้ sudo) — พร้อมใช้ใน Models ทันที`;
     }
     const ok = await uiConfirm({
       title: `ดาวน์โหลด ${m.display_name || m.name || m.key}?`,

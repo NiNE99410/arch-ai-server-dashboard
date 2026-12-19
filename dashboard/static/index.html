@@ -137,7 +137,7 @@
       <article class="panel span-8 preset-panel">
         <div class="panel-head wrap">
           <div>
-            <h2>Quick Switch <span class="help-tip" title="กดปุ่มเดียว — llama-swap โหลดโมเดลและตั้ง Temperature ให้อัตโนมัติ (โหลดทีละโมเดล คืน VRAM เมื่อสลับ)">?</span></h2>
+            <h2>Quick Switch <span class="help-tip" title="กดปุ่มเดียว — โหลดโมเดลและตั้ง Temperature อัตโนมัติ">?</span></h2>
           </div>
           <button id="presetManageBtn" class="btn ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg> จัดการ presets</button>
         </div>
@@ -302,7 +302,7 @@
   <section id="tab-models" class="tab-panel">
     <div class="panel">
       <div class="panel-head wrap">
-        <h2>Models <span id="modelsCount" class="muted mono"></span> <span class="help-tip" title="llama-swap โหลดโมเดลอัตโนมัติเมื่อมี request แรก (หนึ่งโมเดลต่อครั้ง) • ปุ่ม Load ตั้งค่า context/GPU layers/flash/KV cache/ประมาณการ VRAM ได้ทันที • ปุ่มตั้งค่า (sliders) ตั้งค่าทุกอย่างต่อโมเดลทั้งการโหลด (context/flags) และ Thinking/Sampling (มีผลกับแชทในแดชบอร์ด) • ลบได้เฉพาะไฟล์ GGUF ปกติ ไม่ลบ symlink/Ollama blob">?</span></h2>
+        <h2>Models <span id="modelsCount" class="muted mono"></span> <span class="help-tip" title="Load ตั้งค่าการโหลด/ประมาณ VRAM • ปุ่ม sliders แก้ค่าต่อโมเดล • ลบได้เฉพาะไฟล์ GGUF ปกติ">?</span></h2>
         <div class="toolbar">
           <input id="modelSearch" class="input" type="search" placeholder="ค้นหาโมเดล…">
           <select id="modelType" class="input">
@@ -721,7 +721,7 @@
                 <button class="btn ghost small" id="imgSourceClear" type="button">เอารูปออก</button>
               </div>
             </div>
-            <p class="hint">ตอนแนบรูป ระบบจะแก้จากรูปเดิมด้วย img2img ตามค่า Denoise ด้านล่าง (ยิ่งต่ำยิ่งคงรูปเดิมมาก) — ใส่ prompt ให้ชัดว่าอะไรเปลี่ยน/อะไรคงเดิม เช่น “เปลี่ยนร่มเป็นสีน้ำเงิน พื้นหลังถนนฝนตก ตัวหุ่นคงเดิม” · โหมด SDXL แนะนำ prompt ภาษาอังกฤษ (CLIP ไม่ถนัดภาษาไทย) ส่วน FLUX.3 ใส่ไทยได้ดี</p>
+            <p class="hint">แนบรูปต้นฉบับเพื่อแก้ด้วย img2img ตามค่า Denoise (ยิ่งต่ำยิ่งคงรูปเดิม)</p>
           </div>
 
           <label class="field">
@@ -808,7 +808,7 @@
       <div class="panel-head wrap">
         <div>
           <h2 id="hfSearchTitle">ค้นหาโมเดล LLM จาก Hugging Face</h2>
-          <p class="hint" id="hfSearchHint">กรองเฉพาะไฟล์ .gguf • แสดงขนาดและความเข้ากันได้กับ VRAM 12 GB • แนะนำ Q4_K_M</p>
+          <p class="hint" id="hfSearchHint">เฉพาะไฟล์ .gguf • เช็คขนาดเทียบ VRAM 12 GB</p>
         </div>
         <div class="seg" id="hfKind">
           <button class="seg-btn active" data-kind="model" type="button">LLM (.gguf)</button>
@@ -842,7 +842,7 @@
     <div id="dlPaneStrata" class="dl-pane hidden">
       <div class="panel" id="strataCatalogPanel">
         <div class="panel-head wrap">
-          <h2>Strata Models <span id="strataCatalogCount" class="muted mono"></span> <span class="help-tip" title="แคตตาล็อกโมเดล Strata — ดาวน์โหลดและติดตั้งผ่าน strata install โดยไม่ใช้ sudo • โมเดลที่ติดตั้งแล้วจะแสดงในตาราง Models ด้านบนและโหลดผ่าน Strata ได้">?</span></h2>
+          <h2>Strata Models <span id="strataCatalogCount" class="muted mono"></span> <span class="help-tip" title="แคตตาล็อก Strata — ติดตั้งผ่าน strata install (ไม่ใช้ sudo)">?</span></h2>
           <div class="toolbar">
             <span id="strataCatalogDisk" class="pill mono">—</span>
             <button class="btn ghost" id="strataCatalogRefresh" type="button">Refresh</button>
@@ -882,7 +882,7 @@
           <div id="strataInstallError" class="hint warn-text hidden"></div>
           <pre id="strataInstallLog" class="logbox small"></pre>
         </div>
-        <p class="hint">ดาวน์โหลดผ่าน ~/.local/bin/strata (ไม่ใช้ sudo) — เมื่อติดตั้งเสร็จ ระบบจะสร้าง run config ให้โมเดลปรากฏในตาราง Models และโหลดผ่าน Strata ได้ทันที</p>
+        <p class="hint">ติดตั้งผ่าน ~/.local/bin/strata (ไม่ใช้ sudo) — พร้อมใช้ใน Models ทันที</p>
       </div>
     </div>
 
@@ -891,7 +891,7 @@
       <div class="panel-head wrap">
         <div>
           <h2>ดาวน์โหลดด้วย URL</h2>
-          <p class="hint">วาง URL ไฟล์โมเดลจาก Hugging Face หรือจากที่อื่นได้เลย — เลือกชนิดปลายทางให้ตรงกับไฟล์ ไฟล์จะลงโฟลเดอร์ที่ถูกต้องของ ComfyUI</p>
+          <p class="hint">วาง URL ไฟล์โมเดล — เลือกชนิดให้ตรงไฟล์</p>
         </div>
       </div>
       <div class="hf-search">
@@ -915,7 +915,7 @@
       <div class="panel-head jobs-head">
         <div class="jobs-title">
           <h2>งานดาวน์โหลด <span id="hfJobsCount" class="muted mono"></span></h2>
-          <p class="hint">อัปเดตอัตโนมัติทุก 2 วินาที • ดาวน์โหลดทำงานต่อแม้ปิดหน้าเว็บ</p>
+          <p class="hint">อัปเดตอัตโนมัติทุก 2 วินาที</p>
         </div>
         <div class="toolbar">
           <button id="hfJobsRefresh" class="btn ghost small" type="button">Refresh</button>
@@ -923,7 +923,7 @@
         </div>
       </div>
       <div id="hfJobs" class="downloads-list"><p class="muted">ยังไม่มีงานดาวน์โหลด</p></div>
-      <p class="hint">ดาวน์โหลดทำงานเบื้องหลังต่อแม้ปิดหน้าเว็บ • รองรับ resume จากไฟล์ .part • LLM วางใน ~/.lmstudio/models/&lt;publisher&gt;/&lt;repo&gt;/ • Checkpoint ลง ComfyUI/models/checkpoints/ • UNET/Text Encoder/VAE/LoRA ลงโฟลเดอร์ของมันเองใน ComfyUI/models/</p>
+      <p class="hint">ทำงานต่อแม้ปิดหน้าเว็บ • รองรับ resume (.part) • LLM → ~/.lmstudio/models/ • รูปภาพ → ComfyUI/models/</p>
     </div>
   </section>
 
@@ -933,7 +933,7 @@
       <div class="panel-head wrap">
         <div>
           <h2>Terminal <span id="termStatus" class="badge down">ยังไม่เชื่อมต่อ</span></h2>
-          <p class="hint">เชลล์ของเครื่องนี้ผ่านเว็บ — ต้องเข้าสู่ระบบก่อนเท่านั้น และเปิดได้สูงสุด 3 เชสชันพร้อมกัน (หลาย tab แยกอิสระต่อกัน)</p>
+          <p class="hint">เชลล์ของเครื่องนี้ผ่านเว็บ — ต้องเข้าสู่ระบบ และเปิดได้สูงสุด 3 เซสชัน</p>
         </div>
         <div class="toolbar">
           <button class="btn" id="termNewTab" type="button">＋ Tab ใหม่</button>
@@ -952,7 +952,7 @@
   <section id="tab-api" class="tab-panel">
     <div class="panel">
       <div class="panel-head wrap">
-        <h2>API gateway <span class="help-tip" title="เรียก llama.cpp (llama-swap) ผ่านแดชบอร์ดเพื่อวัด token, ความเร็ว, TTFT และเวลาโหลดโมเดลแบบเดียวกับ cloud provider — llama-swap ฟังที่พอร์ต 1234 (OpenAI-compatible) และแดชบอร์ดใช้เป็น backend; ระบบจะนับ usage ก็ต่อเมื่อ client เรียกผ่าน URL ด้านบนนี้เท่านั้น (native LM Studio API เดิมถูกยกเลิกแล้ว)">?</span></h2>
+        <h2>API gateway <span class="help-tip" title="เรียก llama-swap (OpenAI-compatible :1234) ผ่านแดชบอร์ดเพื่อวัด token, ความเร็ว, TTFT และเวลาโหลด — นับ usage เมื่อเรียกผ่าน URL ด้านบนเท่านั้น">?</span></h2>
         <div class="toolbar">
           <label class="switch"><input id="apiEnabled" type="checkbox"> <span>Enabled</span></label>
           <label class="switch"><input id="apiRequireKey" type="checkbox"> <span>Require API key</span></label>
@@ -1064,7 +1064,7 @@
       <div class="panel-head"><h2>Quick start</h2></div>
       <h3>OpenAI-compatible (curl)</h3>
       <pre id="apiExampleOpenai" class="logbox small"></pre>
-      <p class="hint">llama-swap โหลดโมเดลอัตโนมัติเมื่อเรียก <code>/v1/chat/completions</code> • ถ้าเปิด Require API key ให้ใส่ <code>Authorization: Bearer lmsd_…</code> • endpoint แบบ native ของ LM Studio เดิมถูกยกเลิกแล้ว (คืน 410)</p>
+      <p class="hint">llama-swap โหลดโมเดลอัตโนมัติเมื่อเรียก <code>/v1/chat/completions</code> • ถ้าเปิด Require API key ให้ใส่ <code>Authorization: Bearer lmsd_…</code> • native API เดิมถูกยกเลิก (410)</p>
     </div>
   </section>
 
@@ -1238,8 +1238,8 @@
         </div>
         <details class="adv">
           <summary>?</summary>
-          <p class="muted">component เสริมทั้งหมดเป็น optional (ปิดไว้เป็นค่าเริ่มต้น) — รัน install.sh ซ้ำด้วย flag ที่ต้องการเพื่อเพิ่มได้โดยไม่ลบข้อมูลเดิม; OpenRGB ไม่ได้ติดตั้งจะซ่อนการ์ด RGB ในหน้าเว็บ และ Strata ใช้พอร์ตแยก (ค่าเริ่มต้น 8080) โดยไม่โหลดโมเดลอัตโนมัติ</p>
-          <p class="muted">ค่าที่รองรับ: <code>--with-openwebui</code>, <code>--with-comfyui</code>, <code>--with-openrgb</code>, <code>--with-strata</code> และ <code>--without-*</code> เพื่อปิด</p>
+          <p class="muted">component เสริมเป็น optional (ค่าเริ่มต้นปิด) — รัน install.sh ซ้ำด้วย flag ที่ต้องการเพื่อเพิ่มโดยไม่ลบข้อมูลเดิม</p>
+          <p class="muted">ค่าที่รองรับ: <code>--with-openwebui</code> <code>--with-comfyui</code> <code>--with-openrgb</code> <code>--with-strata</code> · <code>--without-*</code> เพื่อปิด</p>
         </details>
       </article>
     </div>
@@ -1273,7 +1273,7 @@
             <button id="secChangePwBtn" class="btn" type="button">เปลี่ยนรหัสผ่าน</button>
           </div>
           <p class="hint" id="secPwMsg"></p>
-          <p class="hint">เปลี่ยนแล้วเซสชันเดิมทุกเครื่องถูกยกเลิกทันที (เครื่องนี้จะได้เซสชันใหม่ให้เลย) และรหัสใหม่ถูกเขียนลง <code>dashboard/.env</code> (สิทธิ์ 0600)</p>
+          <p class="hint">เปลี่ยนแล้วเซสชันเดิมทุกเครื่องถูกยกเลิกทันที • รหัสใหม่เขียนลง <code>dashboard/.env</code> (0600)</p>
         </div>
         <div>
           <h3>Two-Factor Authentication (2FA)</h3>
@@ -1288,7 +1288,7 @@
             </div>
           </div>
           <div id="totpSetupBox" class="hidden">
-            <p class="hint">เพิ่มบัญชีในแอป Authenticator (Google/Microsoft/FreeOTP ฯลฯ) ด้วย secret นี้ แล้วกรอกรหัส 6 หลักจากแอปด้านล่าง:</p>
+            <p class="hint">เพิ่มบัญชีในแอป Authenticator ด้วย secret นี้ แล้วกรอกรหัส 6 หลัก:</p>
             <div class="row2">
               <label class="field">
                 <span>Secret (manual entry)</span>
@@ -1339,14 +1339,14 @@
       </div>
       <div class="settings-grid">
         <div>
-          <p class="hint">llama-swap (CUDA llama.cpp) ฟังที่ <code>0.0.0.0:1234</code> และสลับโมเดลทีละตัวเพื่อคืน VRAM • config/registry ถูกสร้างจากตัวสแกน GGUF อัตโนมัติ (read-only)</p>
+          <p class="hint">llama-swap (CUDA llama.cpp) ฟังที่ <code>0.0.0.0:1234</code> • โหลดทีละโมเดลและคืน VRAM • config สร้างอัตโนมัติจาก GGUF (read-only)</p>
           <div class="quick">
             <button id="lmResyncBtn" class="btn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg> Rescan / Resync โมเดล</button>
             <button id="restartLmBtn" class="btn danger" type="button">Restart llama-swap</button>
             <button id="reloadLmSettings" class="btn ghost small" type="button">โหลดใหม่</button>
           </div>
           <p class="hint" id="lmConfigPath"></p>
-          <p class="hint">Rescan จะสแกน <code>~/.lmstudio/models</code> แล้วอัปเดต config/registry (ไม่แตะไฟล์โมเดล) • ต้องมีสิทธิ์ sudoers จาก install-llama-swap-root.sh สำหรับ system service</p>
+          <p class="hint">Rescan สแกน <code>~/.lmstudio/models</code> แล้วอัปเดต config (ไม่แตะไฟล์โมเดล) • ต้องมี sudoers จาก install-llama-swap-root.sh</p>
         </div>
         <div>
           <h3>llama-swap info JSON</h3>
@@ -1435,7 +1435,7 @@
         <h2>Backup / Restore</h2>
         <span id="backupStatus" class="badge">—</span>
       </div>
-      <p class="muted">สำรอง Quick Presets, API Gateway Keys, การตั้งค่าต่อโมเดลทั้งหมด, ข้อมูล llama-swap, idle และ benchmark เป็นไฟล์ .json (config ที่ระบบสร้างจะถูกข้าม)</p>
+      <p class="muted">สำรอง presets, API keys, ค่าต่อโมเดล, idle และ benchmark เป็นไฟล์ .json</p>
       <div class="quick">
         <button id="backupExport" class="btn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg> Export .json</button>
         <label class="btn ghost" for="backupImport"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> Import .json</label>
@@ -1449,13 +1449,13 @@
         <h2>Config Backup / Restore (.zip)</h2>
         <span id="configBackupStatus" class="badge">—</span>
       </div>
-      <p class="muted">รวม Presets, ชื่อ API key, per-model configs, idle/benchmarks และ gateway switches เป็นไฟล์ .zip ก้อนเดียว — ไม่มี token หรือ hash ของคีย์อยู่ภายใน</p>
+      <p class="muted">รวม presets, ชื่อ API key, per-model configs, idle/benchmarks และ gateway switches เป็น .zip เดียว (ไม่มี token/hash)</p>
       <div class="quick">
         <button id="configBackupExport" class="btn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg> Backup config .zip</button>
         <label class="btn ghost" for="configBackupImport"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> Restore config .zip</label>
         <input id="configBackupImport" type="file" accept="application/zip,.zip" class="hidden">
       </div>
-      <p class="hint">Restore จะเขียนทับ presets/model settings/benchmarks และคืนชื่อ API key ให้คีย์เดิมที่ id ตรงกัน (คีย์และ token เดิมไม่ถูกเปลี่ยน) — เก็บไฟล์ zip ไว้ในที่ปลอดภัย</p>
+      <p class="hint">Restore เขียนทับ presets/model settings/benchmarks — คีย์และ token เดิมไม่เปลี่ยน</p>
     </div>
 
     <div class="panel">
@@ -1463,7 +1463,7 @@
         <h2>Disk &amp; Cache</h2>
         <span id="diskCacheStatus" class="badge">—</span>
       </div>
-      <p class="muted">พื้นที่ดิสก์รวมและขนาดข้อมูลแต่ละส่วน — ปุ่มเคลียร์จะลบเฉพาะแคช Python (<code>__pycache__</code>), ไฟล์ <code>.part</code> ที่ค้างเกินกำหนด และไฟล์ <code>.tmp</code> เก่าใน state เท่านั้น (ไม่แตะโมเดล รูปภาพ presets หรือ API keys)</p>
+      <p class="muted">พื้นที่ดิสก์รวมและขนาดข้อมูล — ปุ่มเคลียร์ลบเฉพาะ <code>__pycache__</code>, <code>.part</code> ที่ค้าง, <code>.tmp</code> เก่า (ไม่แตะโมเดล/รูปภาพ/presets/API keys)</p>
       <div class="kv"><span>Disk / total</span><b id="diskOverviewTotal" class="mono">—</b></div>
       <div class="kv"><span>Used / Free</span><b id="diskOverviewUsage" class="mono">—</b></div>
       <div class="kv"><span>Models on disk</span><b id="diskOverviewModels" class="mono">—</b></div>
@@ -1734,7 +1734,7 @@
         <div class="panel-head wrap">
           <div>
             <h2>Power — Reboot / Shutdown</h2>
-            <p class="hint">ปิด/รีบูตเครื่องนี้อย่างปลอดภัย — ต้องพิมพ์คำยืนยันและติ๊กยืนยัน แล้วยืนยันในหน้าต่าง (modal) อีกครั้ง • ต้องติดตั้ง sudoers จำกัดคำสั่งจาก installer ก่อน</p>
+            <p class="hint">ปิด/รีบูตอย่างปลอดภัย — พิมพ์คำยืนยัน ติ๊กยืนยัน แล้วยืนยันในหน้าต่างอีกครั้ง • ต้องมี sudoers จาก installer</p>
           </div>
         </div>
         <div class="row2">
@@ -1871,7 +1871,7 @@
       </div>
 
       <h3>ตั้งค่าการโหลดโมเดลนี้</h3>
-      <p class="hint">ค่าที่บันทึกไว้จะถูกเก็บแยกต่อโมเดลและเขียนลง config ของ llama-swap ก่อนโหลด (context/flags ใช้กับทุกช่องทาง รวมถึง Open WebUI/API ด้วย) — เปิดหน้าตั้งค่าโมเดลเพื่อแก้ค่าขั้นสูงทั้งหมดได้</p>
+      <p class="hint">บันทึกแยกต่อโมเดลและเขียนลง config ของ llama-swap ก่อนโหลด (มีผลทุกช่องทางรวม API)</p>
       <div class="row2">
         <label class="field">
           <span>Context length (ตัวเลือกสำเร็จรูป)</span>
@@ -2001,7 +2001,7 @@
         </div>
       </div>
 
-      <p class="hint">llama-swap จะเริ่ม <code>llama-server</code> และโหลดโมเดลให้อัตโนมัติเมื่อส่ง request แรก (ทดสอบด้วย chat completion ขนาดสั้น) — บันทึกค่าตั้งแต่โมเดลนี้ก่อนโหลด; ค่า context/flags จะถูกสร้างใหม่ทันที (โหลดได้ทีละโมเดลเพื่อคืน VRAM เมื่อสลับ)</p>
+      <p class="hint">llama-swap โหลดโมเดลอัตโนมัติเมื่อมี request แรก — บันทึกค่าก่อนโหลด (โหลดทีละโมเดลเพื่อคืน VRAM)</p>
       <div class="quick">
         <button id="loadOpenSettings" class="btn ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg> ตั้งค่าละเอียดทั้งหมด (b/ub/threads/cache ฯลฯ)…</button>
         <button id="loadResetDefaults" class="btn ghost small" type="button">↺ คืนค่าโหลดเริ่มต้น</button>
@@ -2061,7 +2061,7 @@
       </div>
 
       <div id="msGgufLoadSection">
-      <h3>การโหลดโมเดล <span class="help-tip" tabindex="0" aria-label="ตั้งค่า context, GPU layers, flash attention, KV cache ฯลฯ แยกต่อโมเดล — บันทึกแล้วระบบจะ resync config ของ llama-swap ให้ทันที (มีผลเมื่อโหลดโมเดลครั้งถัดไป ถ้าโหลดอยู่ให้ Unload แล้ว Load ใหม่)" title="ตั้งค่า context, GPU layers, flash attention, KV cache ฯลฯ แยกต่อโมเดล — บันทึกแล้วระบบจะ resync config ของ llama-swap ให้ทันที (มีผลเมื่อโหลดโมเดลครั้งถัดไป ถ้าโหลดอยู่ให้ Unload แล้ว Load ใหม่)">?</span></h3>
+      <h3>การโหลดโมเดล <span class="help-tip" tabindex="0" aria-label="ตั้งค่า context, GPU layers, flash, KV cache ต่อโมเดล — บันทึกแล้ว resync config ทันที" title="ตั้งค่า context, GPU layers, flash, KV cache ต่อโมเดล — บันทึกแล้ว resync config ทันที">?</span></h3>
       <div class="row2">
         <label class="field">
           <span>Context</span>
@@ -2315,7 +2315,7 @@
       <details class="adv">
         <summary>Operation fields อื่น ๆ / ค่าเฉพาะโมเดล (JSON)</summary>
         <textarea id="msRawOperation" class="input mono" rows="8" spellcheck="false"></textarea>
-        <p class="hint">ใช้สำหรับ key ที่ไม่มีในฟอร์ม เช่น <code>ext.virtualModel.customField.*</code> หรือ <code>llm.prediction.reasoning.parsing</code>. ค่าที่มีในฟอร์มด้านบนจะถูกใช้ทับ key เดียวกัน</p>
+        <p class="hint">key เสริมที่ไม่มีในฟอร์ม เช่น <code>ext.virtualModel.customField.*</code> — ค่าในฟอร์มด้านบนมาก่อน</p>
       </details>
 
       <details class="adv">
