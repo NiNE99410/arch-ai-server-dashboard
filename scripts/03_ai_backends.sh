@@ -3,13 +3,28 @@
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 COMPONENTS_ONLY="${COMPONENTS_ONLY:-0}"
+UNINSTALL_OLLAMA="${UNINSTALL_OLLAMA:-0}"
+UNINSTALL_OPENWEBUI="${UNINSTALL_OPENWEBUI:-0}"
+UNINSTALL_COMFYUI="${UNINSTALL_COMFYUI:-0}"
+UNINSTALL_OPENRGB="${UNINSTALL_OPENRGB:-0}"
+UNINSTALL_STRATA="${UNINSTALL_STRATA:-0}"
+UNINSTALL_ANY=0
+if [ "$UNINSTALL_OLLAMA" = "1" ] || [ "$UNINSTALL_OPENWEBUI" = "1" ] || \
+   [ "$UNINSTALL_COMFYUI" = "1" ] || [ "$UNINSTALL_OPENRGB" = "1" ] || \
+   [ "$UNINSTALL_STRATA" = "1" ]; then
+  UNINSTALL_ANY=1
+fi
 STRATA_ONLY_RUN=0
 if [ "$COMPONENTS_ONLY" = "1" ] && \
-   { [ "${INSTALL_STRATA:-0}" = "1" ] || [ "${STRATA_UPDATE:-0}" = "1" ]; } && \
+   { [ "${INSTALL_STRATA:-0}" = "1" ] || [ "${STRATA_UPDATE:-0}" = "1" ] || [ "$UNINSTALL_STRATA" = "1" ]; } && \
    [ "${INSTALL_OLLAMA:-0}" != "1" ] && \
    [ "${INSTALL_OPENWEBUI:-0}" != "1" ] && \
    [ "${INSTALL_COMFYUI:-0}" != "1" ] && \
-   [ "${INSTALL_OPENRGB:-0}" != "1" ]; then
+   [ "${INSTALL_OPENRGB:-0}" != "1" ] && \
+   [ "$UNINSTALL_OLLAMA" != "1" ] && \
+   [ "$UNINSTALL_OPENWEBUI" != "1" ] && \
+   [ "$UNINSTALL_COMFYUI" != "1" ] && \
+   [ "$UNINSTALL_OPENRGB" != "1" ]; then
   STRATA_ONLY_RUN=1
 fi
 if is_dry; then
@@ -30,7 +45,7 @@ LLAMA_SWAP_BIN="$INSTALL_DIR/bin/llama-swap"
 section "03 · ai backends (gpu=$GPU_VENDOR)"
 
 # --- models dir -----------------------------------------------------------
-if ! is_dry && [ ! -d "$MODELS_ROOT" ]; then
+if ! is_dry && [ "$UNINSTALL_ANY" != "1" ] && [ ! -d "$MODELS_ROOT" ]; then
   if [ "$(id -u)" -eq 0 ]; then
     install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 "$MODELS_ROOT"
   else
@@ -151,6 +166,33 @@ UPDATE_OPENWEBUI="${UPDATE_OPENWEBUI:-0}"
 UPDATE_COMFYUI="${UPDATE_COMFYUI:-0}"
 UPDATE_OPENRGB="${UPDATE_OPENRGB:-0}"
 STRATA_PORT="${STRATA_PORT:-8080}"
+
+# --- shared helpers (Strata) -------------------------------------------------
+export PATH="$TARGET_HOME/.local/bin:$PATH"
+run_as_target() {
+  if [ "$(id -u)" -eq 0 ] && [ "$TARGET_USER" != "$(id -un)" ]; then
+    run runuser -u "$TARGET_USER" -- "$@"
+  else
+    run "$@"
+  fi
+}
+STRATA_BIN="${STRATA_BIN:-$TARGET_HOME/.local/bin/strata}"
+case "$STRATA_BIN" in
+  "~"/*) STRATA_BIN="$TARGET_HOME/${STRATA_BIN#\~/}" ;;
+esac
+STRATA_INSTALLER_URL="${STRATA_INSTALLER_URL:-https://github.com/Niko1221/Strata/releases/latest/download/install.sh}"
+
+find_strata_bin() {
+  local cand
+  for cand in "$STRATA_BIN" "$TARGET_HOME/.local/bin/strata"; do
+    [ -n "$cand" ] || continue
+    if [ -x "$cand" ]; then printf '%s\n' "$cand"; return 0; fi
+  done
+  if have strata; then command -v strata; return 0; fi
+  return 1
+}
+
+if [ "$UNINSTALL_ANY" != "1" ]; then
 
 # --- Ollama (optional) ------------------------------------------------------
 section "ollama (optional)"
@@ -405,30 +447,6 @@ fi
 
 # --- Strata (optional backend, separate port) -------------------------------
 section "strata (optional backend, port=$STRATA_PORT)"
-export PATH="$TARGET_HOME/.local/bin:$PATH"
-run_as_target() {
-  if [ "$(id -u)" -eq 0 ] && [ "$TARGET_USER" != "$(id -un)" ]; then
-    run runuser -u "$TARGET_USER" -- "$@"
-  else
-    run "$@"
-  fi
-}
-STRATA_BIN="${STRATA_BIN:-$TARGET_HOME/.local/bin/strata}"
-case "$STRATA_BIN" in
-  "~"/*) STRATA_BIN="$TARGET_HOME/${STRATA_BIN#\~/}" ;;
-esac
-STRATA_INSTALLER_URL="${STRATA_INSTALLER_URL:-https://github.com/Niko1221/Strata/releases/latest/download/install.sh}"
-
-find_strata_bin() {
-  local cand
-  for cand in "$STRATA_BIN" "$TARGET_HOME/.local/bin/strata"; do
-    [ -n "$cand" ] || continue
-    if [ -x "$cand" ]; then printf '%s\n' "$cand"; return 0; fi
-  done
-  if have strata; then command -v strata; return 0; fi
-  return 1
-}
-
 STRATA_EXISTING="$(find_strata_bin || true)"
 if [ "$INSTALL_STRATA" != "1" ] && [ "$STRATA_UPDATE" != "1" ]; then
   if [ -n "$STRATA_EXISTING" ]; then
@@ -486,6 +504,122 @@ elif [ "$INSTALL_STRATA" = "1" ]; then
       ok "strata installed: $STRATA_NOW (port $STRATA_PORT; no models loaded)"
     else
       warn "Strata binary still missing — install manually from https://github.com/Niko1221/Strata"
+    fi
+  fi
+fi
+
+fi  # UNINSTALL_ANY != 1
+
+# --- uninstall optional components -------------------------------------------
+if [ "$UNINSTALL_ANY" = "1" ]; then
+  remove_pacman_pkg() {
+    local pkg="$1"
+    if is_dry; then
+      info "[dry-run] would remove package $pkg (pacman/AUR)"
+      return 0
+    fi
+    if have pacman && pacman -Q "$pkg" >/dev/null 2>&1; then
+      run pacman -R --noconfirm "$pkg" || warn "could not remove package: $pkg"
+    elif have "$pkg"; then
+      warn "$pkg binary is not owned by pacman — remove manually: $(command -v "$pkg")"
+    else
+      info "package not installed: $pkg"
+    fi
+  }
+  uninstall_user_systemctl() {
+    if ! have systemctl; then return 0; fi
+    if [ "$(id -u)" -eq 0 ] && [ "$TARGET_USER" != "$(id -un)" ]; then
+      runuser -u "$TARGET_USER" -- systemctl --user "$@" >/dev/null 2>&1 || true
+    else
+      systemctl --user "$@" >/dev/null 2>&1 || true
+    fi
+  }
+
+  if [ "$UNINSTALL_OLLAMA" = "1" ]; then
+    section "ollama (uninstall)"
+    if is_dry; then
+      info "[dry-run] would disable/stop ollama.service and remove ollama package (models kept)"
+    else
+      systemctl disable --now ollama.service >/dev/null 2>&1 || systemctl stop ollama.service >/dev/null 2>&1 || true
+      remove_pacman_pkg ollama
+      ok "Ollama removed (model files kept)"
+    fi
+  fi
+
+  if [ "$UNINSTALL_OPENWEBUI" = "1" ]; then
+    section "open webui (uninstall)"
+    if is_dry; then
+      info "[dry-run] would docker rm -f open-webui (data volume open-webui kept)"
+    elif have docker && docker inspect open-webui >/dev/null 2>&1; then
+      run docker rm -f open-webui
+      ok "open-webui container removed (data volume open-webui kept)"
+    else
+      info "open-webui container not found — nothing to remove"
+    fi
+  fi
+
+  if [ "$UNINSTALL_COMFYUI" = "1" ]; then
+    section "comfyui (uninstall)"
+    COMFYUI_DIR="${COMFYUI_DIR:-$TARGET_HOME/model local ai/ComfyUI}"
+    UNIT_DIR="$TARGET_HOME/.config/systemd/user"
+    UNIT_FILE="$UNIT_DIR/comfyui.service"
+    if is_dry; then
+      info "[dry-run] would disable/stop comfyui.service and remove $UNIT_FILE + $COMFYUI_DIR"
+    else
+      uninstall_user_systemctl disable --now comfyui.service
+      if [ -f "$UNIT_FILE" ]; then run rm -f -- "$UNIT_FILE"; fi
+      uninstall_user_systemctl daemon-reload
+      case "$COMFYUI_DIR" in
+        ""|"/"|"$TARGET_HOME") warn "refusing to remove unsafe ComfyUI directory: '$COMFYUI_DIR'" ;;
+        *)
+          if [ -d "$COMFYUI_DIR" ]; then
+            run rm -rf -- "$COMFYUI_DIR"
+            ok "ComfyUI removed: $COMFYUI_DIR"
+          else
+            info "ComfyUI directory not found: $COMFYUI_DIR"
+          fi ;;
+      esac
+    fi
+  fi
+
+  if [ "$UNINSTALL_OPENRGB" = "1" ]; then
+    section "openrgb (uninstall)"
+    RGB_UNIT_DIR="$TARGET_HOME/.config/systemd/user"
+    RGB_UNIT_FILE="$RGB_UNIT_DIR/rgb-off.service"
+    if is_dry; then
+      info "[dry-run] would disable rgb-off.service, remove $RGB_UNIT_FILE and remove openrgb package"
+    else
+      uninstall_user_systemctl disable --now rgb-off.service
+      if [ -f "$RGB_UNIT_FILE" ]; then run rm -f -- "$RGB_UNIT_FILE"; fi
+      uninstall_user_systemctl daemon-reload
+      remove_pacman_pkg openrgb
+      ok "OpenRGB removed (rgb-off.service removed)"
+    fi
+  fi
+
+  if [ "$UNINSTALL_STRATA" = "1" ]; then
+    section "strata (uninstall)"
+    if is_dry; then
+      info "[dry-run] would remove Strata CLI ($STRATA_BIN or ~/.local/bin/strata), $TARGET_HOME/.local/share/strata and $TARGET_HOME/.config/strata"
+      info "[dry-run] Dashboard stops only its managed Strata process; external Strata processes are never touched"
+    else
+      STRATA_FOUND="$(find_strata_bin || true)"
+      if [ -n "$STRATA_FOUND" ]; then
+        run_as_target rm -f -- "$STRATA_FOUND" || warn "could not remove $STRATA_FOUND"
+      else
+        info "Strata binary not found — skipping binary removal"
+      fi
+      for cand in "$TARGET_HOME/.local/bin/strata" "$STRATA_BIN"; do
+        [ -n "$cand" ] || continue
+        [ -f "$cand" ] || continue
+        run_as_target rm -f -- "$cand" || true
+      done
+      if [ -n "$TARGET_HOME" ] && [ "$TARGET_HOME" != "/" ]; then
+        for dir in "$TARGET_HOME/.local/share/strata" "$TARGET_HOME/.config/strata"; do
+          if [ -d "$dir" ]; then run_as_target rm -rf -- "$dir"; fi
+        done
+      fi
+      ok "Strata removed (external processes untouched)"
     fi
   fi
 fi

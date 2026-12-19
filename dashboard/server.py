@@ -8068,6 +8068,13 @@ _COMPONENT_UPDATE_FLAGS = {
     "openrgb": "UPDATE_OPENRGB",
     "strata": "STRATA_UPDATE",
 }
+_COMPONENT_UNINSTALL_FLAGS = {
+    "ollama": "UNINSTALL_OLLAMA",
+    "openwebui": "UNINSTALL_OPENWEBUI",
+    "comfyui": "UNINSTALL_COMFYUI",
+    "openrgb": "UNINSTALL_OPENRGB",
+    "strata": "UNINSTALL_STRATA",
+}
 _updates_cache = {"ts": 0.0, "latest": {}, "errors": {}}
 _updates_lock = threading.Lock()
 _COMPONENT_UPDATE_TTL = max(
@@ -8320,12 +8327,20 @@ def _component_job_env(component: str, dry_run: bool, action: str = "install") -
         "UPDATE_OPENWEBUI": "0",
         "UPDATE_COMFYUI": "0",
         "UPDATE_OPENRGB": "0",
+        "UNINSTALL_OLLAMA": "0",
+        "UNINSTALL_OPENWEBUI": "0",
+        "UNINSTALL_COMFYUI": "0",
+        "UNINSTALL_OPENRGB": "0",
+        "UNINSTALL_STRATA": "0",
     }
-    job_env[_COMPONENT_INSTALL_FLAGS[component]] = "1"
-    if action == "update":
-        job_env[_COMPONENT_UPDATE_FLAGS[component]] = "1"
-        if component == "strata":
-            job_env["STRATA_UPDATE"] = "1"
+    if action == "uninstall":
+        job_env[_COMPONENT_UNINSTALL_FLAGS[component]] = "1"
+    else:
+        job_env[_COMPONENT_INSTALL_FLAGS[component]] = "1"
+        if action == "update":
+            job_env[_COMPONENT_UPDATE_FLAGS[component]] = "1"
+            if component == "strata":
+                job_env["STRATA_UPDATE"] = "1"
     for key in (
         "OPENWEBUI_PORT",
         "OPENWEBUI_IMAGE",
@@ -8449,8 +8464,8 @@ def component_install_start(
             "error": "component must be one of: " + ", ".join(COMPONENT_IDS),
             "allowed": list(COMPONENT_IDS),
         }
-    if action not in ("install", "update"):
-        return 400, {"ok": False, "error": "action must be install or update"}
+    if action not in ("install", "update", "uninstall"):
+        return 400, {"ok": False, "error": "action must be install, update or uninstall"}
     script = os.path.join(INSTALL_ROOT, "scripts", "03_ai_backends.sh")
     if not os.path.isfile(script):
         return 500, {"ok": False, "error": f"ไม่พบสคริปต์ติดตั้ง: {script}"}
@@ -8461,7 +8476,7 @@ def component_install_start(
             "error": f"{COMPONENT_LABELS[component]} ติดตั้งแล้ว",
             "component": status,
         }
-    if action == "update" and not status.get("installed") and not dry_run:
+    if action in ("update", "uninstall") and not status.get("installed") and not dry_run:
         return 409, {
             "ok": False,
             "error": f"{COMPONENT_LABELS[component]} ยังไม่ได้ติดตั้ง",
@@ -8499,12 +8514,20 @@ def component_install_start(
                 _COMPONENT_JOBS.pop(old["id"], None)
             _COMPONENT_JOBS[job["id"]] = job
     if conflict is not None:
-        verb = "อัปเดต" if action == "update" else "ติดตั้ง"
+        verb = {"update": "อัปเดต", "uninstall": "ลบ"}.get(action, "ติดตั้ง")
         return 409, {
             "ok": False,
             "error": f"{COMPONENT_LABELS[component]} กำลัง{verb}อยู่",
             "job": _job_public(conflict),
         }
+    if action == "uninstall" and component == "strata" and not dry_run:
+        # Only stop the Dashboard-managed process; external Strata is untouched.
+        stopped = strata_stop_managed(reason="component-uninstall")
+        log_event(
+            "system",
+            f"component uninstall pre-stop strata job={job['id']} "
+            f"stopped={bool(stopped.get('stopped'))} external={bool(stopped.get('external'))}",
+        )
 
     job_env = _component_job_env(component, dry_run, action=action)
     sudo_stdin = None
@@ -8529,7 +8552,7 @@ def component_install_start(
             return 403, {
                 "ok": False,
                 "error": (
-                    "ต้องสิทธิ์ root สำหรับติดตั้งจริง — กรุณากรอกรหัส sudo "
+                    "ต้องสิทธิ์ root สำหรับจัดการคอมโพเนนต์จริง — กรุณากรอกรหัส sudo "
                     "หรือใช้โหมด dry-run"
                 ),
                 "needs_sudo_password": True,
@@ -8556,6 +8579,13 @@ def component_update_start(component: str, dry_run: bool = False, sudo_password=
     """Update an installed optional component (Ollama/Open WebUI/ComfyUI/OpenRGB/Strata)."""
     return component_install_start(
         component, dry_run=dry_run, action="update", sudo_password=sudo_password
+    )
+
+
+def component_uninstall_start(component: str, dry_run: bool = False, sudo_password=None):
+    """Uninstall an installed optional component; data volumes are preserved."""
+    return component_install_start(
+        component, dry_run=dry_run, action="uninstall", sudo_password=sudo_password
     )
 
 
@@ -12642,6 +12672,20 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
             code, payload = component_update_start(
+                component,
+                dry_run=body.get("dry_run") is True,
+                sudo_password=body.get("sudo_password"),
+            )
+            self.send_json(code, payload)
+        elif path in ("/api/components/uninstall", "/api/components/delete"):
+            component = str(body.get("component") or "").strip().lower()
+            if body.get("confirm") is not True:
+                self.send_json(
+                    400,
+                    {"ok": False, "error": "ต้องยืนยันก่อนลบ (confirm: true)"},
+                )
+                return
+            code, payload = component_uninstall_start(
                 component,
                 dry_run=body.get("dry_run") is True,
                 sudo_password=body.get("sudo_password"),
