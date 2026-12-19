@@ -75,6 +75,7 @@
     resetAi: { challenge: null, preview: null, busy: false, timer: null },
     deleteAi: { plan: null, busy: false },
     components: { loaded: false, busy: false, data: null, error: null, job: null, poll: null, updates: null, updatesBusy: false, updatesError: null, updatesCheckedAt: 0 },
+    strataFlow: { data: null, busy: false, error: null, loadedAt: 0 },
     apiBusy: false,
     usageBusy: false,
     estimateSeq: 0,
@@ -716,6 +717,27 @@
     if (!body) return;
     if (title) title.textContent = which === "comfyui" ? "ComfyUI" : "Ollama";
 
+    if (state.components.loaded && !componentInstalled("ollama") && !componentInstalled("comfyui")) {
+      setBadge($("serviceStatus"), "ไม่มี service", "warn");
+      const sig = "missing|ollama|comfyui";
+      if (state.signatures.service === sig) return;
+      state.signatures.service = sig;
+      body.textContent = "";
+      const p = document.createElement("p");
+      p.className = "muted";
+      p.textContent = "ยังไม่ได้ติดตั้ง Ollama หรือ ComfyUI";
+      const q = document.createElement("div");
+      q.className = "quick";
+      const cta = document.createElement("button");
+      cta.className = "btn ghost small";
+      cta.type = "button";
+      cta.dataset.openComponents = "";
+      cta.textContent = "ติดตั้งคอมโพเนนต์";
+      q.appendChild(cta);
+      body.append(p, q);
+      return;
+    }
+
     if (which === "comfyui") {
       const c = await loadComfyStatus();
       const models = c.models || [];
@@ -1305,6 +1327,7 @@
     fill($("chatModel"));
     fill($("chatModelQuick"));
     fill($("presetModel"), { allowEmpty: true });
+    renderStrataFlow();
     updateChatEmptyModel();
   }
 
@@ -6421,6 +6444,7 @@
     const ollama = componentInstalled("ollama");
     const comfyui = componentInstalled("comfyui");
     const openrgb = componentInstalled("openrgb");
+    const openwebui = componentInstalled("openwebui");
 
     const ollamaBtn = document.querySelector('#serviceSwitch [data-service="ollama"]');
     if (ollamaBtn) ollamaBtn.classList.toggle("hidden", !ollama);
@@ -6428,6 +6452,11 @@
     if (comfyBtn) comfyBtn.classList.toggle("hidden", !comfyui);
 
     setHiddenById("comfyStatusBlock", !comfyui);
+    setHiddenById("imgLegacyWrap", !comfyui);
+    setHiddenById("imgMissingComfy", comfyui);
+    setHiddenById("imgMissingOwui", openwebui);
+    const mediaPanel = $("mediaInstallPanel");
+    if (mediaPanel) mediaPanel.classList.toggle("hidden", comfyui && openwebui);
     for (const id of ["comfyStartBtn", "comfyStopBtn", "restartComfyBtn", "comfyFreeBtn", "imgComfyStartBtn", "imgComfyStopBtn"]) {
       setHiddenById(id, !comfyui);
     }
@@ -6439,9 +6468,9 @@
         .map((b) => b.dataset.service);
       if (!avail.length) {
         seg.classList.add("hidden");
-        const body = $("serviceBody");
-        if (body) body.innerHTML = '<p class="muted">ยังไม่ได้ติดตั้ง Ollama หรือ ComfyUI</p>';
         setBadge($("serviceStatus"), "ไม่มี service", "warn");
+        state.signatures.service = "";
+        renderService();
       } else {
         seg.classList.remove("hidden");
         if (!avail.includes(state.service)) {
@@ -6458,6 +6487,7 @@
     } else {
       setHiddenById("rgbPanel", true);
     }
+    setHiddenById("rgbMissingHint", openrgb);
     applyOpenWebuiVisibility();
   }
 
@@ -6471,6 +6501,7 @@
       state.components.error = null;
       applyComponentsVisibility();
       renderComponentsPanel();
+      loadStrataFlow(false);
       return res;
     } catch (e) {
       state.components.error = e.message;
@@ -6495,6 +6526,7 @@
     const job = state.components.job;
     const updates = state.components.updates || null;
     const updatesBusy = !!state.components.updatesBusy;
+    const jobActive = !!(job && ["queued", "running"].includes(job.status));
     let installedCount = 0;
     for (const cid of COMPONENT_IDS) {
       const info = data[cid] || {};
@@ -6504,19 +6536,26 @@
       const meta = $(`componentMeta-${cid}`);
       const btn = $(`componentInstall-${cid}`);
       const updateBtn = $(`componentUpdate-${cid}`);
-      const updating = !!job && job.component === cid && ["queued", "running"].includes(job.status) && job.action === "update";
-      const installing = !!job && job.component === cid && ["queued", "running"].includes(job.status);
-      const failed = !!job && job.component === cid && job.status === "error";
-      const busy = installing || updatesBusy;
+      const delBtn = $(`componentDelete-${cid}`);
+      const jobForComp = !!(job && job.component === cid);
+      const jobActiveForComp = jobForComp && ["queued", "running"].includes(job.status);
+      const updating = jobActiveForComp && job.action === "update";
+      const uninstalling = jobActiveForComp && job.action === "uninstall";
+      const installing = jobActiveForComp && !updating && !uninstalling;
+      const failed = jobForComp && job.status === "error";
+      const busy = jobActive || updatesBusy;
       if (info.installed) installedCount++;
-      if (installing) setBadge(badge, updating ? "กำลังอัปเดต…" : "กำลังติดตั้ง…", "warn");
+      if (uninstalling) setBadge(badge, "กำลังลบ…", "warn");
+      else if (updating) setBadge(badge, "กำลังอัปเดต…", "warn");
+      else if (installing) setBadge(badge, "กำลังติดตั้ง…", "warn");
       else if (failed && !info.installed) setBadge(badge, "ผิดพลาด", "down");
+      else if (failed && job.action === "uninstall") setBadge(badge, "ลบไม่สำเร็จ", "down");
       else setBadge(badge, info.installed ? "ติดตั้งแล้ว" : "ยังไม่ได้ติดตั้ง", info.installed ? "up" : "warn");
       if (updateBadge) {
         let show = false;
         let label = "";
         let cls = "";
-        if (up && info.installed && !installing) {
+        if (up && info.installed && !jobActiveForComp) {
           if (up.status === "update_available") { show = true; label = "มีอัปเดต"; cls = "warn"; }
           else if (up.status === "up_to_date") { show = true; label = "ล่าสุดแล้ว"; cls = "up"; }
           else if (up.status === "unknown" || state.components.updatesError) { show = true; label = "ไม่ทราบเวอร์ชัน"; cls = "warn"; }
@@ -6542,21 +6581,26 @@
         meta.textContent = bits.join(" · ");
       }
       if (btn) {
-        btn.classList.toggle("hidden", !!info.installed || installing);
+        btn.classList.toggle("hidden", !!info.installed || jobActiveForComp);
         btn.disabled = busy;
       }
       if (updateBtn) {
-        const canUpdate = !!info.installed && !installing && !!up && !!up.update_available;
+        const canUpdate = !!info.installed && !jobActiveForComp && !!up && !!up.update_available;
         updateBtn.classList.toggle("hidden", !canUpdate);
         updateBtn.disabled = !canUpdate || busy;
+      }
+      if (delBtn) {
+        delBtn.classList.toggle("hidden", !info.installed);
+        delBtn.disabled = busy;
       }
     }
     setBadge($("componentsStatusBadge"), `${installedCount}/${COMPONENT_IDS.length} ติดตั้งแล้ว`, installedCount === COMPONENT_IDS.length ? "up" : "warn");
     const checkBtn = $("componentsCheckUpdatesBtn");
     if (checkBtn) {
-      checkBtn.disabled = updatesBusy;
+      checkBtn.disabled = updatesBusy || jobActive;
       checkBtn.textContent = updatesBusy ? "กำลังเช็คอัปเดต…" : "เช็คอัปเดต";
     }
+    renderStrataFlow();
   }
 
   async function loadComponentUpdates(refresh = false) {
@@ -6589,7 +6633,8 @@
     const box = $("componentsJobBox");
     if (!box || !job) return;
     box.classList.remove("hidden");
-    $("componentsJobName").textContent = `${job.name || job.component || "—"}${job.action === "update" ? " (update)" : ""}`;
+    const actionTag = job.action === "update" ? " (update)" : job.action === "uninstall" ? " (uninstall)" : "";
+    $("componentsJobName").textContent = `${job.name || job.component || "—"}${actionTag}`;
     const cls = job.status === "done" ? "up" : job.status === "error" ? "down" : "warn";
     setBadge($("componentsJobStatus"), `${job.status}${job.dry_run ? " · dry-run" : ""}`, cls);
     const pre = $("componentsJobLog");
@@ -6612,8 +6657,8 @@
           state.components.poll = setTimeout(tick, 1500);
           return;
         }
-        await Promise.all([loadComponents(true), loadInstallStatus(), loadComponentUpdates(true)]);
-        const verb = job.action === "update" ? "อัปเดต" : "ติดตั้ง";
+        await Promise.all([loadComponents(true), loadInstallStatus(), loadComponentUpdates(true), loadStrataFlow(true)]);
+        const verb = job.action === "update" ? "อัปเดต" : job.action === "uninstall" ? "ลบ" : "ติดตั้ง";
         toast(
           job.status === "done"
             ? `${verb} ${job.name} เสร็จ${job.dry_run ? " (dry-run)" : ""}`
@@ -6723,6 +6768,280 @@
       toast(`เริ่มอัปเดต ${label}${dry ? " (dry-run)" : ""}…`);
     } catch (e) {
       toast(`เริ่มอัปเดตไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function startComponentUninstall(cid) {
+    const info = componentInfo(cid) || {};
+    const isStrata = cid === "strata";
+    const label = isStrata ? "Strata Terminal" : (info.name || cid);
+    const dry = !!($("componentsDryRun") && $("componentsDryRun").checked);
+    const describe = {
+      ollama: "ปิด/ลบ service และแพ็กเกจ Ollama — ไฟล์โมเดลจะถูกเก็บไว้",
+      openwebui: "ลบ container open-webui — volume ข้อมูล open-webui จะถูกเก็บไว้",
+      comfyui: "ปิด service และลบโฟลเดอร์ ComfyUI (COMFYUI_DIR) รวมถึง unit ของผู้ใช้",
+      openrgb: "ปิด service และลบแพ็กเกจ OpenRGB (การ์ด RGB จะถูกซ่อนในหน้าเว็บ)",
+      strata: "ลบ Strata CLI และโฟลเดอร์ข้อมูล/config ของ Strata — หยุดเฉพาะโปรเซสที่ Dashboard ดูแล",
+    };
+    const ok = await uiConfirm({
+      title: `ลบ ${label}?`,
+      message: dry
+        ? "โหมด dry-run: ตรวจสอบคำสั่งลบและแสดงผล โดยไม่เปลี่ยนเครื่อง"
+        : (describe[cid] || "ถอนการติดตั้งคอมโพเนนต์นี้ออกจากเครื่อง"),
+      detail: dry || isStrata
+        ? undefined
+        : "ต้องมีสิทธิ์ root — ระบบจะขอรหัส sudo ครั้งเดียวหากไม่ได้ตั้ง sudo แบบไม่ถามรหัสผ่าน",
+      confirmText: dry ? "เริ่ม dry-run" : "ลบ",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const res = await componentApiWithSudo("/api/components/uninstall", {
+        component: cid,
+        confirm: true,
+        dry_run: dry,
+      });
+      if (!res) return;
+      state.components.job = res.job;
+      renderComponentsJob(res.job);
+      renderComponentsPanel();
+      pollComponentJob(res.job.id);
+      toast(`เริ่มลบ ${label}${dry ? " (dry-run)" : ""}…`);
+    } catch (e) {
+      toast(`เริ่มลบไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  // ------------------------------------------------------- Strata setup flow
+  function strataFlowInfo() {
+    const comp = componentInfo("strata");
+    const live = state.strataFlow.data;
+    if (!comp && !live) return {};
+    return { ...(comp || {}), ...(live || {}) };
+  }
+
+  function renderStrataModelSelect(installed, jobActive) {
+    const sel = $("strataModelSelect");
+    if (!sel) return;
+    const prev = sel.value;
+    const llms = (state.models || []).filter((m) => m.type !== "embedding");
+    sel.textContent = "";
+    if (!llms.length) {
+      const o = document.createElement("option");
+      o.value = "";
+      o.textContent = "ยังไม่มีโมเดลใน registry";
+      sel.appendChild(o);
+      sel.disabled = true;
+      return;
+    }
+    const loaded = llms.filter((m) => (m.loaded_instances || []).length);
+    const rest = llms.filter((m) => !(m.loaded_instances || []).length);
+    const addGroup = (items, label) => {
+      if (!items.length) return;
+      const group = document.createElement("optgroup");
+      group.label = label;
+      for (const m of items) {
+        const opt = document.createElement("option");
+        opt.value = m.key;
+        opt.textContent = `${m.display_name || m.key}${m.quantization?.name ? ` · ${m.quantization.name}` : ""}`;
+        group.appendChild(opt);
+      }
+      sel.appendChild(group);
+    };
+    addGroup(loaded, "Loaded");
+    addGroup(rest, "Available (JIT load)");
+    const info = strataFlowInfo();
+    if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+    else if (info.model && [...sel.options].some((o) => o.value === info.model)) sel.value = info.model;
+    else if (loaded.length) sel.value = loaded[0].key;
+    else sel.value = rest[0].key;
+    sel.disabled = !installed || jobActive;
+  }
+
+  function renderStrataFlow() {
+    const badge = $("strataFlowBadge");
+    if (!badge) return;
+    const info = strataFlowInfo();
+    const hasInfo = !!state.components.loaded || !!state.strataFlow.data;
+    const meta = $("strataFlowMeta");
+    const errorEl = $("strataFlowError");
+    const installHint = $("strataInstallHint");
+    const installBtn = $("strataInstallBtn");
+    const loadHint = $("strataLoadHint");
+    const loadBtn = $("strataLoadBtn");
+    const stopBtn = $("strataStopBtn");
+    const job = state.components.job;
+    const jobForStrata = !!(job && job.component === "strata");
+    const jobActive = jobForStrata && ["queued", "running"].includes(job.status);
+    const jobFailed = jobForStrata && job.status === "error";
+    const busy = jobActive || !!state.components.busy || !!state.strataFlow.busy;
+
+    if (!hasInfo) {
+      setBadge(badge, "กำลังโหลด…", "warn");
+      if (meta) meta.textContent = "กำลังโหลดสถานะ Strata…";
+      if (errorEl) { errorEl.textContent = ""; errorEl.classList.add("hidden"); }
+      if (installHint) installHint.textContent = "กำลังตรวจสอบสถานะ Strata…";
+      if (installBtn) installBtn.disabled = true;
+      if (loadHint) loadHint.textContent = "";
+      if (loadBtn) loadBtn.disabled = true;
+      if (stopBtn) stopBtn.classList.add("hidden");
+      renderStrataModelSelect(false, false);
+      return;
+    }
+
+    const installed = !!info.installed;
+    const running = !!info.running;
+    const external = !!info.external;
+    const managed = !!info.managed;
+
+    if (jobActive) {
+      const label = job.action === "uninstall" ? "กำลังลบ…" : job.action === "update" ? "กำลังอัปเดต…" : "กำลังติดตั้ง…";
+      setBadge(badge, label, "warn");
+    } else if (state.strataFlow.error) {
+      setBadge(badge, "โหลดไม่ได้", "down");
+    } else if (!installed) {
+      setBadge(badge, "ยังไม่ได้ติดตั้ง", "warn");
+    } else {
+      setBadge(badge, running ? "ทำงานอยู่" : "หยุดอยู่", running ? "up" : "warn");
+    }
+
+    if (meta) {
+      const bits = [];
+      if (info.version) bits.push(String(info.version));
+      if (info.state && !["stopped", "running"].includes(String(info.state))) bits.push(String(info.state));
+      if (info.port != null) bits.push(`port ${info.port}`);
+      if (info.url) bits.push(String(info.url));
+      if (info.fallback_port != null) bits.push(`fallback ${info.fallback_port}`);
+      if (info.pid != null) bits.push(`PID ${info.pid}`);
+      if (info.model) bits.push(`model ${info.model}`);
+      if (info.context_length != null) bits.push(`ctx ${fmtNum(info.context_length)}`);
+      if (external) bits.push("external");
+      else if (managed) bits.push("managed");
+      if (jobActive) bits.push(`job ${job.action || "install"} · ${job.status}${job.dry_run ? " · dry-run" : ""}`);
+      if (!bits.length) bits.push("~/.local/bin/strata");
+      meta.textContent = bits.join(" · ");
+    }
+
+    if (errorEl) {
+      const errBits = [];
+      if (state.strataFlow.error) errBits.push(state.strataFlow.error);
+      if (info.error) errBits.push(String(info.error));
+      if (info.profile_error) errBits.push(String(info.profile_error));
+      if (jobFailed) {
+        const tail = (job.output || []).slice(-3).join(" · ");
+        errBits.push(tail || "งานคอมโพเนนต์ไม่สำเร็จ");
+      }
+      const text = [...new Set(errBits.filter(Boolean))].join(" · ");
+      errorEl.textContent = text;
+      errorEl.classList.toggle("hidden", !text);
+    }
+
+    if (installHint) {
+      if (jobActive) installHint.textContent = "กำลังดำเนินการกับคอมโพเนนต์ Strata…";
+      else if (installed) installHint.textContent = "ติดตั้งแล้ว — เลือกโมเดลด้านล่างเพื่อโหลดผ่าน Strata";
+      else installHint.textContent = "ยังไม่ได้ติดตั้ง Strata — ติดตั้งเพื่อใช้ backend แยกพอร์ต";
+    }
+    if (installBtn) {
+      installBtn.classList.toggle("hidden", installed || jobActive);
+      installBtn.disabled = busy;
+    }
+    if (loadHint) {
+      if (!installed) loadHint.textContent = "ต้องติดตั้ง Strata ก่อนจึงจะโหลดโมเดลผ่าน Strata ได้";
+      else if (running) loadHint.textContent = "Strata กำลังทำงานอยู่ — โมเดลพร้อมใช้งานผ่าน backend นี้";
+      else if (external) loadHint.textContent = "ตรวจพบ Strata ภายนอก — Dashboard จะไม่หยุดหรือแก้ไขโปรเซสนี้";
+      else loadHint.textContent = "พร้อมโหลด — ระบบตั้ง backend เป็น Strata ให้โมเดลที่เลือกแล้วเริ่มเซิร์ฟเวอร์แยกพอร์ต";
+    }
+    const hasModels = (state.models || []).some((m) => m.type !== "embedding");
+    if (loadBtn) loadBtn.disabled = !installed || jobActive || !hasModels;
+    if (stopBtn) {
+      stopBtn.classList.toggle("hidden", !(installed && running && managed && !external));
+      stopBtn.disabled = jobActive || !!state.strataFlow.busy;
+    }
+    renderStrataModelSelect(installed, jobActive);
+  }
+
+  async function loadStrataFlow(force = false) {
+    const now = Date.now();
+    if (!force && state.strataFlow.data && now - state.strataFlow.loadedAt < 5000) {
+      renderStrataFlow();
+      return state.strataFlow.data;
+    }
+    if (state.strataFlow.busy) return state.strataFlow.data;
+    state.strataFlow.busy = true;
+    try {
+      const res = await api("/api/strata/status");
+      state.strataFlow.data = res;
+      state.strataFlow.error = null;
+      state.strataFlow.loadedAt = Date.now();
+      return res;
+    } catch (e) {
+      state.strataFlow.error = e.message;
+      return null;
+    } finally {
+      state.strataFlow.busy = false;
+      renderStrataFlow();
+    }
+  }
+
+  async function loadModelViaStrata() {
+    const sel = $("strataModelSelect");
+    const model = sel ? sel.value : "";
+    const info = strataFlowInfo();
+    if (!info.installed) {
+      toast("ยังไม่ได้ติดตั้ง Strata — กดติดตั้งก่อน", true);
+      return;
+    }
+    if (!model) {
+      toast("เลือกโมเดลก่อนโหลดผ่าน Strata", true);
+      return;
+    }
+    const btn = $("strataLoadBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const saved = await api("/api/model-settings", {
+        method: "POST",
+        body: JSON.stringify({ model, backend: "strata" }),
+      });
+      if (saved && saved.backend && saved.backend !== "strata") {
+        throw new Error("บันทึก backend เป็น Strata ไม่สำเร็จ");
+      }
+      const res = await api("/api/load", {
+        method: "POST",
+        body: JSON.stringify({ model }),
+      });
+      const portBits = res.port != null ? ` · port ${res.port}` : "";
+      toast(`โหลด ${model} ผ่าน Strata แล้ว${portBits}`);
+      await Promise.allSettled([refreshStatus(), refreshModels(), loadStrataFlow(true)]);
+    } catch (e) {
+      toast(`โหลดผ่าน Strata ไม่สำเร็จ: ${e.message}`, true);
+      await loadStrataFlow(true);
+    } finally {
+      renderStrataFlow();
+    }
+  }
+
+  async function stopStrataFromFlow() {
+    const info = strataFlowInfo();
+    if (!info.running) return;
+    const ok = await uiConfirm({
+      title: "หยุด Strata?",
+      message: "หยุดเฉพาะ Strata ที่ Dashboard ดูแลอยู่ — โมเดลใน llama-swap และ Strata ภายนอกจะไม่ถูกแตะ",
+      confirmText: "หยุด Strata",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const res = await api("/api/strata/stop", {
+        method: "POST",
+        body: JSON.stringify({ all: true }),
+      });
+      const msg = res.stopped
+        ? "หยุด Strata แล้ว"
+        : (res.note || (res.already_stopped ? "Strata หยุดอยู่แล้ว" : "ข้ามการหยุด Strata"));
+      toast(msg, !res.ok);
+      await Promise.allSettled([refreshStatus(), refreshModels(), loadStrataFlow(true)]);
+    } catch (e) {
+      toast(`หยุด Strata ไม่สำเร็จ: ${e.message}`, true);
     }
   }
 
@@ -8524,6 +8843,11 @@
       toast(avail ? `พบอัปเดต ${avail} รายการ` : "ทุกคอมโพเนนต์เป็นเวอร์ชันล่าสุดแล้ว", false);
     });
     $("componentsGrid")?.addEventListener("click", (e) => {
+      const delBtn = e.target.closest("[data-component-delete]");
+      if (delBtn) {
+        startComponentUninstall(delBtn.dataset.componentDelete);
+        return;
+      }
       const updateBtn = e.target.closest("[data-component-update]");
       if (updateBtn) {
         startComponentUpdate(updateBtn.dataset.componentUpdate);
@@ -8531,6 +8855,49 @@
       }
       const btn = e.target.closest("[data-component-install]");
       if (btn) startComponentInstall(btn.dataset.componentInstall);
+    });
+    $("strataFlowRefresh")?.addEventListener("click", async () => {
+      const res = await Promise.allSettled([
+        api("/api/components/status?refresh=1").then((r) => {
+          state.components.data = r.components || {};
+          state.components.loaded = true;
+          state.components.error = null;
+          applyComponentsVisibility();
+          renderComponentsPanel();
+          return r;
+        }),
+        loadStrataFlow(true),
+      ]);
+      if (res[0].status === "rejected") toast(`รีเฟรชสถานะคอมโพเนนต์ไม่สำเร็จ: ${res[0].reason?.message || "?"}`, true);
+      else toast("อัปเดตสถานะ Strata แล้ว");
+    });
+    $("strataInstallBtn")?.addEventListener("click", () => startComponentInstall("strata"));
+    $("strataLoadBtn")?.addEventListener("click", loadModelViaStrata);
+    $("strataStopBtn")?.addEventListener("click", stopStrataFromFlow);
+    document.addEventListener("click", (e) => {
+      const openComp = e.target.closest("[data-open-components]");
+      if (openComp) {
+        e.preventDefault();
+        setTab("settings");
+        const panel = $("componentsPanel");
+        if (panel) {
+          panel.scrollIntoView({ behavior: "smooth", block: "start" });
+          panel.classList.add("flash-focus");
+          setTimeout(() => panel.classList.remove("flash-focus"), 1400);
+        }
+        return;
+      }
+      const openStrata = e.target.closest("[data-open-strata]");
+      if (openStrata) {
+        e.preventDefault();
+        setTab("settings");
+        const panel = $("strataPanel");
+        if (panel) {
+          panel.scrollIntoView({ behavior: "smooth", block: "start" });
+          panel.classList.add("flash-focus");
+          setTimeout(() => panel.classList.remove("flash-focus"), 1400);
+        }
+      }
     });
     $("componentsJobHide")?.addEventListener("click", () => $("componentsJobBox")?.classList.add("hidden"));
     $("saveOwImages").addEventListener("click", saveOwImageSettings);
@@ -8605,6 +8972,7 @@
       loadSetupStatus(),
       loadInstallStatus(),
       loadComponents(),
+      loadStrataFlow(),
       loadLogsMeta(),
       loadPower(),
       loadHealth(),

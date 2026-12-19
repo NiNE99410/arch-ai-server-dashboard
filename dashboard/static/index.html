@@ -122,6 +122,8 @@
           <button class="btn ghost" data-goto="downloads" type="button">ดาวน์โหลดโมเดล</button>
           <button class="btn ghost" data-goto="images" type="button">สร้างรูปภาพ</button>
           <a class="btn ghost" id="heroOpenWebui" href="http://127.0.0.1:3000" target="_blank" rel="noopener">Open WebUI</a>
+          <button class="btn ghost" data-open-strata type="button">Strata</button>
+          <button class="btn ghost" data-open-components type="button">คอมโพเนนต์เสริม</button>
         </div>
         <div class="hero-status muted"><span id="heroStatus">กำลังตรวจสอบสถานะ…</span></div>
       </article>
@@ -524,6 +526,26 @@
       <div class="quick">
         <button class="btn ghost" id="imgLibLoadMore" type="button">โหลดเพิ่ม</button>
         <span id="imgLibLoaded" class="muted small"></span>
+      </div>
+    </div>
+
+    <div class="panel install-callout hidden" id="mediaInstallPanel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>คอมโพเนนต์สำหรับสร้างรูปภาพ</h2>
+          <p class="muted small">บางคอมโพเนนต์ยังไม่ได้ติดตั้ง — ติดตั้งได้จากแผงคอมโพเนนต์เสริมในหน้าตั้งค่า</p>
+        </div>
+        <button class="btn ghost small" type="button" data-open-components>เปิดคอมโพเนนต์เสริม</button>
+      </div>
+      <div class="missing-rows">
+        <div id="imgMissingComfy" class="missing-row hidden">
+          <span>ยังไม่ได้ติดตั้ง ComfyUI — ต้องใช้สำหรับสร้างรูปภาพ</span>
+          <button class="btn small" type="button" data-open-components>ติดตั้ง ComfyUI</button>
+        </div>
+        <div id="imgMissingOwui" class="missing-row hidden">
+          <span>ยังไม่ได้ติดตั้ง Open WebUI — ใช้ซิงก์โมเดลภาพกับหน้าแชท Open WebUI</span>
+          <button class="btn small" type="button" data-open-components>ติดตั้ง Open WebUI</button>
+        </div>
       </div>
     </div>
 
@@ -1382,6 +1404,7 @@
           <div class="component-actions">
             <button id="componentInstall-ollama" class="btn small" data-component-install="ollama" type="button">ติดตั้ง</button>
             <button id="componentUpdate-ollama" class="btn ghost small hidden" data-component-update="ollama" type="button">อัปเดต</button>
+            <button id="componentDelete-ollama" class="btn danger-ghost small hidden" data-component-delete="ollama" type="button">ลบ</button>
           </div>
         </div>
         <div class="component-card" data-component="openwebui">
@@ -1390,6 +1413,7 @@
           <div class="component-actions">
             <button id="componentInstall-openwebui" class="btn small" data-component-install="openwebui" type="button">ติดตั้ง</button>
             <button id="componentUpdate-openwebui" class="btn ghost small hidden" data-component-update="openwebui" type="button">อัปเดต</button>
+            <button id="componentDelete-openwebui" class="btn danger-ghost small hidden" data-component-delete="openwebui" type="button">ลบ</button>
           </div>
         </div>
         <div class="component-card" data-component="comfyui">
@@ -1398,6 +1422,7 @@
           <div class="component-actions">
             <button id="componentInstall-comfyui" class="btn small" data-component-install="comfyui" type="button">ติดตั้ง</button>
             <button id="componentUpdate-comfyui" class="btn ghost small hidden" data-component-update="comfyui" type="button">อัปเดต</button>
+            <button id="componentDelete-comfyui" class="btn danger-ghost small hidden" data-component-delete="comfyui" type="button">ลบ</button>
           </div>
         </div>
         <div class="component-card" data-component="openrgb">
@@ -1406,6 +1431,7 @@
           <div class="component-actions">
             <button id="componentInstall-openrgb" class="btn small" data-component-install="openrgb" type="button">ติดตั้ง</button>
             <button id="componentUpdate-openrgb" class="btn ghost small hidden" data-component-update="openrgb" type="button">อัปเดต</button>
+            <button id="componentDelete-openrgb" class="btn danger-ghost small hidden" data-component-delete="openrgb" type="button">ลบ</button>
           </div>
         </div>
         <div class="component-card" data-component="strata">
@@ -1414,16 +1440,51 @@
           <div class="component-actions">
             <button id="componentInstall-strata" class="btn small" data-component-install="strata" type="button">ติดตั้ง</button>
             <button id="componentUpdate-strata" class="btn ghost small hidden" data-component-update="strata" type="button">อัปเดต</button>
+            <button id="componentDelete-strata" class="btn danger-ghost small hidden" data-component-delete="strata" type="button">ลบ</button>
           </div>
         </div>
       </div>
       <div id="componentsJobBox" class="component-job hidden">
         <div class="component-job-head">
-          <span>งานติดตั้ง: <b id="componentsJobName">—</b></span>
+          <span>งานคอมโพเนนต์: <b id="componentsJobName">—</b></span>
           <span id="componentsJobStatus" class="badge">—</span>
           <button id="componentsJobHide" class="btn ghost small" type="button">ซ่อน</button>
         </div>
         <pre id="componentsJobLog" class="logbox small"></pre>
+      </div>
+    </div>
+
+    <div class="panel" id="strataPanel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>Strata backend <span id="strataFlowBadge" class="badge">—</span></h2>
+          <p class="muted small" id="strataFlowMeta">กำลังโหลดสถานะ Strata…</p>
+        </div>
+        <div class="toolbar">
+          <button id="strataFlowRefresh" class="btn ghost small" type="button">Refresh</button>
+        </div>
+      </div>
+      <p id="strataFlowError" class="hint warn-text hidden"></p>
+      <div class="strata-flow-grid">
+        <div class="strata-flow-step">
+          <h3>1 · ติดตั้ง Strata</h3>
+          <p class="hint" id="strataInstallHint">ยังไม่ได้ติดตั้ง Strata — ติดตั้งเพื่อใช้ backend แยกพอร์ต</p>
+          <div class="quick">
+            <button id="strataInstallBtn" class="btn small" type="button">ติดตั้ง Strata</button>
+          </div>
+        </div>
+        <div class="strata-flow-step">
+          <h3>2 · โหลดโมเดลผ่าน Strata</h3>
+          <label class="field">
+            <span>โมเดล</span>
+            <select id="strataModelSelect" class="input"></select>
+          </label>
+          <div class="quick">
+            <button id="strataLoadBtn" class="btn small" type="button">โหลดผ่าน Strata</button>
+            <button id="strataStopBtn" class="btn danger-ghost small hidden" type="button">หยุด Strata</button>
+          </div>
+          <p class="hint" id="strataLoadHint">ตั้ง backend เป็น Strata ให้โมเดลที่เลือกแล้วเริ่มเซิร์ฟเวอร์แยกพอร์ต — ไม่แตะ llama-swap</p>
+        </div>
       </div>
     </div>
 
@@ -1502,6 +1563,16 @@
         <summary>Raw JSON</summary>
         <pre id="rgbStatus" class="logbox small"></pre>
       </details>
+    </div>
+
+    <div class="panel install-callout hidden" id="rgbMissingHint">
+      <div class="panel-head wrap">
+        <div>
+          <h2>ไฟ RGB (RAM / เคส)</h2>
+          <p class="muted small">ยังไม่ได้ติดตั้ง OpenRGB — ติดตั้งเพื่อควบคุมไฟ RGB</p>
+        </div>
+        <button class="btn small" type="button" data-open-components>ติดตั้ง OpenRGB</button>
+      </div>
     </div>
 
     <div class="panel" id="systemOpsPanel">

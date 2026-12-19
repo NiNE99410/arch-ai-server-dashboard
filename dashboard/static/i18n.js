@@ -1067,6 +1067,71 @@
       "Could not save strata_provision data — check state folder permissions",
     "สร้าง Strata run config อัตโนมัติแล้ว": "Strata run config created automatically",
     "บันทึกสูตร strata_provision แล้ว": "strata_provision recipe saved",
+
+    /* --- optional components uninstall + Strata flow UI --- */
+    "ต้องสิทธิ์ root สำหรับจัดการคอมโพเนนต์จริง — กรุณากรอกรหัส sudo หรือใช้โหมด dry-run":
+      "Root privileges are required to manage components for real — enter the sudo password or use dry-run mode",
+    "ต้องยืนยันก่อนลบ (confirm: true)": "Confirmation required before removing (confirm: true)",
+    "คอมโพเนนต์สำหรับสร้างรูปภาพ": "Image generation components",
+    "บางคอมโพเนนต์ยังไม่ได้ติดตั้ง — ติดตั้งได้จากแผงคอมโพเนนต์เสริมในหน้าตั้งค่า":
+      "Some components are not installed yet — install them from the Optional Components panel in Settings",
+    "เปิดคอมโพเนนต์เสริม": "Open optional components",
+    "ยังไม่ได้ติดตั้ง ComfyUI — ต้องใช้สำหรับสร้างรูปภาพ": "ComfyUI is not installed yet — required for image generation",
+    "ติดตั้ง ComfyUI": "Install ComfyUI",
+    "ยังไม่ได้ติดตั้ง Open WebUI — ใช้ซิงก์โมเดลภาพกับหน้าแชท Open WebUI":
+      "Open WebUI is not installed yet — needed to sync image models with Open WebUI chat",
+    "ติดตั้ง Open WebUI": "Install Open WebUI",
+    "งานคอมโพเนนต์:": "Component job:",
+    "กำลังโหลดสถานะ Strata…": "Loading Strata status…",
+    "1 · ติดตั้ง Strata": "1 · Install Strata",
+    "ยังไม่ได้ติดตั้ง Strata — ติดตั้งเพื่อใช้ backend แยกพอร์ต":
+      "Strata is not installed yet — install it to use the separate-port backend",
+    "ติดตั้ง Strata": "Install Strata",
+    "2 · โหลดโมเดลผ่าน Strata": "2 · Load a model via Strata",
+    "โหลดผ่าน Strata": "Load via Strata",
+    "หยุด Strata": "Stop Strata",
+    "ตั้ง backend เป็น Strata ให้โมเดลที่เลือกแล้วเริ่มเซิร์ฟเวอร์แยกพอร์ต — ไม่แตะ llama-swap":
+      "Sets the selected model's backend to Strata and starts the server on a separate port — llama-swap is untouched",
+    "ยังไม่ได้ติดตั้ง OpenRGB — ติดตั้งเพื่อควบคุมไฟ RGB": "OpenRGB is not installed yet — install it to control RGB lighting",
+    "ติดตั้ง OpenRGB": "Install OpenRGB",
+    "ติดตั้งคอมโพเนนต์": "Install components",
+    "กำลังลบ…": "Removing…",
+    "ลบไม่สำเร็จ": "Remove failed",
+    "ปิด/ลบ service และแพ็กเกจ Ollama — ไฟล์โมเดลจะถูกเก็บไว้":
+      "Stops/removes the Ollama service and package — model files are kept",
+    "ลบ container open-webui — volume ข้อมูล open-webui จะถูกเก็บไว้":
+      "Removes the open-webui container — the open-webui data volume is kept",
+    "ปิด service และลบโฟลเดอร์ ComfyUI (COMFYUI_DIR) รวมถึง unit ของผู้ใช้":
+      "Stops the service and removes the ComfyUI folder (COMFYUI_DIR) including the user unit",
+    "ปิด service และลบแพ็กเกจ OpenRGB (การ์ด RGB จะถูกซ่อนในหน้าเว็บ)":
+      "Stops the service and removes the OpenRGB package (the RGB card is hidden in the web UI)",
+    "ลบ Strata CLI และโฟลเดอร์ข้อมูล/config ของ Strata — หยุดเฉพาะโปรเซสที่ Dashboard ดูแล":
+      "Removes the Strata CLI and Strata data/config folders — stops only the process managed by the Dashboard",
+    "โหมด dry-run: ตรวจสอบคำสั่งลบและแสดงผล โดยไม่เปลี่ยนเครื่อง":
+      "Dry-run mode: checks the removal commands and shows output without changing the machine",
+    "ถอนการติดตั้งคอมโพเนนต์นี้ออกจากเครื่อง": "Uninstalls this component from the machine",
+    "ยังไม่มีโมเดลใน registry": "No models in the registry yet",
+    "กำลังตรวจสอบสถานะ Strata…": "Checking Strata status…",
+    "งานคอมโพเนนต์ไม่สำเร็จ": "Component job failed",
+    "กำลังดำเนินการกับคอมโพเนนต์ Strata…": "Working on the Strata component…",
+    "ติดตั้งแล้ว — เลือกโมเดลด้านล่างเพื่อโหลดผ่าน Strata":
+      "Installed — pick a model below to load via Strata",
+    "ต้องติดตั้ง Strata ก่อนจึงจะโหลดโมเดลผ่าน Strata ได้":
+      "Install Strata first before loading a model via Strata",
+    "Strata กำลังทำงานอยู่ — โมเดลพร้อมใช้งานผ่าน backend นี้":
+      "Strata is running — the model is ready via this backend",
+    "ตรวจพบ Strata ภายนอก — Dashboard จะไม่หยุดหรือแก้ไขโปรเซสนี้":
+      "External Strata detected — the Dashboard will not stop or modify this process",
+    "พร้อมโหลด — ระบบตั้ง backend เป็น Strata ให้โมเดลที่เลือกแล้วเริ่มเซิร์ฟเวอร์แยกพอร์ต":
+      "Ready to load — sets the selected model's backend to Strata, then starts the separate-port server",
+    "ยังไม่ได้ติดตั้ง Strata — กดติดตั้งก่อน": "Strata is not installed yet — press Install first",
+    "เลือกโมเดลก่อนโหลดผ่าน Strata": "Select a model before loading via Strata",
+    "หยุด Strata?": "Stop Strata?",
+    "หยุดเฉพาะ Strata ที่ Dashboard ดูแลอยู่ — โมเดลใน llama-swap และ Strata ภายนอกจะไม่ถูกแตะ":
+      "Stops only Strata managed by the Dashboard — llama-swap models and external Strata are untouched",
+    "หยุด Strata แล้ว": "Strata stopped",
+    "บันทึก backend เป็น Strata ไม่สำเร็จ": "Failed to save backend as Strata",
+    "อัปเดตสถานะ Strata แล้ว": "Strata status updated",
   };
 
   /* ------------------------------------------------------------------------
@@ -1074,6 +1139,22 @@
      Each entry: [RegExp, replacement function].
      ---------------------------------------------------------------------- */
   var RULES = [
+    /* --- component uninstall / Strata flow UI --- */
+    [/^ลบ (.+?)\?$/, function (m) { return "Remove " + trPart(m[1]) + "?"; }],
+    [/^เริ่มลบ (.+?)( \(dry-run\))?…$/,
+      function (m) { return "Starting removal of " + trPart(m[1]) + (m[2] || "") + "…"; }],
+    [/^เริ่มลบไม่สำเร็จ: (.+)$/, function (m) { return "Cannot start removal: " + trPart(m[1]); }],
+    [/^บันทึก backend เป็น Strata ไม่สำเร็จ: (.+)$/,
+      function (m) { return "Failed to save backend as Strata: " + trPart(m[1]); }],
+    [/^โหลด (.+?) ผ่าน Strata แล้ว(.*)$/,
+      function (m) { return "Loaded " + trPart(m[1]) + " via Strata" + trPart(m[2]); }],
+    [/^โหลดผ่าน Strata ไม่สำเร็จ: (.+)$/,
+      function (m) { return "Cannot load via Strata: " + trPart(m[1]); }],
+    [/^หยุด Strata ไม่สำเร็จ: (.+)$/,
+      function (m) { return "Failed to stop Strata: " + trPart(m[1]); }],
+    [/^รีเฟรชสถานะคอมโพเนนต์ไม่สำเร็จ: (.+)$/,
+      function (m) { return "Cannot refresh component status: " + trPart(m[1]); }],
+
     /* --- Strata profile resolution / run config errors --- */
     [/^ค้นหา run config ใน: (.+)$/,
       function (m) { return "Run config search folders: " + trPart(m[1]); }],
