@@ -124,7 +124,7 @@
           </div>
         </div>
         <button id="unloadAllBtn" class="btn danger-ghost small" type="button" title="Unload every model and free VRAM"><svg class="ic" aria-hidden="true"><use href="#i-eject"/></svg><span>Unload All</span></button>
-        <a id="openWebuiBtn" class="btn ghost small hide-sm" href="http://127.0.0.1:3000" target="_blank" rel="noopener">Open WebUI</a>
+        <a id="openWebuiBtn" class="btn ghost small hide-sm hidden" href="http://127.0.0.1:3000" target="_blank" rel="noopener">Open WebUI</a>
         <button id="refreshBtn" class="btn ghost small icon-btn" type="button" title="Refresh" aria-label="Refresh"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button>
         <button id="topLogoutBtn" class="btn ghost small icon-btn hide-sm" type="button" title="ออกจากระบบ" aria-label="ออกจากระบบ"><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg></button>
       </div>
@@ -148,8 +148,8 @@
           <button class="btn" data-goto="chat" type="button">ไปที่แชท</button>
           <button class="btn ghost" data-goto="models" type="button">เลือกโมเดล</button>
           <button class="btn ghost" data-goto="downloads" type="button">ดาวน์โหลดโมเดล</button>
-          <button class="btn ghost" data-goto="images" type="button">สร้างรูปภาพ</button>
-          <a class="btn ghost" id="heroOpenWebui" href="http://127.0.0.1:3000" target="_blank" rel="noopener">Open WebUI</a>
+          <button id="heroImagesBtn" class="btn ghost hidden" data-goto="images" type="button">สร้างรูปภาพ</button>
+          <a class="btn ghost hidden" id="heroOpenWebui" href="http://127.0.0.1:3000" target="_blank" rel="noopener">Open WebUI</a>
           <button class="btn ghost" data-open-strata type="button">Strata</button>
           <button class="btn ghost" data-open-components type="button">คอมโพเนนต์เสริม</button>
         </div>
@@ -237,14 +237,14 @@
         <div id="loadedList" class="loaded-list"><p class="muted">No models loaded.</p></div>
       </article>
 
-      <article class="panel span-4">
+      <article class="panel span-4 hidden" id="serviceCard">
         <div class="panel-head wrap">
           <h2 id="serviceTitle">Service</h2>
           <span id="serviceStatus" class="badge down">?</span>
         </div>
-        <div class="seg service-seg" id="serviceSwitch">
-          <button class="seg-btn" data-service="ollama" type="button">Ollama</button>
-          <button class="seg-btn active" data-service="comfyui" type="button">ComfyUI</button>
+        <div class="seg service-seg hidden" id="serviceSwitch">
+          <button class="seg-btn hidden" data-service="ollama" type="button">Ollama</button>
+          <button class="seg-btn active hidden" data-service="comfyui" type="button">ComfyUI</button>
         </div>
         <div id="serviceBody" class="service-body"><p class="muted">…</p></div>
       </article>
@@ -414,7 +414,7 @@
             </label>
           </div>
         </details>
-        <label class="check chat-owui-toggle" title="ซ่อนปุ่ม/link และการ์ดตั้งค่า Open WebUI">
+        <label class="check chat-owui-toggle hidden" title="ซ่อนปุ่ม/link และการ์ดตั้งค่า Open WebUI">
           <input id="hideOpenWebuiChk" type="checkbox"> ซ่อน Open WebUI
         </label>
         <div class="quick">
@@ -579,7 +579,7 @@
           <button class="btn" id="imgComfyStartBtn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg> Start ComfyUI</button>
           <button class="btn danger-ghost" id="imgComfyStopBtn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg> Stop ComfyUI</button>
           <button class="btn ghost" id="imgRefresh" type="button">Refresh</button>
-          <button class="btn ghost" id="imgSync" type="button">ซิงก์กับ Open WebUI</button>
+          <button class="btn ghost hidden" id="imgSync" type="button">ซิงก์กับ Open WebUI</button>
         </div>
       </div>
 
@@ -1508,7 +1508,7 @@
       </div>
     </div>
 
-    <div class="panel" id="owuiPanel">
+    <div class="panel hidden" id="owuiPanel">
       <div class="panel-head wrap">
         <h2 title="มีผลกับหน้าแชท Open WebUI. ถ้าเพิ่ม/ลบโมเดลภาพ ให้กดซิงก์โมเดลภาพ">Open WebUI — สร้างรูปภาพ</h2>
         <span id="owImagesStatus" class="badge">…</span>
@@ -1548,7 +1548,7 @@
             <button id="restartOwuiBtn" class="btn ghost" type="button">Restart Open WebUI</button>
           </div>
         </div>
-        <div id="comfyStatusBlock">
+        <div class="hidden" id="comfyStatusBlock">
           <h3>สถานะ ComfyUI</h3>
           <div class="kv"><span>Service</span><b id="comfySvcState">—</b></div>
           <div class="kv"><span>URL</span><b id="comfyUrl">—</b></div>
@@ -1566,7 +1566,7 @@
       </div>
     </div>
 
-    <div class="panel" id="rgbPanel">
+    <div class="panel hidden" id="rgbPanel">
       <div class="panel-head wrap">
         <h2 title="ควบคุมผ่าน OpenRGB — ตรวจพบ Corsair Vengeance RGB (RAM). ไฟเคสที่ต่อกับ header เมนบอร์ดอาจต้องตั้งใน BIOS">ไฟ RGB (RAM / เคส)</h2>
         <span id="rgbBootStatus" class="badge">…</span>

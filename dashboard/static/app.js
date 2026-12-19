@@ -3286,7 +3286,9 @@
     let hide = false;
     try { hide = localStorage.getItem("lmstudio.hideOpenwebui") === "1"; } catch {}
     if (chk) chk.checked = hide;
-    const installed = !state.components.loaded || componentInstalled("openwebui");
+    // Never assume "installed" before the real /api/components/status response
+    // arrives: uninstalled optional components must not flash on page load.
+    const installed = !!state.components.loaded && componentInstalled("openwebui");
     const hidden = hide || !installed;
     for (const id of ["openWebuiBtn", "heroOpenWebui"]) {
       const el = $(id);
@@ -6449,7 +6451,8 @@
       const res = await api("/api/rgb");
       const devices = Array.isArray(res.devices) ? res.devices : [];
       const okList = rgbDevicesOk(devices);
-      const installed = okList.length > 0;
+      const componentOk = !state.components.loaded || componentInstalled("openrgb");
+      const installed = componentOk && okList.length > 0;
       if (panel) panel.classList.toggle("hidden", !installed);
       return { installed, devices, okList, error: null };
     } catch (e) {
@@ -6478,23 +6481,28 @@
   }
 
   function applyComponentsVisibility() {
-    if (!state.components.loaded) return;
-    const ollama = componentInstalled("ollama");
-    const comfyui = componentInstalled("comfyui");
-    const openrgb = componentInstalled("openrgb");
-    const openwebui = componentInstalled("openwebui");
+    const loaded = !!state.components.loaded;
+    const ollama = loaded && componentInstalled("ollama");
+    const comfyui = loaded && componentInstalled("comfyui");
+    const openrgb = loaded && componentInstalled("openrgb");
+    const openwebui = loaded && componentInstalled("openwebui");
 
     const ollamaBtn = document.querySelector('#serviceSwitch [data-service="ollama"]');
     if (ollamaBtn) ollamaBtn.classList.toggle("hidden", !ollama);
     const comfyBtn = document.querySelector('#serviceSwitch [data-service="comfyui"]');
     if (comfyBtn) comfyBtn.classList.toggle("hidden", !comfyui);
 
+    // Dashboard hide/show points: service card + its tabs, hero quick links.
+    // Settings -> Optional Components stays untouched and always lists all components.
+    setHiddenById("serviceCard", !(ollama || comfyui));
+    setHiddenById("heroImagesBtn", !comfyui);
     setHiddenById("comfyStatusBlock", !comfyui);
     setHiddenById("imgLegacyWrap", !comfyui);
-    setHiddenById("imgMissingComfy", comfyui);
-    setHiddenById("imgMissingOwui", openwebui);
-    const mediaPanel = $("mediaInstallPanel");
-    if (mediaPanel) mediaPanel.classList.toggle("hidden", comfyui && openwebui);
+    // Missing-component notices outside Settings are intentionally suppressed:
+    // uninstalled components are listed only in Settings -> Optional Components.
+    setHiddenById("imgMissingComfy", true);
+    setHiddenById("imgMissingOwui", true);
+    setHiddenById("mediaInstallPanel", true);
     for (const id of ["comfyStartBtn", "comfyStopBtn", "restartComfyBtn", "comfyFreeBtn", "imgComfyStartBtn", "imgComfyStopBtn"]) {
       setHiddenById(id, !comfyui);
     }
@@ -6506,9 +6514,11 @@
         .map((b) => b.dataset.service);
       if (!avail.length) {
         seg.classList.add("hidden");
-        setBadge($("serviceStatus"), "ไม่มี service", "warn");
-        state.signatures.service = "";
-        renderService();
+        if (loaded) {
+          setBadge($("serviceStatus"), "ไม่มี service", "warn");
+          state.signatures.service = "";
+          renderService();
+        }
       } else {
         seg.classList.remove("hidden");
         if (!avail.includes(state.service)) {
@@ -6516,16 +6526,22 @@
           try { localStorage.setItem("lmstudio.service", state.service); } catch {}
           state.signatures.service = "";
           renderService();
+        } else if (loaded) {
+          // Refresh the card contents after a component was installed/removed.
+          state.signatures.service = "";
+          renderService();
         }
       }
     }
 
     if (openrgb) {
-      // let the RGB device check decide (installed but no devices = hide)
+      // let the RGB device check decide (installed but no devices = hide);
+      // re-check right away so a freshly installed OpenRGB appears immediately.
+      checkOpenRgb();
     } else {
       setHiddenById("rgbPanel", true);
     }
-    setHiddenById("rgbMissingHint", openrgb);
+    setHiddenById("rgbMissingHint", true);
     applyOpenWebuiVisibility();
   }
 
@@ -6544,6 +6560,8 @@
     } catch (e) {
       state.components.error = e.message;
       state.components.loaded = false;
+      // Status is unknown: keep optional components hidden rather than showing stale cards.
+      applyComponentsVisibility();
       for (const cid of COMPONENT_IDS) {
         setBadge($(`componentBadge-${cid}`), "โหลดไม่ได้", "down");
         const meta = $(`componentMeta-${cid}`);
@@ -9009,6 +9027,7 @@
 
   async function init() {
     bind();
+    applyComponentsVisibility();
     const webuiUrl = `${location.protocol}//${location.hostname}:3000`;
     for (const id of ["openWebuiBtn", "heroOpenWebui"]) {
       const el = $(id);
