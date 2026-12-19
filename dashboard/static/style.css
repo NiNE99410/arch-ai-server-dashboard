@@ -385,6 +385,14 @@ select.input { cursor: pointer; }
 .hero-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 10px; }
 .hero-actions .btn { text-decoration: none; }
 .hero-status { font-size: 12px; color: var(--muted); }
+.active-model-id-row { display: flex; gap: 6px; align-items: stretch; margin: 0 0 8px; min-width: 0; }
+.active-model-id {
+  flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.45;
+  padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line);
+  background: rgba(0, 0, 0, .22); color: var(--text);
+  white-space: pre-wrap; word-break: break-all;
+}
+.active-model-id-row .btn { flex: 0 0 auto; }
 .runtime-card { display: flex; flex-direction: column; }
 .runtime-card .quick { margin-top: auto; }
 .service-seg { margin: 6px 0 10px; }

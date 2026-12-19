@@ -650,27 +650,110 @@
     $("diskFree").textContent = fmtBytes(d.free);
     setBar($("diskBar"), d.percent, 85, 94);
 
+    const activeEntries = buildActiveEntries(lm.loaded || [], s.strata || {});
     setBadge($("lmStatus"), lm.ok ? "up" : "down", lm.ok ? "up" : "down");
     $("lmModels").textContent = fmtNum(lm.models);
-    $("lmLoaded").textContent = fmtNum((lm.loaded || []).length);
+    $("lmLoaded").textContent = fmtNum(activeEntries.length);
     $("lmJit").textContent = s.config?.auto_load ? "auto (request แรก)" : "off";
     $("uptime").textContent = fmtUptime(s.uptime);
 
     const hero = $("heroStatus");
     if (hero) {
+      const strataRunning = !!s.strata?.running;
       hero.textContent = lm.ok
-        ? `พร้อมใช้งาน • llama-swap ${lm.version?.version ? lm.version.version : "online"} • โหลดอยู่ ${(lm.loaded || []).length} โมเดล • มี ${fmtNum(lm.models)} โมเดลใน registry`
+        ? `พร้อมใช้งาน • llama-swap ${lm.version?.version ? lm.version.version : "online"} • โหลดอยู่ ${activeEntries.length} โมเดล${strataRunning ? " (รวม Strata)" : ""} • มี ${fmtNum(lm.models)} โมเดลใน registry`
         : "llama-swap ไม่ตอบสนอง — ตรวจสอบ service ก่อนใช้งาน";
     }
 
-    renderLoaded(lm.loaded || []);
+    renderLoaded(activeEntries);
     renderService();
+  }
+
+  function strataActiveResourceFor(m) {
+    const direct = m?.strata_resources;
+    if (direct && direct.available) return direct;
+    const s = state.status?.strata;
+    if (!s?.running || !s.resources?.available || m?.backend !== "strata") return null;
+    const mid = String(s.model || "");
+    if (!mid) return s.resources;
+    const ids = [m.id, m.key, m.model].filter(Boolean).map(String);
+    if (ids.some((id) => id === mid || id === `strata-${mid}`)) return s.resources;
+    return null;
+  }
+
+  function fmtStrataResources(res) {
+    if (!res || !res.available) return "—";
+    const ram = Number(res.ram_gb ?? (Number(res.ram_bytes || 0) / 1e9));
+    const vram = Number(res.vram_gb ?? (Number(res.vram_bytes || 0) / 1e9));
+    return `RAM ${Number.isFinite(ram) ? ram.toFixed(2) : "—"} GB · VRAM ${Number.isFinite(vram) ? vram.toFixed(2) : "—"} GB`;
+  }
+
+  function buildActiveEntries(llamaLoaded, strata) {
+    const out = [];
+    for (const inst of llamaLoaded || []) {
+      if (!inst || typeof inst !== "object") continue;
+      out.push({ ...inst, backend: inst.backend || "llama-swap" });
+    }
+    if (!strata || !strata.running) return out;
+    const smodel = String(strata.model || "").trim();
+    const candidates = (state.models || []).filter(
+      (m) => m && m.backend === "strata" && (m.strata_running || m.strata_state === "running")
+    );
+    let match = null;
+    if (smodel) {
+      match = candidates.find((m) => {
+        const ids = [m.id, m.key, m.model, m.strata_model].filter(Boolean).map(String);
+        return ids.some((id) => id === smodel || id === `strata-${smodel}` || `strata-${id}` === smodel);
+      }) || null;
+    }
+    if (!match && candidates.length) match = candidates[0];
+    if (!match) {
+      match = (state.models || []).find((m) => {
+        if (!m || m.backend !== "strata") return false;
+        const ids = [m.id, m.key, m.model].filter(Boolean).map(String);
+        return smodel && ids.some((id) => id === smodel || id === `strata-${smodel}`);
+      }) || null;
+    }
+    const runtimeId = smodel || (match && (match.model || match.id || match.key)) || "strata";
+    const instId = (match && (match.key || match.id)) || runtimeId;
+    const res = (strata.resources && strata.resources.available
+      ? strata.resources
+      : (match && match.strata_resources) || null);
+    out.push({
+      id: instId,
+      model: runtimeId,
+      display_name: (match && match.display_name) || runtimeId,
+      type: "llm",
+      state: strata.state || "running",
+      backend: "strata",
+      strata: true,
+      resources: res,
+      config: {
+        context_length: strata.context_length ?? (match && (match.context_length ?? match.strata_context_length)),
+        flags: "strata",
+        backend: "strata",
+        strata: true,
+        port: strata.port ?? strata.configured_port,
+        pid: strata.pid ?? (match && match.strata_pid),
+        managed: !!strata.managed,
+        external: !!strata.external,
+        url: strata.url,
+        resources: res,
+      },
+    });
+    return out;
   }
 
   function renderLoaded(loaded) {
     const box = $("loadedList");
     if (!box) return;
     const active = $("overviewActiveModel");
+    const activeId = $("overviewActiveModelId");
+    const activeBackend = $("overviewActiveBackend");
+    const strataRow = $("overviewStrataResRow");
+    const strataResEl = $("overviewStrataRes");
+    const copyBtn = $("overviewActiveModelCopy");
+    const ids = loaded.map((x) => x.model || x.id).filter(Boolean).map(String);
     if (active) {
       const first = loaded[0];
       const label = first ? (first.display_name || first.model || first.id || "—") : "—";
@@ -679,7 +762,30 @@
         ? loaded.map((x) => x.display_name || x.model || x.id).filter(Boolean).join(", ")
         : label;
     }
-    const sig = JSON.stringify(loaded.map((x) => [x.id, x.type, x.config?.context_length]));
+    if (activeId) {
+      activeId.textContent = ids.length ? ids.join("\n") : "—";
+      activeId.title = ids.length ? ids.join(", ") : "Model ID";
+    }
+    if (copyBtn) copyBtn.disabled = !ids.length;
+    if (activeBackend) {
+      const backends = [...new Set(loaded.map((x) => x.backend || "llama-swap").filter(Boolean))];
+      activeBackend.textContent = backends.join(" + ") || "—";
+    }
+    const strataEntry = loaded.find((x) => x.backend === "strata");
+    const strataRes = strataEntry ? (strataEntry.resources || strataEntry.config?.resources) : null;
+    if (strataRow && strataResEl) {
+      strataRow.classList.toggle("hidden", !strataEntry);
+      strataResEl.textContent = strataEntry ? fmtStrataResources(strataRes) : "—";
+      if (strataRes && strataRes.available) {
+        strataResEl.title = `${strataRes.processes?.length || 0} process(es) · ${fmtNum(strataRes.ram_bytes)} B RAM · ${fmtNum(strataRes.vram_bytes)} B VRAM`;
+      } else {
+        strataResEl.removeAttribute("title");
+      }
+    }
+    const sig = JSON.stringify(loaded.map((x) => [
+      x.id, x.type, x.model, x.display_name, x.backend, x.state,
+      x.config?.context_length, x.resources?.ram_gb, x.resources?.vram_gb,
+    ]));
     if (state.signatures.loaded === sig) return;
     state.signatures.loaded = sig;
     box.textContent = "";
@@ -700,12 +806,26 @@
       name.textContent = inst.display_name || inst.model || inst.id;
       const meta = document.createElement("div");
       meta.className = "meta";
-      meta.textContent = [
-        inst.type && inst.type !== "llm" ? inst.type : null,
-        `ctx ${fmtNum(cfg.context_length)}`,
-        cfg.flags || null,
-        inst.state ? `state ${inst.state}` : null,
-      ].filter(Boolean).join(" · ");
+      if (inst.backend === "strata") {
+        const res = inst.resources || cfg.resources;
+        const bits = ["Strata"];
+        const port = cfg.port ?? cfg.strata_port;
+        if (port != null) bits.push(`port ${port}`);
+        const pid = cfg.pid ?? inst.pid;
+        if (pid != null) bits.push(`PID ${pid}`);
+        if (cfg.external) bits.push("external");
+        else if (cfg.managed) bits.push("managed");
+        if (cfg.context_length != null) bits.push(`ctx ${fmtNum(cfg.context_length)}`);
+        if (res && res.available) bits.push(fmtStrataResources(res));
+        meta.textContent = bits.join(" · ");
+      } else {
+        meta.textContent = [
+          inst.type && inst.type !== "llm" ? inst.type : null,
+          `ctx ${fmtNum(cfg.context_length)}`,
+          cfg.flags || null,
+          inst.state ? `state ${inst.state}` : null,
+        ].filter(Boolean).join(" · ");
+      }
       left.append(name, meta);
       const btn = document.createElement("button");
       btn.className = "btn danger small";
@@ -1231,7 +1351,13 @@
 
       const tdSize = document.createElement("td");
       tdSize.className = "mono";
-      tdSize.textContent = fmtBytes(m.size_bytes);
+      const liveRes = strataActiveResourceFor(m);
+      if (liveRes) {
+        tdSize.textContent = fmtStrataResources(liveRes);
+        tdSize.title = `Strata live resource (${liveRes.processes?.length || 0} processes) · RAM ${fmtNum(liveRes.ram_bytes)} B · VRAM ${fmtNum(liveRes.vram_bytes)} B`;
+      } else {
+        tdSize.textContent = fmtBytes(m.size_bytes);
+      }
 
       const tdCtx = document.createElement("td");
       tdCtx.className = "ctx";

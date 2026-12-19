@@ -162,6 +162,12 @@
           <span id="lmStatus" class="badge down">?</span>
         </div>
         <div class="big metric-model mono" id="overviewActiveModel">—</div>
+        <div class="active-model-id-row">
+          <code id="overviewActiveModelId" class="active-model-id mono" title="Model ID">—</code>
+          <button id="overviewActiveModelCopy" class="btn ghost small" type="button" data-copy="overviewActiveModelId" title="คัดลอก Model ID" aria-label="คัดลอก Model ID">Copy</button>
+        </div>
+        <div class="kv"><span>Backend</span><b id="overviewActiveBackend" class="mono">—</b></div>
+        <div class="kv hidden" id="overviewStrataResRow"><span>Strata RAM / VRAM</span><b id="overviewStrataRes" class="mono">—</b></div>
         <div class="kv"><span>Models on disk</span><b id="lmModels" class="mono">—</b></div>
         <div class="kv"><span>Loaded now</span><b id="lmLoaded" class="mono">—</b></div>
         <div class="kv"><span>Auto-load</span><b id="lmJit" class="mono">—</b></div>
