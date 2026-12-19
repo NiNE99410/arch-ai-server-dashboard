@@ -30,6 +30,7 @@
       promptStart: 0,
       promptEnd: 0,
       firstDelta: 0,
+      lastDelta: 0,
       deltas: 0,
       tokens: 0,
       currentBody: null,
@@ -4189,27 +4190,32 @@
       if (!choice || typeof choice !== "object") continue;
       const delta = choice.delta || {};
       const reason = openAiText(delta.reasoning_content ?? delta.reasoning);
+      const content = openAiText(delta.content);
+      const now = performance.now();
+      let gotDelta = false;
       if (reason) {
         const rb = ensureReasoningBody();
         rb.textContent += reason;
-        phase.textContent = "thinking…";
+        chat.tokens++;
+        gotDelta = true;
         if (chat.currentReasoningDetails) {
           chat.currentReasoningSummary.textContent = "กำลังคิด…";
         }
-        scrollChatToEnd();
       }
-      const content = openAiText(delta.content);
       if (content) {
         if (!chat.currentBody) chat.currentBody = appendMessage("assistant", "");
-        const now = performance.now();
+        chat.tokens++;
+        chat.currentText += content;
+        chat.currentBody.textContent += content;
+        gotDelta = true;
+      }
+      if (gotDelta) {
         if (!chat.firstDelta) {
           chat.firstDelta = now;
           $("statTtft").textContent = fmtSec((chat.firstDelta - chat.startTime) / 1000);
         }
+        chat.lastDelta = now;
         chat.deltas++;
-        chat.tokens++;
-        chat.currentText += content;
-        chat.currentBody.textContent += content;
         const span = (now - chat.firstDelta) / 1000;
         if (span > 0.3) {
           const tps = chat.tokens / span;
@@ -4221,8 +4227,13 @@
             source: ($("chatModel").value || "model").split("/").pop(),
           });
         }
-        phase.textContent = "generating…";
         scrollChatToEnd();
+      }
+      if (reason) {
+        phase.textContent = "thinking…";
+      }
+      if (content) {
+        phase.textContent = "generating…";
       }
       if (choice.finish_reason) phase.textContent = `finish: ${choice.finish_reason}`;
     }
@@ -4233,13 +4244,12 @@
     const usage = chat.usage || {};
     const timings = chat.timings || {};
     const promptN = usage.prompt_tokens ?? timings.prompt_n;
-    const outN = usage.completion_tokens ?? timings.predicted_n;
+    const streamN = chat.deltas || chat.tokens || 0;
+    const outN = usage.completion_tokens ?? timings.predicted_n ?? (streamN || null);
     if (promptN != null) $("statIn").textContent = fmtNum(promptN);
     if (outN != null) $("statOut").textContent = fmtNum(outN);
     if (timings.prompt_per_second != null) {
       $("statPromptTps").textContent = `${Number(timings.prompt_per_second).toFixed(1)} tok/s`;
-    } else if (usage.prompt_tokens_details?.cached_tokens != null && promptN != null) {
-      // leave as — if no prompt speed timing is reported
     }
     if (timings.prompt_ms != null) {
       $("statPrompt").textContent = fmtSec(Number(timings.prompt_ms) / 1000);
@@ -4249,10 +4259,24 @@
       ? (chat.firstDelta - chat.startTime) / 1000
       : (timings.prompt_ms != null ? Number(timings.prompt_ms) / 1000 : null);
     if (ttft != null) $("statTtft").textContent = fmtSec(ttft);
+    let genSecs = null;
+    if (chat.firstDelta && chat.lastDelta > chat.firstDelta) {
+      genSecs = (chat.lastDelta - chat.firstDelta) / 1000;
+    }
+    if ((!genSecs || genSecs <= 0) && Number(timings.predicted_ms) > 0) {
+      genSecs = Number(timings.predicted_ms) / 1000;
+    }
+    if (!genSecs || genSecs <= 0) {
+      const span = totalSeconds - (ttft || 0);
+      if (span > 0) genSecs = span;
+    }
     let tps = timings.predicted_per_second != null ? Number(timings.predicted_per_second) : null;
-    if (!tps && outN && totalSeconds > 0) {
-      const genSpan = totalSeconds - (ttft || 0);
-      if (genSpan > 0) tps = outN / genSpan;
+    if (!tps && Number(timings.predicted_ms) > 0 && outN) {
+      const pn = timings.predicted_n != null ? Number(timings.predicted_n) : Number(outN);
+      if (pn > 0) tps = pn / (Number(timings.predicted_ms) / 1000);
+    }
+    if (!tps && outN && genSecs > 0) {
+      tps = Number(outN) / genSecs;
     }
     if (tps != null) $("statTps").textContent = fmtSpeed(tps);
     if (timings.prompt_ms != null || timings.predicted_ms != null) {
@@ -4337,6 +4361,7 @@
     state.chat.timings = null;
     state.chat.startTime = performance.now();
     state.chat.firstDelta = 0;
+    state.chat.lastDelta = 0;
     state.chat.deltas = 0;
     state.chat.tokens = 0;
     state.chat.promptStart = 0;

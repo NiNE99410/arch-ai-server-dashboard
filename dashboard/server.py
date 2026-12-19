@@ -978,6 +978,7 @@ def list_llama_models() -> dict:
                         "pid": backend_meta.get("strata_pid"),
                         "port": backend_meta.get("strata_effective_port"),
                         "url": backend_meta.get("strata_url"),
+                        "resources": backend_meta.get("strata_resources"),
                     },
                 }
             )
@@ -1021,6 +1022,7 @@ def list_llama_models() -> dict:
                 "strata_error": backend_meta.get("strata_error"),
                 "strata_context_length": backend_meta.get("strata_context_length"),
                 "strata_command": backend_meta.get("strata_command"),
+                "strata_resources": backend_meta.get("strata_resources"),
                 "path": reg_m.get("path"),
                 "link_path": reg_m.get("link_path"),
                 "rel_path": reg_m.get("rel_path"),
@@ -1073,6 +1075,7 @@ def list_llama_models() -> dict:
                         "strata_error": None,
                         "strata_context_length": None,
                         "strata_command": None,
+                        "strata_resources": None,
                     }
                 )
         strata_loaded = bool(extra_backend.get("strata_running"))
@@ -1112,6 +1115,7 @@ def list_llama_models() -> dict:
                         "pid": extra_backend.get("strata_pid"),
                         "port": extra_backend.get("strata_effective_port"),
                         "url": extra_backend.get("strata_url"),
+                        "resources": extra_backend.get("strata_resources"),
                     },
                 }
             )
@@ -1143,6 +1147,7 @@ def list_llama_models() -> dict:
                 "strata_error": extra_backend.get("strata_error"),
                 "strata_context_length": extra_backend.get("strata_context_length"),
                 "strata_command": extra_backend.get("strata_command"),
+                "strata_resources": extra_backend.get("strata_resources"),
                 "state": "loaded" if loaded else "unloaded",
                 "loaded": loaded,
                 "status": status,
@@ -1196,6 +1201,7 @@ def list_llama_models() -> dict:
                         "pid": backend_meta.get("strata_pid"),
                         "port": backend_meta.get("strata_effective_port"),
                         "url": backend_meta.get("strata_url"),
+                        "resources": backend_meta.get("strata_resources"),
                     },
                 }
             )
@@ -1240,6 +1246,7 @@ def list_llama_models() -> dict:
                 "strata_error": backend_meta.get("strata_error"),
                 "strata_context_length": backend_meta.get("strata_context_length"),
                 "strata_command": backend_meta.get("strata_command"),
+                "strata_resources": backend_meta.get("strata_resources"),
                 "strata_native": True,
                 "strata_run_config": native_cand.get("path"),
                 "strata_profile": native_cand.get("path"),
@@ -5102,6 +5109,81 @@ def _strata_resolve_profile(
     return out
 
 
+_STRATA_ASSETS_LOCK = threading.Lock()
+_STRATA_ASSETS_CACHE = {"ts": 0.0, "key": None, "data": None}
+_STRATA_ASSETS_TTL = 15.0
+
+
+def _strata_size_info(path, kind: str) -> dict:
+    raw = str(path or "").strip()
+    expanded = _strata_expand_path(raw) if raw else ""
+    exists = bool(expanded and os.path.exists(expanded))
+    is_dir = bool(exists and os.path.isdir(expanded))
+    size_bytes, files_n = _path_size(expanded) if exists else (0, 0)
+    return {
+        "kind": kind,
+        "path": expanded or None,
+        "exists": exists,
+        "is_dir": is_dir,
+        "bytes": int(size_bytes),
+        "gb": round(int(size_bytes) / 1e9, 2),
+        "files": int(files_n),
+    }
+
+
+def _strata_assets_from_config(config, model=None, profile_path=None) -> dict:
+    """Real on-disk Strata Pack + PLE sizes parsed from a resolved run config."""
+    cfg = config if isinstance(config, dict) else {}
+    args = cfg.get("args") if isinstance(cfg.get("args"), list) else []
+
+    def arg_value(flag: str):
+        for i, item in enumerate(args):
+            if not isinstance(item, str):
+                continue
+            if item == flag and i + 1 < len(args) and isinstance(args[i + 1], str):
+                return args[i + 1]
+            if item.startswith(flag + "="):
+                return item.split("=", 1)[1]
+        return None
+
+    pack_ref = arg_value("--pack")
+    ple_ref = arg_value("--ple-gguf")
+    profile_ref = str(profile_path or "")
+    key = (pack_ref or "", ple_ref or "", profile_ref)
+    now = time.time()
+    with _STRATA_ASSETS_LOCK:
+        cached = _STRATA_ASSETS_CACHE.get("data")
+        if (
+            cached is not None
+            and _STRATA_ASSETS_CACHE.get("key") == key
+            and now - float(_STRATA_ASSETS_CACHE.get("ts") or 0.0) < _STRATA_ASSETS_TTL
+        ):
+            out = dict(cached)
+            out["model"] = model
+            out["updated_at"] = _STRATA_ASSETS_CACHE.get("ts") or now
+            return out
+    pack = _strata_size_info(pack_ref, "pack")
+    ple = _strata_size_info(ple_ref, "ple")
+    total = int(pack["bytes"]) + int(ple["bytes"])
+    out = {
+        "ok": bool(pack["exists"] or ple["exists"]),
+        "model": model,
+        "profile": profile_ref or None,
+        "pack": pack,
+        "ple": ple,
+        "total_bytes": total,
+        "total_gb": round(total / 1e9, 2),
+        "updated_at": now,
+    }
+    if not pack_ref and not ple_ref:
+        out["error"] = "run config does not declare --pack or --ple-gguf"
+    elif not out["ok"]:
+        out["error"] = "Strata Pack/PLE files not found on disk"
+    with _STRATA_ASSETS_LOCK:
+        _STRATA_ASSETS_CACHE.update({"ts": now, "key": key, "data": dict(out)})
+    return out
+
+
 def strata_serve_plan(model: str, cfg: dict | None = None) -> dict:
     """Human-readable separate-port launch plan for a Strata model (no load)."""
     if cfg is None:
@@ -5120,6 +5202,11 @@ def strata_serve_plan(model: str, cfg: dict | None = None) -> dict:
     if resolution.get("ok") and profile:
         argv = [binary, "serve", "--profile", profile, "--port", str(port)]
         command = " ".join(shlex.quote(a) for a in argv)
+    assets = _strata_assets_from_config(
+        resolution.get("config") if resolution.get("ok") else None,
+        model=model,
+        profile_path=resolution.get("path") if resolution.get("ok") else None,
+    )
     return {
         "backend": "strata",
         "model": model,
@@ -5133,6 +5220,7 @@ def strata_serve_plan(model: str, cfg: dict | None = None) -> dict:
             "Strata ใช้ profile ของตัวเองและรันแยกพอร์ต — "
             "Dashboard ไม่โหลดโมเดลผ่าน llama-swap"
         ),
+        "strata_assets": assets,
         **_strata_profile_payload(resolution),
     }
 
@@ -7371,6 +7459,8 @@ def model_backend_info(
         ),
         "strata_profile_resolved": None,
         "strata_profile_error": None,
+        "strata_resources": None,
+        "strata_assets": None,
     }
     try:
         info.update(
@@ -7392,6 +7482,8 @@ def model_backend_info(
                 "strata_context_length": None,
                 "strata_command": None,
                 "strata_running": False,
+                "strata_resources": None,
+                "strata_assets": None,
             }
         )
     if include_plan:
@@ -7399,6 +7491,7 @@ def model_backend_info(
         info["strata_plan"] = plan
         info["strata_profile_resolved"] = plan.get("strata_profile_resolved")
         info["strata_profile_error"] = plan.get("strata_profile_error")
+        info["strata_assets"] = plan.get("strata_assets")
     return info
 
 
@@ -9615,6 +9708,256 @@ def strata_status_payload() -> dict:
     }
 
 
+_STRATA_RES_LOCK = threading.Lock()
+_STRATA_RES_CACHE = {"ts": 0.0, "key": None, "data": None}
+_STRATA_RES_TTL = 1.0
+
+
+def _strata_empty_resources(pid=None) -> dict:
+    return {
+        "ok": False,
+        "available": False,
+        "root_pid": pid,
+        "pids": [],
+        "processes": [],
+        "ram_bytes": 0,
+        "ram_mib": 0.0,
+        "ram_gb": 0.0,
+        "vram_mib": 0.0,
+        "vram_bytes": 0,
+        "vram_gb": 0.0,
+        "updated_at": time.time(),
+    }
+
+
+def _proc_stat_ppid(pid: int):
+    try:
+        with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="ignore") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    tail = raw.rsplit(")", 1)[-1].strip().split()
+    if len(tail) < 2:
+        return None
+    try:
+        return int(tail[1])
+    except ValueError:
+        return None
+
+
+def _proc_cmdline(pid: int) -> list[str]:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read(65536)
+    except OSError:
+        return []
+    return [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part]
+
+
+def _proc_rss_bytes(pid: int) -> int:
+    try:
+        with open(f"/proc/{pid}/status", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return int(parts[1]) * 1024
+    except (OSError, ValueError):
+        pass
+    try:
+        with open(f"/proc/{pid}/statm", "r", encoding="utf-8", errors="ignore") as f:
+            parts = f.read().split()
+        if len(parts) >= 2:
+            return int(parts[1]) * int(os.sysconf("SC_PAGE_SIZE"))
+    except Exception:
+        pass
+    return 0
+
+
+def _nvidia_vram_by_pid() -> dict[int, float]:
+    smi = shutil.which("nvidia-smi") or "/usr/bin/nvidia-smi"
+    if not smi or not os.path.isfile(smi):
+        return {}
+    try:
+        proc = subprocess.run(
+            [
+                smi,
+                "--query-compute-apps=pid,used_memory",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+        )
+    except Exception:
+        return {}
+    out = {}
+    for line in (proc.stdout or "").splitlines():
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) < 2:
+            continue
+        try:
+            pid = int(parts[0])
+            mib = float(parts[1])
+        except ValueError:
+            continue
+        out[pid] = out.get(pid, 0.0) + mib
+    return out
+
+
+def _strata_find_root_pid(port=None, hint_pid=None) -> tuple[int | None, dict[int, list[str]]]:
+    procs: dict[int, list[str]] = {}
+    ppid_of: dict[int, int] = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return (int(hint_pid) if hint_pid else None), procs
+    for name in entries:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        cmd = _proc_cmdline(pid)
+        if not cmd:
+            continue
+        procs[pid] = cmd
+        ppid = _proc_stat_ppid(pid)
+        if ppid is not None:
+            ppid_of[pid] = ppid
+    if hint_pid:
+        try:
+            hp = int(hint_pid)
+        except Exception:
+            hp = 0
+        if hp and hp in procs:
+            return hp, procs
+    want_port = None
+    if port not in (None, ""):
+        try:
+            want_port = int(port)
+        except Exception:
+            want_port = None
+    me = os.getpid()
+    port_matches = []
+    fallback = []
+    for pid, cmd in procs.items():
+        if pid == me:
+            continue
+        low_base = [os.path.basename(str(a)).lower() for a in cmd[:2]]
+        if not any(
+            b in ("strata", "strata.py") or b.startswith("strata.") for b in low_base
+        ):
+            continue
+        if "serve" not in cmd:
+            continue
+        joined = " ".join(cmd)
+        if "dashboard/server.py" in joined:
+            continue
+        candidate_port = None
+        for i, arg in enumerate(cmd):
+            if arg == "--port" and i + 1 < len(cmd):
+                try:
+                    candidate_port = int(cmd[i + 1])
+                except ValueError:
+                    pass
+            elif arg.startswith("--port="):
+                try:
+                    candidate_port = int(arg.split("=", 1)[1])
+                except ValueError:
+                    pass
+        if want_port is not None and candidate_port == want_port:
+            port_matches.append(pid)
+        else:
+            fallback.append(pid)
+    if len(port_matches) == 1:
+        return port_matches[0], procs
+    if port_matches:
+        return sorted(port_matches)[0], procs
+    if len(fallback) == 1:
+        return fallback[0], procs
+    return None, procs
+
+
+def _strata_process_resources(pid=None, port=None, model=None, refresh=False) -> dict:
+    """Real RAM (/proc RSS) + VRAM (nvidia-smi) for the Strata process tree."""
+    key = (str(pid or ""), str(port or ""), str(model or ""))
+    now = time.time()
+    with _STRATA_RES_LOCK:
+        cached = _STRATA_RES_CACHE.get("data")
+        if (
+            not refresh
+            and cached is not None
+            and _STRATA_RES_CACHE.get("key") == key
+            and now - float(_STRATA_RES_CACHE.get("ts") or 0.0) < _STRATA_RES_TTL
+        ):
+            return dict(cached)
+    root_pid, procs = _strata_find_root_pid(port=port, hint_pid=pid)
+    if not root_pid:
+        data = _strata_empty_resources(pid)
+        with _STRATA_RES_LOCK:
+            _STRATA_RES_CACHE.update({"ts": now, "key": key, "data": dict(data)})
+        return data
+    children: dict[int, list[int]] = {}
+    for p, cmd in procs.items():
+        pp = _proc_stat_ppid(p)
+        if pp is not None:
+            children.setdefault(pp, []).append(p)
+    tree = []
+    stack = [root_pid]
+    seen = set()
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        tree.append(cur)
+        for kid in children.get(cur, []):
+            if kid not in seen:
+                stack.append(kid)
+    vram_by_pid = _nvidia_vram_by_pid()
+    items = []
+    total_rss = 0
+    total_vram = 0.0
+    for p in sorted(tree, key=lambda x: (x != root_pid, x)):
+        cmd = procs.get(p) or _proc_cmdline(p)
+        name = os.path.basename(cmd[0]) if cmd else f"pid-{p}"
+        if name.lower().startswith("python") and len(cmd) > 1:
+            name = os.path.basename(cmd[1]) or name
+        rss = _proc_rss_bytes(p)
+        vram = float(vram_by_pid.get(p, 0.0) or 0.0)
+        total_rss += rss
+        total_vram += vram
+        items.append(
+            {
+                "pid": p,
+                "name": name,
+                "rss_bytes": rss,
+                "ram_mib": round(rss / (1024 * 1024), 1),
+                "ram_gb": round(rss / 1e9, 2),
+                "vram_mib": round(vram, 1),
+                "vram_gb": round(vram * 1024 * 1024 / 1e9, 2),
+                "is_root": p == root_pid,
+            }
+        )
+    vram_bytes = int(round(total_vram * 1024 * 1024))
+    data = {
+        "ok": bool(items),
+        "available": bool(items),
+        "root_pid": root_pid,
+        "pids": tree,
+        "processes": items,
+        "ram_bytes": total_rss,
+        "ram_mib": round(total_rss / (1024 * 1024), 1),
+        "ram_gb": round(total_rss / 1e9, 2),
+        "vram_mib": round(total_vram, 1),
+        "vram_bytes": vram_bytes,
+        "vram_gb": round(vram_bytes / 1e9, 2),
+        "updated_at": time.time(),
+    }
+    with _STRATA_RES_LOCK:
+        _STRATA_RES_CACHE.update({"ts": now, "key": key, "data": dict(data)})
+    return data
+
+
 def _strata_model_runtime_fields(
     model: str, cfg: dict | None = None, probe_external: bool = False
 ) -> dict:
@@ -9641,6 +9984,7 @@ def _strata_model_runtime_fields(
         "strata_context_length": None,
         "strata_command": None,
         "strata_running": bool(managed),
+        "strata_resources": None,
     }
     if same_model:
         fields.update(
@@ -9655,6 +9999,12 @@ def _strata_model_runtime_fields(
                 "strata_command": snap.get("command"),
             }
         )
+        if managed:
+            fields["strata_resources"] = _strata_process_resources(
+                pid=snap.get("pid"),
+                port=fields.get("strata_effective_port"),
+                model=model,
+            )
         if snap.get("external"):
             verify_url = snap.get("url") or strata_url_for_port(configured)
             vprobe = strata_probe(verify_url, timeout=1.0)
@@ -9678,6 +10028,11 @@ def _strata_model_runtime_fields(
                         "strata_error": None,
                         "strata_context_length": vctx or snap.get("context_length"),
                         "strata_command": None,
+                        "strata_resources": _strata_process_resources(
+                            pid=None,
+                            port=fields.get("strata_effective_port") or configured,
+                            model=model,
+                        ),
                     }
                 )
                 return fields
@@ -9695,6 +10050,7 @@ def _strata_model_runtime_fields(
                     "strata_command": None,
                     "strata_effective_port": configured,
                     "strata_url": strata_url_for_port(configured),
+                    "strata_resources": None,
                 }
             )
             snap = strata_runtime_snapshot()
@@ -9721,6 +10077,9 @@ def _strata_model_runtime_fields(
                     "strata_error": None,
                     "strata_context_length": ctx,
                     "strata_command": None,
+                    "strata_resources": _strata_process_resources(
+                        pid=None, port=configured, model=model
+                    ),
                 }
             )
     return fields
@@ -9809,6 +10168,11 @@ def _component_strata(include_version: bool = True):
         if not running and state not in ("starting", "stopping", "error"):
             state = "stopped"
     log_lines = list(snap.get("log") or [])
+    resources = (
+        _strata_process_resources(pid=pid if managed else None, port=effective_port, model=model)
+        if running
+        else _strata_empty_resources(pid)
+    )
     return {
         "installed": installed,
         "running": running,
@@ -9829,6 +10193,7 @@ def _component_strata(include_version: bool = True):
         "command": command,
         "log_tail": log_lines[-20:],
         "supported_architectures": list(STRATA_SUPPORTED_ARCHS),
+        "resources": resources,
     }
 
 
@@ -11160,6 +11525,7 @@ def build_status():
             "context_length": None,
             "command": None,
             "log_tail": [],
+            "resources": _strata_empty_resources(),
         }
     try:
         with _components_lock:
@@ -13976,6 +14342,8 @@ class Handler(BaseHTTPRequestHandler):
                         "strata_profile": backend_info.get("strata_profile") or "",
                         "strata_profile_resolved": backend_info.get("strata_profile_resolved"),
                         "strata_profile_error": backend_info.get("strata_profile_error"),
+                        "strata_resources": backend_info.get("strata_resources"),
+                        "strata_assets": backend_info.get("strata_assets"),
                         "backend_capabilities": backend_info,
                         "strata_provision": prov,
                     },
@@ -14950,6 +15318,8 @@ class Handler(BaseHTTPRequestHandler):
                 "strata_profile": backend_info.get("strata_profile") or "",
                 "strata_profile_resolved": backend_info.get("strata_profile_resolved"),
                 "strata_profile_error": backend_info.get("strata_profile_error"),
+                "strata_resources": backend_info.get("strata_resources"),
+                "strata_assets": backend_info.get("strata_assets"),
                 "backend_capabilities": backend_info,
                 "strata_provision": prov,
             }
