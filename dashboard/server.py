@@ -1274,6 +1274,71 @@ def list_llama_models() -> dict:
     }
 
 
+def openai_models_payload() -> dict:
+    """OpenAI-compatible /v1/models list merged across llama-swap + Strata."""
+    merged = list_llama_models().get("models") or []
+    rcode, raw_data = llama_api("GET", "/v1/models", timeout=5)
+    raw_by_id = {}
+    if rcode == 200 and isinstance(raw_data, dict):
+        for item in raw_data.get("data") or []:
+            if isinstance(item, dict) and item.get("id"):
+                raw_by_id[str(item["id"])] = item
+    now = int(time.time())
+    out = []
+    seen = set()
+    for m in merged:
+        if not isinstance(m, dict):
+            continue
+        mid = str(m.get("id") or m.get("key") or "").strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        raw = raw_by_id.get(mid)
+        if isinstance(raw, dict):
+            item = dict(raw)
+            item["id"] = mid
+        else:
+            created = now
+            src_path = m.get("strata_run_config") or m.get("path")
+            if isinstance(src_path, str) and src_path:
+                try:
+                    created = int(os.path.getmtime(src_path))
+                except OSError:
+                    created = now
+            is_strata = m.get("backend") == "strata" or bool(m.get("strata_native"))
+            item = {
+                "id": mid,
+                "object": "model",
+                "created": created,
+                "owned_by": "strata" if is_strata else (m.get("publisher") or "llama-swap"),
+            }
+        item.setdefault("object", "model")
+        item.setdefault("created", now)
+        item.setdefault(
+            "owned_by",
+            "strata"
+            if (m.get("backend") == "strata" or m.get("strata_native"))
+            else (m.get("publisher") or "llama-swap"),
+        )
+        item["status"] = {"value": "loaded" if m.get("loaded") else "unloaded"}
+        ctx = (
+            m.get("strata_context_length")
+            or m.get("context_length")
+            or m.get("max_context_length")
+        )
+        if ctx:
+            item.setdefault("context_length", ctx)
+            item.setdefault("max_model_len", ctx)
+        item["backend"] = m.get("backend") or "llama-swap"
+        if m.get("strata_native"):
+            item["strata_native"] = True
+        out.append(item)
+    for mid, item in raw_by_id.items():
+        if mid not in seen:
+            seen.add(mid)
+            out.append(item)
+    return {"object": "list", "data": out}
+
 
 # --------------------------------------------------------------------------
 # admin store (PBKDF2 password hash + TOTP) — no plaintext secret on disk
@@ -2424,6 +2489,21 @@ def run_benchmark(model: str, prompt: str | None = None, max_tokens: int = 220):
         max_tokens = max(32, min(2048, int(max_tokens)))
     except Exception:
         max_tokens = 220
+    route = model_backend_route(model)
+    if not route.get("ok"):
+        return {
+            "ok": False,
+            "error": str(route.get("error") or "backend unavailable")[:500],
+            "model": model,
+            "backend": route.get("backend") or "strata",
+            "state": route.get("state") or "error",
+            "port": route.get("port"),
+            "url": route.get("url"),
+            "elapsed_seconds": 0.0,
+        }
+    base = route.get("base") or LLAMA_SWAP
+    route_model = str(route.get("model") or model)
+    is_strata = route.get("backend") == "strata"
     peak = {"mib": 0.0}
     stop = threading.Event()
 
@@ -2437,73 +2517,174 @@ def run_benchmark(model: str, prompt: str | None = None, max_tokens: int = 220):
                 pass
             time.sleep(0.2)
 
-    _rcode, running_before, _rraw = llama_running(timeout=5)
-    was_loaded = any(
-        isinstance(r, dict) and (r.get("model") or r.get("id")) == model
-        for r in running_before
-    )
+    was_loaded = False
+    if is_strata:
+        was_loaded = bool(route.get("already_running"))
+    else:
+        try:
+            _rcode, running_before, _rraw = llama_running(timeout=5)
+            was_loaded = any(
+                isinstance(r, dict)
+                and (r.get("model") or r.get("id")) in (model, route_model)
+                for r in running_before
+            )
+        except Exception:
+            was_loaded = False
+    request_body = {
+        "model": route_model,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": max_tokens,
+        "temperature": 0.2,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
     th = threading.Thread(target=sampler, daemon=True)
     th.start()
     started = time.time()
-    code, data = llama_api(
-        "POST",
-        "/v1/chat/completions",
-        {
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": max_tokens,
-            "temperature": 0.2,
-            "stream": False,
-        },
-        timeout=900,
-    )
-    stop.set()
+    usage = {}
+    timings = {}
+    first_token_at = None
+    last_token_at = None
+    stream_parts = 0
+    preview_parts: list[str] = []
+    error_text = None
+    try:
+        req = Request(
+            base + "/v1/chat/completions",
+            data=json.dumps(request_body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+            method="POST",
+        )
+        try:
+            upstream = urlopen(req, timeout=900)
+        except HTTPError as e:
+            try:
+                raw = e.read()
+                obj = json.loads(raw) if raw else {}
+            except Exception:
+                obj = {}
+            err = obj.get("error") if isinstance(obj, dict) else None
+            if isinstance(err, dict):
+                err = err.get("message") or json.dumps(err, ensure_ascii=False)
+            error_text = str(err or f"HTTP {e.code}")[:500]
+            upstream = None
+        except Exception as e:
+            error_text = str(e)[:500]
+            upstream = None
+        if upstream is not None:
+            with upstream:
+                while True:
+                    raw_line = upstream.readline()
+                    if not raw_line:
+                        break
+                    line = raw_line.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if not raw or raw == "[DONE]":
+                        continue
+                    try:
+                        chunk = json.loads(raw)
+                    except Exception:
+                        continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    if chunk.get("error"):
+                        err = chunk.get("error")
+                        error_text = str(
+                            err.get("message") if isinstance(err, dict) else err
+                        )[:500]
+                        continue
+                    if isinstance(chunk.get("usage"), dict):
+                        usage = chunk["usage"] or {}
+                    if isinstance(chunk.get("timings"), dict):
+                        timings = chunk["timings"] or {}
+                    choices = chunk.get("choices") or []
+                    if not choices or not isinstance(choices[0], dict):
+                        continue
+                    choice = choices[0]
+                    delta = choice.get("delta") or {}
+                    if not isinstance(delta, dict):
+                        delta = {}
+                    text_bits = []
+                    got_part = False
+                    content = delta.get("content")
+                    if isinstance(content, str) and content:
+                        text_bits.append(content)
+                        got_part = True
+                    reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                    if isinstance(reasoning, str) and reasoning:
+                        text_bits.append(reasoning)
+                        got_part = True
+                    content_txt = choice.get("text")
+                    if isinstance(content_txt, str) and content_txt:
+                        text_bits.append(content_txt)
+                        got_part = True
+                    if got_part:
+                        stream_parts += 1
+                        now_t = time.time()
+                        if first_token_at is None:
+                            first_token_at = now_t
+                        last_token_at = now_t
+                        if len(preview_parts) < 400:
+                            preview = "".join(text_bits)
+                            if preview:
+                                preview_parts.append(preview[: 400 - sum(len(x) for x in preview_parts)])
+    finally:
+        stop.set()
     elapsed = round(time.time() - started, 3)
-    if code != 200:
-        err = (data or {}).get("error") if isinstance(data, dict) else None
-        if isinstance(err, dict):
-            err = err.get("message") or json.dumps(err, ensure_ascii=False)
+    if error_text:
         return {
             "ok": False,
-            "error": str(err or f"HTTP {code}")[:500],
+            "error": error_text[:500],
             "model": model,
+            "backend": "strata" if is_strata else "llama-swap",
             "elapsed_seconds": elapsed,
         }
-    result = data if isinstance(data, dict) else {}
-    choices = result.get("choices") or []
-    preview = ""
-    if choices and isinstance(choices[0], dict):
-        msg = choices[0].get("message") or {}
-        preview = str(
-            msg.get("content") or msg.get("reasoning_content") or ""
-        )[:400]
-    usage = result.get("usage") or {}
-    timings = result.get("timings") or {}
+    preview = "".join(preview_parts)[:400]
     prompt_n = _i(usage.get("prompt_tokens")) or _i(timings.get("prompt_n"))
-    out_n = _i(usage.get("completion_tokens")) or _i(
-        timings.get("predicted_n")
+    out_n = (
+        _i(usage.get("completion_tokens"))
+        or _i(timings.get("predicted_n"))
+        or stream_parts
     )
-    tps = _f(timings.get("predicted_per_second")) or None
     prompt_ms = _f(timings.get("prompt_ms"))
     pred_ms = _f(timings.get("predicted_ms"))
+    predicted_n = _i(timings.get("predicted_n")) or (
+        out_n if pred_ms > 0 else 0
+    )
+    tps = _f(timings.get("predicted_per_second"))
+    if tps <= 0 and predicted_n > 0 and pred_ms > 0:
+        tps = predicted_n / (pred_ms / 1000.0)
     load_time = None
     if not was_loaded and (prompt_ms or pred_ms):
         load_time = round(
             max(0.0, elapsed - (prompt_ms + pred_ms) / 1000.0), 3
         )
-    ttft = (
-        round((load_time or 0.0) + prompt_ms / 1000.0, 3)
-        if prompt_ms > 0
-        else None
-    )
-    if not tps and out_n:
-        gen_span = elapsed - (ttft or 0.0)
-        if gen_span > 0:
-            tps = round(out_n / gen_span, 2)
+    ttft = None
+    if first_token_at is not None:
+        ttft = round(max(0.0, first_token_at - started), 3)
+    elif prompt_ms > 0:
+        ttft = round((load_time or 0.0) + prompt_ms / 1000.0, 3)
+    if tps <= 0 and out_n:
+        gen_span = None
+        if (
+            first_token_at is not None
+            and last_token_at is not None
+            and last_token_at > first_token_at
+        ):
+            gen_span = last_token_at - first_token_at
+        if gen_span is None or gen_span <= 0:
+            span = elapsed - (ttft or 0.0)
+            if span > 0:
+                gen_span = span
+        if gen_span and gen_span > 0:
+            tps = out_n / gen_span
     comp_details = usage.get("completion_tokens_details") or {}
     record = {
         "ok": True,
         "model": model,
+        "backend": "strata" if is_strata else "llama-swap",
         "ts": time.time(),
         "elapsed_seconds": elapsed,
         "ttft": ttft,
@@ -6015,6 +6196,45 @@ def _strata_is_native(model: str, reg_m: dict | None = None) -> bool:
     return _strata_native_registry_model(key) is not None
 
 
+def _strata_native_alias_key(model: str) -> str:
+    """Map a Strata runtime model name (e.g. qwen4-...) to its native dashboard key.
+
+    llama-swap registry IDs always win, so a name that exists in llama-swap is
+    never silently redirected to Strata.
+    """
+    key = str(model or "").strip()
+    if not key or key.startswith("strata-"):
+        return ""
+    try:
+        if key in load_registry().get("index", {}):
+            return ""
+    except Exception:
+        pass
+    target_norm = _strata_norm_key(key)
+    if not target_norm:
+        return ""
+    for cand in _strata_native_models_raw():
+        cfg = cand.get("config") if isinstance(cand.get("config"), dict) else {}
+        names = [
+            cand.get("key"),
+            cand.get("tag"),
+            cfg.get("model_name"),
+            cfg.get("name"),
+            cfg.get("display_name"),
+        ]
+        for raw in names:
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            if raw.strip() == key or (
+                _strata_norm_key(raw) == target_norm
+                and raw.strip().lower() in (key.lower(), "strata-" + key.lower())
+            ):
+                alias_key = str(cand.get("key") or "").strip()
+                if alias_key and _strata_native_registry_model(alias_key):
+                    return alias_key
+    return ""
+
+
 def _strata_model_registry_meta(model: str) -> dict:
     reg_m = registry_model(model) or {}
     if reg_m:
@@ -6022,6 +6242,13 @@ def _strata_model_registry_meta(model: str) -> dict:
     key = str(model or "").strip()
     if key.startswith("strata-"):
         cand = _strata_native_registry_model(key)
+        if cand:
+            meta = _strata_native_model_meta(cand)
+            meta["strata_native"] = True
+            return meta
+    alias = _strata_native_alias_key(key)
+    if alias:
+        cand = _strata_native_registry_model(alias)
         if cand:
             meta = _strata_native_model_meta(cand)
             meta["strata_native"] = True
@@ -7186,16 +7413,33 @@ def _strata_stop_for_llama_route(reason: str = "route-llama-swap") -> dict | Non
 
 def model_backend_route(model: str) -> dict:
     """Resolve the effective chat backend for a model (auto-start/stop Strata)."""
+    requested = str(model or "").strip()
+    route_model = requested
     try:
-        cfg, _cfg_path = read_model_config(model)
+        if requested and requested not in load_registry().get("index", {}):
+            alias = _strata_native_alias_key(requested)
+            if alias:
+                route_model = alias
+    except Exception:
+        pass
+    try:
+        cfg, _cfg_path = read_model_config(route_model)
     except Exception:
         return {"ok": True, "backend": "llama-swap", "base": LLAMA_SWAP}
     if cfg.get("backend") != "strata":
         stop_res = _strata_stop_for_llama_route()
-        out = {"ok": True, "backend": "llama-swap", "base": LLAMA_SWAP}
+        out = {
+            "ok": True,
+            "backend": "llama-swap",
+            "base": LLAMA_SWAP,
+            "model": route_model,
+        }
+        if requested and requested != route_model:
+            out["requested_model"] = requested
         if stop_res is not None:
             out["strata_stop"] = stop_res
         return out
+    model = route_model
     plan = strata_serve_plan(model, cfg)
     reg_m = registry_model(model) or {}
     native = _strata_is_native(model, cfg)
@@ -7265,10 +7509,12 @@ def model_backend_route(model: str) -> dict:
         "fallback_port": res.get("fallback_port"),
         "url": res["url"],
         "model": model,
+        **({"requested_model": requested} if requested and requested != model else {}),
         "state": res.get("state"),
         "running": res.get("running"),
         "managed": res.get("managed"),
         "external": res.get("external"),
+        "already_running": bool(res.get("already_running")),
         "pid": res.get("pid"),
         "note": res.get("note"),
         "strata": res,
@@ -7278,6 +7524,35 @@ def model_backend_route(model: str) -> dict:
             else {}
         ),
     }
+
+
+def model_route_error_payload(route: dict) -> dict:
+    route = route if isinstance(route, dict) else {}
+    err_obj = {
+        "ok": False,
+        "backend": route.get("backend") or "strata",
+        "error": route.get("error") or "Strata backend unavailable",
+        "state": route.get("state") or "error",
+        "port": route.get("port"),
+        "url": route.get("url"),
+    }
+    if route.get("model"):
+        err_obj["model"] = route.get("model")
+    if route.get("log_tail"):
+        err_obj["log_tail"] = route.get("log_tail")
+    for key in (
+        "profile",
+        "profile_ok",
+        "profile_error",
+        "profile_source",
+        "profile_kind",
+        "profile_resolved_path",
+        "profiles_searched",
+        "strata_provision",
+    ):
+        if key in route:
+            err_obj[key] = route.get(key)
+    return err_obj
 
 
 def update_model_backend_config(
@@ -13396,6 +13671,10 @@ class Handler(BaseHTTPRequestHandler):
                 load_time = round(
                     max(0.0, total_time - (prompt_ms + pred_ms) / 1000.0), 3
                 )
+            if not tps and output_tokens and not pred_ms:
+                gen_secs = max(0.0, total_time - (prompt_ms / 1000.0 if prompt_ms > 0 else 0.0))
+                if gen_secs > 0:
+                    tps = round(output_tokens / gen_secs, 2)
         if endpoint.startswith("/api/v1/chat") or endpoint.startswith(
             "/v1/chat"
         ) or endpoint.startswith("/v1/completions") or endpoint.startswith(
@@ -13985,27 +14264,49 @@ class Handler(BaseHTTPRequestHandler):
             key_filter = qs.get("key", [""])[0] or "all"
             self.send_json(200, aggregate_usage(range_key, key_filter))
         elif path == "/v1/models":
-            ok, key_info = self.gateway_auth("chat")
+            ok, _key_info = self.gateway_auth("chat")
             if not ok:
                 return
-            self.proxy_json_request(
-                "GET", "/v1/models", None, "api-openai", "/v1/models", key_info
-            )
+            self.send_json(200, openai_models_payload())
         elif path.startswith("/v1/models/"):
-            ok, key_info = self.gateway_auth("chat")
+            ok, _key_info = self.gateway_auth("chat")
             if not ok:
                 return
-            self.proxy_json_request(
-                "GET", path, None, "api-openai", path, key_info
-            )
+            mid = unquote(path[len("/v1/models/"):]).strip().strip("/")
+            models = openai_models_payload().get("data") or []
+            found = None
+            for item in models:
+                if str(item.get("id") or "") == mid:
+                    found = item
+                    break
+            if found is None:
+                # Allow a Strata runtime model_name alias to resolve too.
+                alias = _strata_native_alias_key(mid)
+                if alias:
+                    for item in models:
+                        if str(item.get("id") or "") == alias:
+                            found = item
+                            break
+            if found is None:
+                self.send_json(
+                    404,
+                    {
+                        "error": {
+                            "message": f"The model '{mid}' does not exist",
+                            "type": "invalid_request_error",
+                            "param": "model",
+                            "code": "model_not_found",
+                        }
+                    },
+                )
+                return
+            self.send_json(200, found)
         elif path == "/api/v1/models":
             # Legacy OpenAI-compatible alias for old clients; format is /v1/models.
-            ok, key_info = self.gateway_auth("chat")
+            ok, _key_info = self.gateway_auth("chat")
             if not ok:
                 return
-            self.proxy_json_request(
-                "GET", "/v1/models", None, "api-openai", "/v1/models", key_info
-            )
+            self.send_json(200, openai_models_payload())
         else:
             self.send_text(404, "not found")
 
@@ -14446,33 +14747,15 @@ class Handler(BaseHTTPRequestHandler):
             payload.setdefault("stream", False)
             route = model_backend_route(str(payload.get("model") or "").strip())
             if not route.get("ok"):
-                err_obj = {
-                    "ok": False,
-                    "backend": "strata",
-                    "error": route.get("error") or "Strata backend unavailable",
-                    "state": route.get("state") or "error",
-                    "port": route.get("port"),
-                    "url": route.get("url"),
-                }
-                if route.get("log_tail"):
-                    err_obj["log_tail"] = route.get("log_tail")
-                for key in (
-                    "profile",
-                    "profile_ok",
-                    "profile_error",
-                    "profile_source",
-                    "profile_kind",
-                    "profile_resolved_path",
-                    "profiles_searched",
-                    "strata_provision",
-                ):
-                    if key in route:
-                        err_obj[key] = route.get(key)
                 self.send_json(
                     int(route.get("status") or 503),
-                    err_obj,
+                    model_route_error_payload(route),
                 )
                 return
+            # Keep the OpenAI-compatible upstream model id aligned with any
+            # Strata native alias that resolved this request.
+            if route.get("model") and str(payload.get("model") or "").strip() != route.get("model"):
+                payload["model"] = route.get("model")
             if payload.get("stream"):
                 payload.setdefault("stream_options", {})
                 payload["stream_options"]["include_usage"] = True
@@ -14500,20 +14783,58 @@ class Handler(BaseHTTPRequestHandler):
                 return
             payload = body if isinstance(body, dict) else {}
             payload.setdefault("stream", False)
+            route = model_backend_route(str(payload.get("model") or "").strip())
+            if not route.get("ok"):
+                self.send_json(
+                    int(route.get("status") or 503),
+                    model_route_error_payload(route),
+                )
+                return
+            if route.get("model") and str(payload.get("model") or "").strip() != route.get("model"):
+                payload["model"] = route.get("model")
             if payload.get("stream"):
+                payload.setdefault("stream_options", {})
+                payload["stream_options"]["include_usage"] = True
                 self.proxy_stream(
-                    "/v1/completions", payload, "api-openai", path, key_info
+                    "/v1/completions",
+                    payload,
+                    "api-openai",
+                    path,
+                    key_info,
+                    base=route.get("base"),
                 )
             else:
                 self.proxy_json_request(
-                    "POST", "/v1/completions", payload, "api-openai", path, key_info
+                    "POST",
+                    "/v1/completions",
+                    payload,
+                    "api-openai",
+                    path,
+                    key_info,
+                    base=route.get("base"),
                 )
         elif path == "/v1/embeddings":
             ok, key_info = self.gateway_auth("chat")
             if not ok:
                 return
+            payload = body if isinstance(body, dict) else {}
+            route = model_backend_route(str(payload.get("model") or "").strip())
+            if not route.get("ok"):
+                self.send_json(
+                    int(route.get("status") or 503),
+                    model_route_error_payload(route),
+                )
+                return
+            if route.get("model") and str(payload.get("model") or "").strip() != route.get("model"):
+                payload["model"] = route.get("model")
             self.proxy_json_request(
-                "POST", "/v1/embeddings", body, "api-openai", path, key_info
+                "POST",
+                "/v1/embeddings",
+                payload,
+                "api-openai",
+                path,
+                key_info,
+                base=route.get("base"),
             )
         elif path == "/api/v1/chat":
             ok, _key_info = self.gateway_auth("chat")
