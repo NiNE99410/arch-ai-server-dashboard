@@ -56,6 +56,7 @@
     <symbol id="i-settings" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.4M8 12.4v1.4M2.2 8h1.4M12.4 8h1.4M3.9 3.9l1 1M11.1 11.1l1 1M12.1 3.9l-1 1M4.9 11.1l-1 1"/></symbol>
     <symbol id="i-components" viewBox="0 0 16 16"><path d="M8 2.2 13 4.8v4.8L8 12.2 3 9.6V4.8z"/><path d="M3 4.8 8 7.4l5-2.6"/><path d="M8 7.4v4.8"/><path d="M10.4 10.8v2.6"/><path d="M9.1 12.1h2.6"/></symbol>
     <symbol id="i-doc" viewBox="0 0 16 16"><path d="M4 2.4h5l3 3v8.2H4z"/><path d="M9 2.4v3h3"/><path d="M5.8 8h4.4M5.8 10.4h4.4"/></symbol>
+    <symbol id="i-tailscale" viewBox="0 0 16 16"><circle cx="4" cy="4" r="1.2"/><circle cx="8" cy="4" r="1.2"/><circle cx="12" cy="4" r="1.2"/><circle cx="4" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12" cy="8" r="1.2"/><circle cx="4" cy="12" r="1.2"/><circle cx="8" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/></symbol>
   </defs>
 </svg>
 
@@ -78,6 +79,7 @@
         <button class="tab" data-tab="api" type="button"><svg class="ic" aria-hidden="true"><use href="#i-code"/></svg><span>API &amp; การใช้</span></button>
         <button class="tab" data-tab="logs" type="button"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg><span>Log</span></button>
         <button class="tab" data-tab="terminal" type="button"><svg class="ic" aria-hidden="true"><use href="#i-terminal"/></svg><span>Terminal</span></button>
+        <button class="tab" data-tab="tailscale" type="button"><svg class="ic" aria-hidden="true"><use href="#i-tailscale"/></svg><span>Tailscale</span></button>
         <button class="tab" data-tab="setup" type="button"><svg class="ic" aria-hidden="true"><use href="#i-wrench"/></svg><span>ติดตั้ง / Setup</span></button>
       </div>
       <div class="nav-group nav-secondary">
@@ -1201,6 +1203,10 @@
             <div class="install-item-head"><b>Strata</b><span id="installStrataBadge" class="badge">—</span></div>
             <small id="installStrataNote" class="muted">—</small>
           </div>
+          <div class="install-item" data-install="tailscale">
+            <div class="install-item-head"><b>Tailscale</b><span id="installTailscaleBadge" class="badge">—</span></div>
+            <small id="installTailscaleNote" class="muted">—</small>
+          </div>
         </div>
 
         <h3>ตัวเลือกติดตั้ง</h3>
@@ -1212,7 +1218,7 @@
           </div>
           <div class="copyrow">
             <span class="cmd-label">ครบชุด</span>
-            <code id="installCmdAll" class="code mono">./install.sh --with-openwebui --with-comfyui --with-openrgb --with-strata</code>
+            <code id="installCmdAll" class="code mono">./install.sh --with-openwebui --with-comfyui --with-openrgb --with-strata --with-tailscale</code>
             <button class="btn ghost small" data-copy="installCmdAll" type="button">Copy</button>
           </div>
           <div class="copyrow">
@@ -1235,13 +1241,100 @@
             <code id="installCmdStrata" class="code mono">./install.sh --with-strata</code>
             <button class="btn ghost small" data-copy="installCmdStrata" type="button">Copy</button>
           </div>
+          <div class="copyrow">
+            <span class="cmd-label">Tailscale</span>
+            <code id="installCmdTailscale" class="code mono">./install.sh --with-tailscale</code>
+            <button class="btn ghost small" data-copy="installCmdTailscale" type="button">Copy</button>
+          </div>
         </div>
         <details class="adv">
           <summary>?</summary>
           <p class="muted">component เสริมเป็น optional (ค่าเริ่มต้นปิด) — รัน install.sh ซ้ำด้วย flag ที่ต้องการเพื่อเพิ่มโดยไม่ลบข้อมูลเดิม</p>
-          <p class="muted">ค่าที่รองรับ: <code>--with-openwebui</code> <code>--with-comfyui</code> <code>--with-openrgb</code> <code>--with-strata</code> · <code>--without-*</code> เพื่อปิด</p>
+          <p class="muted">ค่าที่รองรับ: <code>--with-openwebui</code> <code>--with-comfyui</code> <code>--with-openrgb</code> <code>--with-strata</code> <code>--with-tailscale</code> · <code>--without-*</code> เพื่อปิด</p>
         </details>
       </article>
+    </div>
+  </section>
+
+  <!-- ================= TAILSCALE ================= -->
+  <section id="tab-tailscale" class="tab-panel">
+    <div class="panel" id="tailscalePanel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>Tailscale <span id="tailscaleBadge" class="badge">—</span></h2>
+          <p class="muted" id="tailscaleMeta">กำลังโหลดสถานะ Tailscale…</p>
+        </div>
+        <div class="toolbar">
+          <button id="tailscaleRefreshBtn" class="btn ghost small" type="button">Refresh</button>
+        </div>
+      </div>
+      <p id="tailscaleError" class="hint warn-text hidden"></p>
+
+      <div id="tailscaleInstallBox" class="panel hidden">
+        <h3>ยังไม่ได้ติดตั้ง Tailscale</h3>
+        <p class="hint" id="tailscaleInstallHint">Tailscale เป็นคอมโพเนนต์เสริม (ไม่บังคับ) — ติดตั้งเพื่อเชื่อมต่อเครื่องนี้เข้ากับ tailnet แบบส่วนตัว</p>
+        <div class="quick">
+          <button id="tailscaleInstallBtn" class="btn" type="button">ติดตั้ง Tailscale</button>
+        </div>
+        <p class="hint">หรือรันด้วยมือ: <code>./install.sh --with-tailscale</code> (ต้องมี sudo)</p>
+      </div>
+
+      <div id="tailscaleMainBox" class="hidden">
+        <div class="settings-grid">
+          <div>
+            <h3>สถานะการเชื่อมต่อ</h3>
+            <div class="kv"><span>สถานะ</span><b id="tailscaleState">—</b></div>
+            <div class="kv"><span>Backend state</span><b id="tailscaleBackend" class="mono">—</b></div>
+            <div class="kv"><span>Tailscale IP</span><b id="tailscaleIp" class="mono">—</b></div>
+            <div class="kv"><span>Hostname</span><b id="tailscaleHostnameValue" class="mono">—</b></div>
+            <div class="kv"><span>MagicDNS</span><b id="tailscaleDns" class="mono">—</b></div>
+            <div class="kv"><span>Tailnet</span><b id="tailscaleTailnet" class="mono">—</b></div>
+            <div class="kv"><span>Peers</span><b id="tailscalePeers" class="mono">—</b></div>
+            <div class="kv"><span>Version</span><b id="tailscaleVersion" class="mono">—</b></div>
+            <div class="kv"><span>Service (tailscaled)</span><b id="tailscaleService" class="mono">—</b></div>
+            <div class="quick">
+              <button id="tailscaleDownBtn" class="btn danger-ghost small" type="button">ตัดการเชื่อมต่อ (down)</button>
+              <button id="tailscaleLogoutBtn" class="btn danger small" type="button">ออกจาก Tailscale (logout)</button>
+            </div>
+          </div>
+          <div>
+            <h3>ล็อกอิน / เชื่อมต่อ</h3>
+            <p class="hint">เว้น auth key ว่าง: ระบบจะรัน <code>tailscale up</code> แล้วแสดงลิงก์ล็อกอินให้เปิดในเบราว์เซอร์</p>
+            <form id="tailscaleLoginForm" autocomplete="off">
+              <label class="field">
+                <span>Auth key (ไม่บังคับ)</span>
+                <input id="tailscaleAuthKey" class="input mono" type="password" autocomplete="off" placeholder="tskey-auth-... (เว้นว่างเพื่อล็อกอินผ่านเบราว์เซอร์)" spellcheck="false">
+              </label>
+              <label class="field">
+                <span>Hostname (ไม่บังคับ)</span>
+                <input id="tailscaleHostname" class="input mono" type="text" maxlength="63" placeholder="ค่าเริ่มต้น: ชื่อเครื่อง">
+              </label>
+              <div class="quick">
+                <label class="check"><input id="tailscaleSsh" type="checkbox" checked> เปิด SSH (--ssh)</label>
+                <label class="check"><input id="tailscaleAcceptRoutes" type="checkbox" checked> รับ routes (--accept-routes)</label>
+              </div>
+              <div class="quick">
+                <button id="tailscaleLoginBtn" class="btn" type="submit">เชื่อมต่อ / ล็อกอิน</button>
+                <button id="tailscaleCancelBtn" class="btn danger-ghost small hidden" type="button">ยกเลิกการล็อกอิน</button>
+              </div>
+            </form>
+            <div id="tailscaleLoginBox" class="panel hidden">
+              <h3>เปิดลิงก์เพื่อล็อกอิน</h3>
+              <p class="hint">เปิดลิงก์นี้ในเบราว์เซอร์แล้วลงชื่อเข้าใช้ Tailscale ระบบจะเชื่อมต่อให้อัตโนมัติ</p>
+              <p><a id="tailscaleLoginLink" class="mono" href="#" target="_blank" rel="noopener noreferrer">—</a></p>
+              <div class="quick">
+                <button id="tailscaleCopyLogin" class="btn ghost small" type="button">คัดลอกลิงก์</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="tailscaleJobBox" class="component-job hidden">
+          <div class="component-job-head">
+            <span>งาน Tailscale: <b id="tailscaleJobBadge" class="badge">—</b></span>
+          </div>
+          <pre id="tailscaleJobLog" class="logbox small"></pre>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -1529,6 +1622,15 @@
             <button id="componentInstall-strata" class="btn small" data-component-install="strata" type="button">ติดตั้ง</button>
             <button id="componentUpdate-strata" class="btn ghost small hidden" data-component-update="strata" type="button">อัปเดต</button>
             <button id="componentDelete-strata" class="btn danger-ghost small hidden" data-component-delete="strata" type="button">ลบ</button>
+          </div>
+        </div>
+        <div class="component-card" data-component="tailscale">
+          <div class="component-head"><b>Tailscale</b><span class="component-badges"><span id="componentUpdateBadge-tailscale" class="badge hidden">—</span><span id="componentBadge-tailscale" class="badge">—</span></span></div>
+          <small id="componentMeta-tailscale" class="muted">—</small>
+          <div class="component-actions">
+            <button id="componentInstall-tailscale" class="btn small" data-component-install="tailscale" type="button">ติดตั้ง</button>
+            <button id="componentUpdate-tailscale" class="btn ghost small hidden" data-component-update="tailscale" type="button">อัปเดต</button>
+            <button id="componentDelete-tailscale" class="btn danger-ghost small hidden" data-component-delete="tailscale" type="button">ลบ</button>
           </div>
         </div>
       </div>

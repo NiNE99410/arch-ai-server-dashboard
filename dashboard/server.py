@@ -280,6 +280,7 @@ _API_LOG_SKIP = {
     "/api/components/updates",
     "/api/components/update-check",
     "/api/components/check-updates",
+    "/api/tailscale/status",
     "/api/strata/status",
     "/api/strata/catalog",
     "/api/strata/install/status",
@@ -8220,17 +8221,18 @@ def rgb_devices(timeout: float = 25):
         return [f"error: {e}"]
 
 
-# ---- optional components (Ollama / Open WebUI / ComfyUI / OpenRGB / Strata) -
+# ---- optional components (Ollama / Open WebUI / ComfyUI / OpenRGB / Strata / Tailscale) --
 # Single source of truth for "what is actually installed on this box". The UI
 # hides menu entries and cards for components that are not present, and the
 # settings tab can start a whitelisted installer job.
-COMPONENT_IDS = ("ollama", "openwebui", "comfyui", "openrgb", "strata")
+COMPONENT_IDS = ("ollama", "openwebui", "comfyui", "openrgb", "strata", "tailscale")
 COMPONENT_LABELS = {
     "ollama": "Ollama",
     "openwebui": "Open WebUI",
     "comfyui": "ComfyUI",
     "openrgb": "OpenRGB",
     "strata": "Strata",
+    "tailscale": "Tailscale",
 }
 _COMPONENT_INSTALL_FLAGS = {
     "ollama": "INSTALL_OLLAMA",
@@ -8238,6 +8240,7 @@ _COMPONENT_INSTALL_FLAGS = {
     "comfyui": "INSTALL_COMFYUI",
     "openrgb": "INSTALL_OPENRGB",
     "strata": "INSTALL_STRATA",
+    "tailscale": "INSTALL_TAILSCALE",
 }
 _components_cache = {"ts": 0.0, "data": None}
 _components_lock = threading.Lock()
@@ -10214,6 +10217,7 @@ def components_status(refresh: bool = False) -> dict:
         "comfyui": _component_comfyui,
         "openrgb": _component_openrgb,
         "strata": _component_strata,
+        "tailscale": _component_tailscale,
     }
     components = {}
     for cid in COMPONENT_IDS:
@@ -10238,6 +10242,7 @@ _COMPONENT_UPDATE_SOURCES = {
     "comfyui": ("github", "comfyanonymous/ComfyUI"),
     "openrgb": ("gitlab", "CalcProgrammer1%2FOpenRGB"),
     "strata": ("github", "Niko1221/Strata"),
+    "tailscale": ("github", "tailscale/tailscale"),
 }
 _COMPONENT_UPDATE_FLAGS = {
     "ollama": "UPDATE_OLLAMA",
@@ -10245,6 +10250,7 @@ _COMPONENT_UPDATE_FLAGS = {
     "comfyui": "UPDATE_COMFYUI",
     "openrgb": "UPDATE_OPENRGB",
     "strata": "STRATA_UPDATE",
+    "tailscale": "UPDATE_TAILSCALE",
 }
 _COMPONENT_UNINSTALL_FLAGS = {
     "ollama": "UNINSTALL_OLLAMA",
@@ -10252,6 +10258,7 @@ _COMPONENT_UNINSTALL_FLAGS = {
     "comfyui": "UNINSTALL_COMFYUI",
     "openrgb": "UNINSTALL_OPENRGB",
     "strata": "UNINSTALL_STRATA",
+    "tailscale": "UNINSTALL_TAILSCALE",
 }
 _updates_cache = {"ts": 0.0, "latest": {}, "errors": {}}
 _updates_lock = threading.Lock()
@@ -10500,16 +10507,19 @@ def _component_job_env(component: str, dry_run: bool, action: str = "install") -
         "INSTALL_COMFYUI": "0",
         "INSTALL_OPENRGB": "0",
         "INSTALL_STRATA": "0",
+        "INSTALL_TAILSCALE": "0",
         "STRATA_UPDATE": "0",
         "UPDATE_OLLAMA": "0",
         "UPDATE_OPENWEBUI": "0",
         "UPDATE_COMFYUI": "0",
         "UPDATE_OPENRGB": "0",
+        "UPDATE_TAILSCALE": "0",
         "UNINSTALL_OLLAMA": "0",
         "UNINSTALL_OPENWEBUI": "0",
         "UNINSTALL_COMFYUI": "0",
         "UNINSTALL_OPENRGB": "0",
         "UNINSTALL_STRATA": "0",
+        "UNINSTALL_TAILSCALE": "0",
     }
     if action == "uninstall":
         job_env[_COMPONENT_UNINSTALL_FLAGS[component]] = "1"
@@ -10788,6 +10798,668 @@ def component_install_status(job_id: str = ""):
             key=lambda j: j.get("started") or 0,
             reverse=True,
         ),
+    }
+
+
+# ---- Tailscale: status, interactive login job, disconnect/logout ----------
+# Tailscale is an optional component. When the dashboard user is configured as
+# the Tailscale operator (`tailscale set --operator=$USER` by the installer),
+# `tailscale status/up/down/logout` work directly without sudo. Otherwise we
+# fall back to sudo (NOPASSWD or the sudo password prompt, same as components).
+_TAILSCALE_JOB: dict | None = None
+_TAILSCALE_JOB_LOCK = threading.RLock()
+_TAILSCALE_LOGIN_TIMEOUT = max(
+    30.0, env_float("DASHBOARD_TAILSCALE_LOGIN_TIMEOUT_SEC", 600.0)
+)
+_TAILSCALE_LOG_LINES = 200
+_TAILSCALE_LOGIN_URL_RE = re.compile(
+    r"https://login\.tailscale\.com/[A-Za-z0-9_/?=&.%+~-]+"
+)
+_TAILSCALE_SECRET_RE = re.compile(r"tskey-[A-Za-z0-9_-]+")
+_TAILSCALE_AUTHKEY_FLAG_RE = re.compile(
+    r"(--?auth[_-]?key[= ]+)[^\s\"']+", re.IGNORECASE
+)
+
+
+def _tailscale_bin() -> str:
+    for cand in ("/usr/bin/tailscale", "/usr/local/bin/tailscale"):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return shutil.which("tailscale") or ""
+
+
+def _tailscale_bool(value, default: bool = False) -> bool:
+    if value is None:
+        return bool(default)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def _tailscale_redact(text, extra_secrets=()) -> str:
+    out = str(text or "")
+    for secret in extra_secrets or ():
+        secret = str(secret or "")
+        if len(secret) >= 6 and secret in out:
+            out = out.replace(secret, "***")
+    out = _TAILSCALE_SECRET_RE.sub("tskey-***", out)
+    out = _TAILSCALE_AUTHKEY_FLAG_RE.sub(r"\1***", out)
+    return out
+
+
+def _tailscale_read_status(binary: str):
+    """Read `tailscale status --json`; returns (data_or_None, rc, error)."""
+    try:
+        p = subprocess.run(
+            [binary, "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env={**os.environ, "HOME": HOME},
+            stdin=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        return None, 127, "tailscale binary not found"
+    except subprocess.TimeoutExpired:
+        return None, 124, "tailscale status timed out"
+    except Exception as e:  # pragma: no cover - defensive
+        return None, 1, str(e)[:300]
+    stdout = (p.stdout or "").strip()
+    if p.returncode == 0 and stdout:
+        try:
+            data = json.loads(stdout)
+            if isinstance(data, dict):
+                return data, 0, None
+            return None, 1, "unexpected tailscale status payload"
+        except Exception as e:
+            return None, 1, f"invalid tailscale status JSON: {str(e)[:160]}"
+    err = (p.stderr or "").strip() or stdout
+    return None, p.returncode or 1, (err or "tailscale status unavailable")[:300]
+
+
+def _tailscale_job_public(job=None) -> dict | None:
+    with _TAILSCALE_JOB_LOCK:
+        if job is None:
+            job = _TAILSCALE_JOB
+        if not job:
+            return None
+        out = list(job.get("output") or [])
+        started = job.get("started")
+        finished = job.get("finished")
+        return {
+            "id": job["id"],
+            "status": job.get("status") or "queued",
+            "mode": job.get("mode") or "interactive",
+            "started": started,
+            "finished": finished,
+            "elapsed": round((finished or time.time()) - started, 1) if started else 0,
+            "exit_code": job.get("exit_code"),
+            "timed_out": bool(job.get("timed_out")),
+            "cancelled": bool(job.get("cancel_requested")),
+            "auth_url": job.get("auth_url"),
+            "hostname": job.get("hostname"),
+            "ssh": bool(job.get("ssh")),
+            "accept_routes": bool(job.get("accept_routes")),
+            "lines": len(out),
+            "log": out[-_TAILSCALE_LOG_LINES:],
+            "output": out[-_TAILSCALE_LOG_LINES:],
+            "error": job.get("error"),
+        }
+
+
+def _tailscale_job_log(job: dict, line, secrets=()) -> str:
+    text = ANSI.sub("", str(line or "")).rstrip("\r\n")
+    if not text.strip():
+        return ""
+    text = _tailscale_redact(text, secrets)[:2000]
+    with _TAILSCALE_JOB_LOCK:
+        job["output"].append(text)
+        job["lines"] = len(job["output"])
+        if not job.get("auth_url"):
+            m = _TAILSCALE_LOGIN_URL_RE.search(text)
+            if m:
+                url = m.group(0).rstrip(".,);]'\"")
+                if url:
+                    job["auth_url"] = url[:500]
+    return text
+
+
+def _tailscale_kill_later(proc, delay: float = 5.0) -> None:
+    def _kill():
+        try:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+        except Exception:
+            pass
+
+    threading.Thread(target=_kill, daemon=True, name="tailscale-kill-later").start()
+
+
+def _tailscale_command_plan(args, sudo_password=None):
+    """Resolve argv for a tailscale command via operator (direct) or sudo.
+
+    Returns (argv, sudo_stdin, http_code, error_payload).
+    """
+    binary = _tailscale_bin()
+    if not binary:
+        return None, None, 409, {
+            "ok": False,
+            "error": "ยังไม่ได้ติดตั้ง Tailscale — ติดตั้งก่อนในแท็บ Tailscale หรือรัน ./install.sh --with-tailscale",
+            "error_code": "tailscale_not_installed",
+        }
+    rc, _out = _cmd_out([binary, "status", "--json"], timeout=5)
+    if rc == 0:
+        return [binary] + list(args), None, 0, None
+    sudo_rc, _sudo_out = _cmd_out(["sudo", "-n", "true"], timeout=3)
+    if sudo_rc == 0:
+        return ["sudo", "-n", binary] + list(args), None, 0, None
+    if isinstance(sudo_password, str) and sudo_password:
+        return ["sudo", "-S", "-p", "", binary] + list(args), sudo_password, 0, None
+    return None, None, 403, {
+        "ok": False,
+        "error": (
+            "ต้องสิทธิ์ root สำหรับสั่ง Tailscale — กรุณากรอกรหัส sudo "
+            "หรือตั้ง operator ด้วย: sudo tailscale set --operator=$USER"
+        ),
+        "error_code": "sudo_required",
+        "needs_sudo_password": True,
+    }
+
+
+def _tailscale_login_worker(job: dict, argv: list, sudo_stdin=None, authkey=None) -> None:
+    proc = None
+    stop = threading.Event()
+    secrets = [authkey] if authkey else []
+    try:
+        with _TAILSCALE_JOB_LOCK:
+            if job.get("cancel_requested"):
+                job["status"] = "cancelled"
+                job["finished"] = time.time()
+                job["error"] = None
+                return
+            job["status"] = "running"
+        envp = {
+            "PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
+            "HOME": HOME,
+            "LANG": os.environ.get("LANG") or "C.UTF-8",
+            "NO_COLOR": "1",
+        }
+        proc = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.PIPE if sudo_stdin else subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+            env=envp,
+            cwd=HOME,
+            start_new_session=True,
+        )
+        with _TAILSCALE_JOB_LOCK:
+            job["proc"] = proc
+            job["pid"] = proc.pid
+            if job.get("cancel_requested"):
+                # Cancel raced with process start.
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except Exception:
+                    pass
+        if sudo_stdin:
+            try:
+                proc.stdin.write(sudo_stdin + "\n")
+                proc.stdin.flush()
+            except Exception:
+                pass
+            finally:
+                sudo_stdin = None
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+
+        def _watch():
+            if stop.wait(_TAILSCALE_LOGIN_TIMEOUT):
+                return
+            if proc.poll() is None:
+                with _TAILSCALE_JOB_LOCK:
+                    job["timed_out"] = True
+                _tailscale_job_log(
+                    job,
+                    f"[timeout] tailscale login exceeded {_TAILSCALE_LOGIN_TIMEOUT:.0f}s",
+                    secrets,
+                )
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except Exception:
+                    pass
+                time.sleep(5.0)
+                if proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except Exception:
+                        pass
+
+        threading.Thread(target=_watch, daemon=True, name="tailscale-login-timeout").start()
+        for raw_line in proc.stdout:
+            _tailscale_job_log(job, raw_line, secrets)
+        rc = proc.wait()
+        with _TAILSCALE_JOB_LOCK:
+            job["exit_code"] = rc
+            timed_out = bool(job.get("timed_out"))
+            cancel_req = bool(job.get("cancel_requested"))
+        if timed_out:
+            status = "error"
+            error = f"Tailscale login เกินเวลา {_TAILSCALE_LOGIN_TIMEOUT:.0f} วินาที"
+        elif cancel_req:
+            status = "cancelled"
+            error = None
+        elif rc == 0:
+            status = "done"
+            error = None
+        else:
+            status = "error"
+            error = f"tailscale up ออกด้วยรหัส {rc}"
+        with _TAILSCALE_JOB_LOCK:
+            job["status"] = status
+            job["error"] = error
+            job["finished"] = time.time()
+            job["proc"] = None
+        if error:
+            _tailscale_job_log(job, f"[error] {error}", secrets)
+        else:
+            _tailscale_job_log(job, f"[{status}]", secrets)
+    except Exception as e:
+        with _TAILSCALE_JOB_LOCK:
+            job["status"] = "error"
+            job["error"] = _tailscale_redact(str(e)[:300], secrets)
+            job["finished"] = time.time()
+            job["proc"] = None
+        _tailscale_job_log(job, f"[error] {e}", secrets)
+    finally:
+        stop.set()
+        sudo_stdin = None
+        with _TAILSCALE_JOB_LOCK:
+            if job.get("finished") is None:
+                job["finished"] = time.time()
+            if job.get("status") in ("queued", "running", "cancelling"):
+                job["status"] = "error"
+                job["error"] = job.get("error") or "tailscale login worker stopped"
+        log_event(
+            "system",
+            f"tailscale login {job.get('status')} job={job.get('id')} exit={job.get('exit_code')}",
+        )
+        _invalidate_components_cache()
+
+
+def tailscale_login_start(body, sudo_password=None):
+    """Start interactive (or authkey) `tailscale up` as a background job."""
+    body = body if isinstance(body, dict) else {}
+    sudo_password = sudo_password if isinstance(sudo_password, str) and sudo_password else None
+    if not _tailscale_bin():
+        return 409, {
+            "ok": False,
+            "error": "ยังไม่ได้ติดตั้ง Tailscale — ติดตั้งก่อนในแท็บ Tailscale หรือรัน ./install.sh --with-tailscale",
+            "error_code": "tailscale_not_installed",
+        }
+    authkey = str(body.get("authkey") or body.get("auth_key") or "").strip()
+    if authkey and (
+        len(authkey) > 512 or re.search(r"[\s\x00-\x1f\x7f]", authkey)
+    ):
+        return 400, {
+            "ok": False,
+            "error": "auth key ไม่ถูกต้อง (ต้องไม่เกิน 512 ตัวอักษรและห้ามมีช่องว่าง)",
+            "error_code": "invalid_authkey",
+        }
+    hostname = str(body.get("hostname") or env("TAILSCALE_HOSTNAME") or "").strip()
+    if hostname and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", hostname):
+        return 400, {
+            "ok": False,
+            "error": "ชื่อโฮสต์ต้องเป็น a-z, 0-9, - ยาว 1-63 ตัว และเริ่มด้วยตัวอักษรหรือตัวเลข",
+            "error_code": "invalid_hostname",
+        }
+    ssh = _tailscale_bool(body.get("ssh"), True)
+    accept_routes = _tailscale_bool(body.get("accept_routes"), True)
+    with _TAILSCALE_JOB_LOCK:
+        cur = _TAILSCALE_JOB
+        if cur and cur.get("status") in ("queued", "running", "cancelling"):
+            return 409, {
+                "ok": False,
+                "error": "มีการล็อกอิน Tailscale กำลังทำงานอยู่ — รอให้เสร็จหรือยกเลิกก่อน",
+                "error_code": "job_active",
+                "job": _tailscale_job_public(cur),
+            }
+    args = ["up"]
+    if authkey:
+        args.append(f"--authkey={authkey}")
+    if hostname:
+        args.append(f"--hostname={hostname}")
+    if ssh:
+        args.append("--ssh")
+    if accept_routes:
+        args.append("--accept-routes")
+    argv, sudo_stdin, code, payload = _tailscale_command_plan(args, sudo_password)
+    if code:
+        return code, payload
+    job = {
+        "id": secrets.token_urlsafe(9),
+        "status": "queued",
+        "mode": "authkey" if authkey else "interactive",
+        "started": time.time(),
+        "finished": None,
+        "exit_code": None,
+        "timed_out": False,
+        "cancel_requested": False,
+        "auth_url": None,
+        "hostname": hostname or None,
+        "ssh": bool(ssh),
+        "accept_routes": bool(accept_routes),
+        "error": None,
+        "output": deque(maxlen=_TAILSCALE_LOG_LINES),
+        "lines": 0,
+        "proc": None,
+        "pid": None,
+    }
+    with _TAILSCALE_JOB_LOCK:
+        # Re-check active in case of a concurrent start.
+        prev = _TAILSCALE_JOB
+        if prev and prev.get("status") in ("queued", "running", "cancelling"):
+            return 409, {
+                "ok": False,
+                "error": "มีการล็อกอิน Tailscale กำลังทำงานอยู่ — รอให้เสร็จหรือยกเลิกก่อน",
+                "error_code": "job_active",
+                "job": _tailscale_job_public(prev),
+            }
+        globals()["_TAILSCALE_JOB"] = job
+        public = _tailscale_job_public(job)
+    log_event(
+        "system",
+        "tailscale login start "
+        f"job={job['id']} mode={job['mode']} hostname={job['hostname'] or '-'} "
+        f"ssh={int(ssh)} accept_routes={int(accept_routes)}",
+    )
+    threading.Thread(
+        target=_tailscale_login_worker,
+        args=(job, argv, sudo_stdin, authkey or None),
+        daemon=True,
+        name="tailscale-login",
+    ).start()
+    sudo_stdin = None
+    return 202, {"ok": True, "job": public, "status": tailscale_status_payload()}
+
+
+def _tailscale_cancel_active(wait_seconds: float = 5.0) -> dict | None:
+    """Cancel an active login job (used before down/logout). Returns job public."""
+    proc = None
+    with _TAILSCALE_JOB_LOCK:
+        job = _TAILSCALE_JOB
+        if not job or job.get("status") not in ("queued", "running", "cancelling"):
+            return None
+        if job.get("status") != "cancelling":
+            job["cancel_requested"] = True
+            job["status"] = "cancelling"
+        proc = job.get("proc")
+    if proc is not None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except Exception:
+            pass
+        deadline = time.time() + max(0.0, wait_seconds)
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.1)
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+    # Let the worker finalize the cancelled state briefly.
+    deadline = time.time() + 1.5
+    while time.time() < deadline:
+        with _TAILSCALE_JOB_LOCK:
+            if job.get("status") not in ("queued", "running", "cancelling"):
+                break
+        time.sleep(0.05)
+    return _tailscale_job_public(job)
+
+
+def tailscale_cancel_start():
+    with _TAILSCALE_JOB_LOCK:
+        job = _TAILSCALE_JOB
+        if not job:
+            return 404, {
+                "ok": False,
+                "error": "ไม่มีงานล็อกอิน Tailscale",
+                "error_code": "job_not_found",
+            }
+        if job.get("status") not in ("queued", "running", "cancelling"):
+            return 409, {
+                "ok": False,
+                "error": "งานล็อกอิน Tailscale นี้จบแล้ว",
+                "error_code": "job_finished",
+                "job": _tailscale_job_public(job),
+            }
+        if job.get("status") != "cancelling":
+            job["cancel_requested"] = True
+            job["status"] = "cancelling"
+        proc = job.get("proc")
+    _tailscale_job_log(job, "[cancel] กำลังยกเลิกการล็อกอิน…")
+    if proc is not None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except Exception:
+            pass
+        _tailscale_kill_later(proc, 5.0)
+    elif job.get("pid"):
+        try:
+            os.killpg(int(job["pid"]), signal.SIGTERM)
+        except Exception:
+            pass
+    log_event("system", f"tailscale login cancel job={job.get('id')}")
+    return 200, {"ok": True, "cancelled": True, "job": _tailscale_job_public(job)}
+
+
+def _tailscale_run_sync(args, sudo_password=None, timeout: float = 25.0):
+    """Run a short non-interactive tailscale action (down/logout)."""
+    sudo_password = sudo_password if isinstance(sudo_password, str) and sudo_password else None
+    argv, sudo_stdin, code, payload = _tailscale_command_plan(args, sudo_password)
+    if code:
+        return code, payload
+    kwargs = {
+        "capture_output": True,
+        "text": True,
+        "timeout": timeout,
+        "env": {
+            "PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
+            "HOME": HOME,
+            "LANG": os.environ.get("LANG") or "C.UTF-8",
+            "NO_COLOR": "1",
+        },
+        "cwd": HOME,
+    }
+    if sudo_stdin:
+        kwargs["input"] = sudo_stdin + "\n"
+    else:
+        kwargs["stdin"] = subprocess.DEVNULL
+    try:
+        proc = subprocess.run(argv, **kwargs)
+    except subprocess.TimeoutExpired:
+        return 504, {
+            "ok": False,
+            "error": f"tailscale {args[0]} ใช้เวลาเกิน {timeout:.0f} วินาที",
+            "error_code": "timeout",
+        }
+    except Exception as e:
+        return 500, {
+            "ok": False,
+            "error": _tailscale_redact(str(e)[:300], [sudo_stdin] if sudo_stdin else ()),
+            "error_code": "command_failed",
+        }
+    out = _tailscale_redact(
+        ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip(),
+        [sudo_stdin] if sudo_stdin else (),
+    )
+    if proc.returncode != 0:
+        return 502, {
+            "ok": False,
+            "error": (out[-500:] or f"tailscale {args[0]} ออกด้วยรหัส {proc.returncode}"),
+            "error_code": "command_failed",
+            "exit_code": proc.returncode,
+            "output": out[-2000:],
+        }
+    return 200, {"ok": True, "exit_code": 0, "output": out[-2000:]}
+
+
+def _tailscale_action_start(action: str, body, sudo_password=None):
+    body = body if isinstance(body, dict) else {}
+    if body.get("confirm") is not True:
+        return 400, {
+            "ok": False,
+            "error": f"ต้องยืนยันก่อนดำเนินการ Tailscale ({action}) (confirm: true)",
+            "error_code": "confirm_required",
+        }
+    cancelled = _tailscale_cancel_active()
+    code, res = _tailscale_run_sync([action], sudo_password)
+    log_event(
+        "system",
+        f"tailscale {action} rc={code}"
+        + (f" cancelled_login_job={cancelled.get('id')}" if cancelled else ""),
+    )
+    _invalidate_components_cache()
+    payload = tailscale_status_payload()
+    payload.update(res)
+    payload["ok"] = code == 200
+    payload["action"] = action
+    if cancelled:
+        payload["cancelled_login_job"] = cancelled.get("id")
+    return code, payload
+
+
+def tailscale_down_start(body, sudo_password=None):
+    return _tailscale_action_start("down", body, sudo_password=sudo_password)
+
+
+def tailscale_logout_start(body, sudo_password=None):
+    return _tailscale_action_start("logout", body, sudo_password=sudo_password)
+
+
+def tailscale_status_payload(include_job: bool = True) -> dict:
+    """Read-only Tailscale/tailscaled state for the Dashboard tab."""
+    binary = _tailscale_bin()
+    installed = bool(binary)
+    rc_a, out_a = _cmd_out(["systemctl", "is-active", "tailscaled.service"], timeout=3)
+    active = out_a.strip() == "active"
+    rc_e, out_e = _cmd_out(["systemctl", "is-enabled", "tailscaled.service"], timeout=3)
+    enabled = out_e.strip() in ("enabled", "enabled-runtime", "static", "indirect")
+    data = None
+    status_error = None
+    status_rc = 0
+    version = None
+    if binary:
+        data, status_rc, status_error = _tailscale_read_status(binary)
+        if isinstance(data, dict):
+            version = str(data.get("Version") or "").strip()[:80] or None
+        if not version:
+            rc_v, out_v = _cmd_out([binary, "version"], timeout=3)
+            if rc_v == 0 and out_v:
+                first = out_v.splitlines()[0].strip()
+                version = (first.split()[0] if first else "")[:80] or None
+    backend_state = ""
+    auth_url = ""
+    ips: list[str] = []
+    hostname = ""
+    dns_name = ""
+    online = False
+    tailnet = {}
+    peers_total = 0
+    peers_online = 0
+    health: list[str] = []
+    if isinstance(data, dict):
+        backend_state = str(data.get("BackendState") or "").strip()[:40]
+        auth_url = str(data.get("AuthURL") or "").strip()[:500]
+        raw_ips = data.get("TailscaleIPs")
+        if isinstance(raw_ips, list):
+            ips = [str(x).strip() for x in raw_ips if str(x).strip()][:8]
+        self_info = data.get("Self") if isinstance(data.get("Self"), dict) else {}
+        hostname = str(self_info.get("HostName") or "").strip()[:128]
+        dns_name = str(self_info.get("DNSName") or "").strip().rstrip(".")[:256]
+        online = bool(self_info.get("Online"))
+        ct = data.get("CurrentTailnet") if isinstance(data.get("CurrentTailnet"), dict) else {}
+        tailnet = {
+            "name": str(ct.get("Name") or "").strip()[:256],
+            "magic_dns_suffix": str(ct.get("MagicDNSSuffix") or "").strip()[:256],
+            "magic_dns_enabled": bool(ct.get("MagicDNSEnabled")),
+        }
+        peers = data.get("Peer") if isinstance(data.get("Peer"), dict) else {}
+        peers_total = len(peers)
+        for peer in peers.values():
+            if isinstance(peer, dict) and peer.get("Online") is True:
+                peers_online += 1
+        raw_health = data.get("Health")
+        if isinstance(raw_health, list):
+            health = [str(x)[:300] for x in raw_health if str(x).strip()][:10]
+    running = backend_state == "Running"
+    needs_login = backend_state in ("NeedsLogin", "NeedsMachineAuth")
+    error = None
+    if installed and data is None:
+        error = status_error or "อ่านสถานะ Tailscale ไม่ได้"
+    payload = {
+        "ok": True,
+        "installed": installed,
+        "running": running,
+        "version": version,
+        "path": binary or None,
+        "backend_state": backend_state or None,
+        "needs_login": bool(needs_login),
+        "auth_url": auth_url or None,
+        "online": online,
+        "ip": ips[0] if ips else None,
+        "ips": ips,
+        "hostname": hostname or None,
+        "dns_name": dns_name or None,
+        "tailnet": tailnet,
+        "peers_total": peers_total,
+        "peers_online": peers_online,
+        "health": health,
+        "service_active": bool(active),
+        "service_enabled": bool(enabled),
+        "error": error,
+        "checked_at": time.time(),
+    }
+    if include_job:
+        payload["job"] = _tailscale_job_public()
+    return payload
+
+
+def tailscale_api_status() -> dict:
+    """API payload for GET /api/tailscale/status (always includes job)."""
+    return tailscale_status_payload(include_job=True)
+
+
+def _component_tailscale():
+    st = tailscale_status_payload(include_job=False)
+    return {
+        "installed": bool(st.get("installed")),
+        "running": bool(st.get("running")),
+        "version": st.get("version"),
+        "path": st.get("path"),
+        "backend_state": st.get("backend_state"),
+        "needs_login": bool(st.get("needs_login")),
+        "ip": st.get("ip"),
+        "hostname": st.get("hostname"),
+        "dns_name": st.get("dns_name"),
+        "tailnet": st.get("tailnet"),
+        "service_active": bool(st.get("service_active")),
+        "service_enabled": bool(st.get("service_enabled")),
+        "error": st.get("error"),
     }
 
 
@@ -14415,6 +15087,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/components/status":
             refresh = str(qs.get("refresh", ["0"])[0]).lower() in ("1", "true", "yes", "on")
             self.send_json(200, components_status(refresh=refresh))
+        elif path == "/api/tailscale/status":
+            self.send_json(200, tailscale_api_status())
         elif path == "/api/strata/status":
             self.send_json(200, strata_status_payload())
         elif path == "/api/strata/catalog":
@@ -14746,7 +15420,28 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_config_restore()
             return
         body = self.read_body()
-        if path == "/api/strata/stop":
+        if path == "/api/tailscale/login":
+            b = body if isinstance(body, dict) else {}
+            code, payload = tailscale_login_start(
+                b, sudo_password=b.get("sudo_password")
+            )
+            self.send_json(code, payload)
+        elif path == "/api/tailscale/down":
+            b = body if isinstance(body, dict) else {}
+            code, payload = tailscale_down_start(
+                b, sudo_password=b.get("sudo_password")
+            )
+            self.send_json(code, payload)
+        elif path == "/api/tailscale/logout":
+            b = body if isinstance(body, dict) else {}
+            code, payload = tailscale_logout_start(
+                b, sudo_password=b.get("sudo_password")
+            )
+            self.send_json(code, payload)
+        elif path == "/api/tailscale/cancel":
+            code, payload = tailscale_cancel_start()
+            self.send_json(code, payload)
+        elif path == "/api/strata/stop":
             self.handle_strata_stop(body)
         elif path == "/api/strata/install":
             code, payload = strata_install_start(body)

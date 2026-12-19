@@ -77,6 +77,7 @@
     resetAi: { challenge: null, preview: null, busy: false, timer: null },
     deleteAi: { plan: null, busy: false },
     components: { loaded: false, busy: false, data: null, error: null, job: null, poll: null, updates: null, updatesBusy: false, updatesError: null, updatesCheckedAt: 0 },
+    tailscale: { loaded: false, busy: false, data: null, error: null, action: "" },
     strataFlow: { data: null, busy: false, error: null, loadedAt: 0 },
     strataCatalog: {
       loaded: false,
@@ -365,6 +366,7 @@
     api: "API & การใช้",
     logs: "Log",
     terminal: "Terminal",
+    tailscale: "Tailscale",
     setup: "ติดตั้ง / Setup",
     settings: "ตั้งค่า",
   };
@@ -426,6 +428,7 @@
       });
     }
     if (name === "logs") { loadLogs(); loadLogsMeta(); }
+    if (name === "tailscale") loadTailscaleStatus(true);
     if (name === "setup") { loadSetupStatus(); loadInstallStatus(); }
     if (name === "settings") {
       loadSettings();
@@ -7459,7 +7462,7 @@
     }
   }
 
-  const COMPONENT_IDS = ["ollama", "openwebui", "comfyui", "openrgb", "strata"];
+  const COMPONENT_IDS = ["ollama", "openwebui", "comfyui", "openrgb", "strata", "tailscale"];
 
   function renderComponentsPanel() {
     if (!state.components.loaded) return;
@@ -7517,8 +7520,21 @@
           if (info.external) bits.push("external");
           else if (info.managed) bits.push("managed");
         }
-        if (info.installed) bits.push(info.running ? "ทำงานอยู่" : "หยุดอยู่");
-        else bits.push("ยังไม่ได้ติดตั้ง");
+        if (cid === "tailscale") {
+          if (info.backend_state) bits.push(String(info.backend_state));
+          if (info.ip) bits.push(String(info.ip));
+          if (info.hostname) bits.push(String(info.hostname));
+        }
+        if (info.installed) {
+          if (cid === "tailscale") {
+            if (info.service_active === false) bits.push("service หยุดอยู่");
+            else bits.push(info.running ? "เชื่อมต่อแล้ว" : "ยังไม่เชื่อมต่อ");
+          } else {
+            bits.push(info.running ? "ทำงานอยู่" : "หยุดอยู่");
+          }
+        } else {
+          bits.push("ยังไม่ได้ติดตั้ง");
+        }
         meta.textContent = bits.join(" · ");
       }
       if (btn) {
@@ -7583,6 +7599,7 @@
       pre.textContent = (job.output || []).join("\n") || "…";
       pre.scrollTop = pre.scrollHeight;
     }
+    if (state.activeTab === "tailscale") renderTailscaleStatus();
   }
 
   async function pollComponentJob(id) {
@@ -7595,10 +7612,13 @@
         renderComponentsJob(job);
         renderComponentsPanel();
         if (["queued", "running"].includes(job.status)) {
+          if (state.activeTab === "tailscale") loadTailscaleStatus(false);
           state.components.poll = setTimeout(tick, 1500);
           return;
         }
-        await Promise.all([loadComponents(true), loadInstallStatus(), loadComponentUpdates(true), loadStrataFlow(true)]);
+        const refreshers = [loadComponents(true), loadInstallStatus(), loadComponentUpdates(true), loadStrataFlow(true)];
+        if (state.activeTab === "tailscale" || job.component === "tailscale") refreshers.push(loadTailscaleStatus(true));
+        await Promise.all(refreshers);
         const verb = job.action === "update" ? "อัปเดต" : job.action === "uninstall" ? "ลบ" : "ติดตั้ง";
         toast(
           job.status === "done"
@@ -7613,7 +7633,7 @@
     tick();
   }
 
-  async function componentApiWithSudo(path, payload) {
+  async function postApiWithSudo(path, payload) {
     try {
       return await api(path, {
         method: "POST",
@@ -7634,6 +7654,253 @@
         body: JSON.stringify({ ...payload, sudo_password: pw }),
       });
     }
+  }
+
+  async function componentApiWithSudo(path, payload) {
+    return postApiWithSudo(path, payload);
+  }
+
+  // ------------------------------------------------------- Tailscale tab
+  function tailscaleJobActive(job) {
+    return !!(job && ["queued", "running", "cancelling"].includes(job.status));
+  }
+
+  async function loadTailscaleStatus(force = false) {
+    if (state.tailscale.busy && !force) return state.tailscale.data;
+    state.tailscale.busy = true;
+    try {
+      const res = await api("/api/tailscale/status");
+      state.tailscale.data = res;
+      state.tailscale.loaded = true;
+      state.tailscale.error = null;
+      renderTailscaleStatus();
+      return res;
+    } catch (e) {
+      state.tailscale.error = e.message;
+      state.tailscale.loaded = true;
+      renderTailscaleStatus();
+      return null;
+    } finally {
+      state.tailscale.busy = false;
+    }
+  }
+
+  function renderTailscaleStatus() {
+    const data = state.tailscale.data || {};
+    const info = componentInfo("tailscale") || {};
+    const job = data.job || null;
+    const jobActive = tailscaleJobActive(job);
+    const compJob = state.components.job && state.components.job.component === "tailscale" ? state.components.job : null;
+    const compBusy = !!(compJob && ["queued", "running"].includes(compJob.status));
+    const installed = !!(data.installed || info.installed);
+    const backend = data.backend_state || info.backend_state || "";
+    const action = state.tailscale.action || "";
+
+    const badge = $("tailscaleBadge");
+    if (!state.tailscale.loaded && !data.installed) {
+      setBadge(badge, "—", "");
+    } else if (compBusy) {
+      setBadge(badge, "กำลังติดตั้ง…", "warn");
+    } else if (!installed) {
+      setBadge(badge, "ยังไม่ได้ติดตั้ง", "warn");
+    } else if (action) {
+      setBadge(badge, "กำลังดำเนินการ…", "warn");
+    } else if (jobActive) {
+      setBadge(badge, job.status === "cancelling" ? "กำลังยกเลิก…" : "กำลังล็อกอิน…", "warn");
+    } else if (data.running) {
+      setBadge(badge, "เชื่อมต่อแล้ว", "up");
+    } else if (data.needs_login) {
+      setBadge(badge, "ต้องล็อกอิน", "warn");
+    } else if (backend) {
+      setBadge(badge, backend, backend === "Stopped" ? "down" : "warn");
+    } else if (data.error) {
+      setBadge(badge, "อ่านสถานะไม่ได้", "down");
+    } else {
+      setBadge(badge, "ติดตั้งแล้ว", "warn");
+    }
+
+    const meta = $("tailscaleMeta");
+    if (meta) {
+      const bits = [];
+      if (data.version) bits.push(`v${String(data.version).replace(/^v/i, "")}`);
+      if (backend) bits.push(backend);
+      if (data.hostname) bits.push(data.hostname);
+      if (data.ip) bits.push(data.ip);
+      bits.push(data.service_active ? "tailscaled active" : "tailscaled inactive");
+      meta.textContent = installed ? bits.join(" · ") : (state.tailscale.error || "Tailscale ยังไม่ได้ติดตั้งบนเครื่องนี้");
+    }
+
+    const errEl = $("tailscaleError");
+    if (errEl) {
+      const errMsg = state.tailscale.error || data.error || "";
+      errEl.textContent = errMsg;
+      errEl.classList.toggle("hidden", !errMsg);
+    }
+
+    const installBox = $("tailscaleInstallBox");
+    if (installBox) installBox.classList.toggle("hidden", installed);
+    const mainBox = $("tailscaleMainBox");
+    if (mainBox) mainBox.classList.toggle("hidden", !installed);
+    const installBtn = $("tailscaleInstallBtn");
+    if (installBtn) {
+      installBtn.disabled = compBusy || !!state.tailscale.action;
+      installBtn.textContent = compBusy ? "กำลังติดตั้ง…" : "ติดตั้ง Tailscale";
+    }
+    if (!installed) return;
+
+    const setText = (id, value) => {
+      const el = $(id);
+      if (el) el.textContent = value == null || value === "" ? "—" : String(value);
+    };
+    let stateText = backend || "—";
+    if (data.running) stateText = "เชื่อมต่อแล้ว (Running)";
+    else if (data.needs_login) stateText = "ต้องล็อกอิน (NeedsLogin)";
+    else if (jobActive) stateText = "กำลังล็อกอิน…";
+    else if (backend === "Stopped") stateText = "ตัดการเชื่อมต่อ (Stopped)";
+    setText("tailscaleState", stateText);
+    setText("tailscaleBackend", backend || "—");
+    const ips = Array.isArray(data.ips) ? data.ips : [];
+    setText("tailscaleIp", data.ip || ips[0] || "—");
+    setText("tailscaleHostnameValue", data.hostname || "—");
+    setText("tailscaleDns", data.dns_name || "—");
+    const tn = data.tailnet || {};
+    const tailnetBits = [];
+    if (tn.name) tailnetBits.push(tn.name);
+    else if (tn.magic_dns_suffix) tailnetBits.push(tn.magic_dns_suffix);
+    if (tn.name && tn.magic_dns_suffix && tn.magic_dns_suffix !== tn.name) tailnetBits.push(tn.magic_dns_suffix);
+    setText("tailscaleTailnet", tailnetBits.join(" · ") || "—");
+    const peersTotal = Number(data.peers_total) || 0;
+    setText("tailscalePeers", peersTotal ? `${Number(data.peers_online) || 0}/${peersTotal} ออนไลน์` : "—");
+    setText("tailscaleVersion", data.version ? `v${String(data.version).replace(/^v/i, "")}` : "—");
+    const svcBits = [];
+    svcBits.push(data.service_active ? "active" : "inactive");
+    svcBits.push(data.service_enabled ? "enabled" : "disabled");
+    setText("tailscaleService", `${svcBits[0]} · svc ${svcBits[1]}`);
+
+    const loginUrl = jobActive && job && job.auth_url
+      ? job.auth_url
+      : (data.auth_url && (data.needs_login || jobActive) ? data.auth_url : "");
+    const loginBox = $("tailscaleLoginBox");
+    if (loginBox) loginBox.classList.toggle("hidden", !loginUrl);
+    const link = $("tailscaleLoginLink");
+    if (link) {
+      if (loginUrl) {
+        link.href = loginUrl;
+        link.textContent = loginUrl;
+      } else {
+        link.href = "#";
+        link.textContent = "—";
+      }
+    }
+
+    const jobBox = $("tailscaleJobBox");
+    if (jobBox) jobBox.classList.toggle("hidden", !job);
+    if (job) {
+      const jcls = job.status === "done" ? "up" : job.status === "error" ? "down" : "warn";
+      setBadge($("tailscaleJobBadge"), `${job.status}${job.mode ? ` · ${job.mode}` : ""}`, jcls);
+      const pre = $("tailscaleJobLog");
+      if (pre) {
+        pre.textContent = (job.log || job.output || []).join("\n") || "…";
+        pre.scrollTop = pre.scrollHeight;
+      }
+    }
+
+    const loginBtn = $("tailscaleLoginBtn");
+    if (loginBtn) loginBtn.disabled = jobActive || !!action;
+    const cancelBtn = $("tailscaleCancelBtn");
+    if (cancelBtn) cancelBtn.classList.toggle("hidden", !jobActive);
+    const downBtn = $("tailscaleDownBtn");
+    if (downBtn) downBtn.disabled = !!action || jobActive || !backend || backend === "Stopped" || backend === "NoState";
+    const logoutBtn = $("tailscaleLogoutBtn");
+    if (logoutBtn) logoutBtn.disabled = !!action || jobActive || !backend || backend === "NoState";
+  }
+
+  async function tailscaleLoginSubmit(e) {
+    if (e) e.preventDefault();
+    if (state.tailscale.action) return;
+    const authkey = (($("tailscaleAuthKey") && $("tailscaleAuthKey").value) || "").trim();
+    const hostname = (($("tailscaleHostname") && $("tailscaleHostname").value) || "").trim();
+    const ssh = !!($("tailscaleSsh") && $("tailscaleSsh").checked);
+    const accept_routes = !!($("tailscaleAcceptRoutes") && $("tailscaleAcceptRoutes").checked);
+    state.tailscale.action = "login";
+    renderTailscaleStatus();
+    try {
+      const res = await postApiWithSudo("/api/tailscale/login", { authkey, hostname, ssh, accept_routes });
+      if (!res) return;
+      const keyEl = $("tailscaleAuthKey");
+      if (keyEl) keyEl.value = "";
+      if (res.status) {
+        state.tailscale.data = res.status;
+        if (res.job) state.tailscale.data.job = res.job;
+        state.tailscale.loaded = true;
+        state.tailscale.error = null;
+      }
+      toast("เริ่มล็อกอิน Tailscale แล้ว");
+      await loadTailscaleStatus(true);
+    } catch (err) {
+      toast(`เริ่มล็อกอิน Tailscale ไม่สำเร็จ: ${err.message}`, true);
+      await loadTailscaleStatus(true);
+    } finally {
+      state.tailscale.action = "";
+      renderTailscaleStatus();
+    }
+  }
+
+  async function tailscaleCancelLogin() {
+    if (state.tailscale.action) return;
+    state.tailscale.action = "cancel";
+    renderTailscaleStatus();
+    try {
+      const res = await api("/api/tailscale/cancel", { method: "POST", body: JSON.stringify({}) });
+      if (res && res.job && state.tailscale.data) state.tailscale.data.job = res.job;
+      toast("ยกเลิกการล็อกอิน Tailscale แล้ว");
+      await loadTailscaleStatus(true);
+    } catch (e) {
+      toast(`ยกเลิกการล็อกอินไม่สำเร็จ: ${e.message}`, true);
+      await loadTailscaleStatus(true);
+    } finally {
+      state.tailscale.action = "";
+      renderTailscaleStatus();
+    }
+  }
+
+  async function tailscaleAction(action) {
+    if (state.tailscale.action) return;
+    const isLogout = action === "logout";
+    const ok = await uiConfirm({
+      title: isLogout ? "ออกจาก Tailscale (logout)?" : "ตัดการเชื่อมต่อ Tailscale?",
+      message: isLogout
+        ? "ออกจาก tailnet และยกเลิกการเชื่อมต่อของเครื่องนี้ — ต้องล็อกอินใหม่จึงจะเชื่อมต่ออีกครั้ง"
+        : "ตัดการเชื่อมต่อจาก tailnet ชั่วคราว — การตั้งค่าและคีย์ของเครื่องยังอยู่",
+      detail: "ระบบจะยกเลิกงานล็อกอินที่ค้างอยู่ก่อน (ถ้ามี)",
+      confirmText: isLogout ? "ออกจากระบบ" : "ตัดการเชื่อมต่อ",
+      danger: true,
+    });
+    if (!ok) return;
+    state.tailscale.action = action;
+    renderTailscaleStatus();
+    try {
+      const res = await postApiWithSudo(`/api/tailscale/${action}`, { confirm: true });
+      if (!res) return;
+      state.tailscale.data = res;
+      state.tailscale.loaded = true;
+      state.tailscale.error = null;
+      toast(isLogout ? "ออกจาก Tailscale แล้ว" : "ตัดการเชื่อมต่อ Tailscale แล้ว");
+      await Promise.allSettled([loadTailscaleStatus(true), loadComponents(true)]);
+    } catch (e) {
+      toast(`${isLogout ? "ออกจาก Tailscale" : "ตัดการเชื่อมต่อ"} ไม่สำเร็จ: ${e.message}`, true);
+      await loadTailscaleStatus(true);
+    } finally {
+      state.tailscale.action = "";
+      renderTailscaleStatus();
+    }
+  }
+
+  function tailscaleCopyLoginUrl() {
+    const link = $("tailscaleLoginLink");
+    const url = link ? (link.textContent || "").trim() : "";
+    if (!url || url === "—") return;
+    copyText(url);
   }
 
   async function startComponentInstall(cid) {
@@ -7723,6 +7990,7 @@
       comfyui: "ปิด service และลบโฟลเดอร์ ComfyUI (COMFYUI_DIR) รวมถึง unit ของผู้ใช้",
       openrgb: "ปิด service และลบแพ็กเกจ OpenRGB (การ์ด RGB จะถูกซ่อนในหน้าเว็บ)",
       strata: "ลบ Strata CLI และโฟลเดอร์ข้อมูล/config ของ Strata — หยุดเฉพาะโปรเซสที่ Dashboard ดูแล",
+      tailscale: "ปิด service และลบแพ็กเกจ Tailscale — สถานะเครื่องใน /var/lib/tailscale จะถูกเก็บไว้",
     };
     const ok = await uiConfirm({
       title: `ลบ ${label}?`,
@@ -8151,7 +8419,29 @@
       put("installStrataBadge", "installStrataNote", false, "ตรวจไม่ได้", "สถานะ Strata อ่านไม่ได้", "warn");
     }
 
-    setBadge($("installSummaryBadge"), `${installedCount}/6 ติดตั้งแล้ว`, installedCount >= 5 ? "up" : "warn");
+    if (componentsRes.status === "fulfilled" && componentsRes.value) {
+      const ts = (componentsRes.value.components || {}).tailscale;
+      if (ts && ts.installed) {
+        const bits = [];
+        if (ts.version) bits.push(String(ts.version));
+        if (ts.backend_state) bits.push(String(ts.backend_state));
+        if (ts.ip) bits.push(String(ts.ip));
+        if (ts.hostname) bits.push(String(ts.hostname));
+        if (ts.needs_login) bits.push("ต้องล็อกอิน");
+        put(
+          "installTailscaleBadge", "installTailscaleNote", true,
+          ts.running ? "ติดตั้งแล้ว (เชื่อมต่อแล้ว)" : "ติดตั้งแล้ว (ยังไม่เชื่อมต่อ)",
+          bits.join(" · "),
+          ts.running ? "up" : "warn",
+        );
+      } else {
+        put("installTailscaleBadge", "installTailscaleNote", false, "ไม่ได้ติดตั้ง", "optional — ติดตั้งด้วย --with-tailscale หรือแท็บ Tailscale", "warn");
+      }
+    } else {
+      put("installTailscaleBadge", "installTailscaleNote", false, "ตรวจไม่ได้", "สถานะ Tailscale อ่านไม่ได้", "warn");
+    }
+
+    setBadge($("installSummaryBadge"), `${installedCount}/7 ติดตั้งแล้ว`, installedCount >= 6 ? "up" : "warn");
   }
 
   async function loadSystemSettings() {
@@ -9863,6 +10153,16 @@
     $("strataInstallBtn")?.addEventListener("click", () => startComponentInstall("strata"));
     $("strataLoadBtn")?.addEventListener("click", loadModelViaStrata);
     $("strataStopBtn")?.addEventListener("click", stopStrataFromFlow);
+    $("tailscaleRefreshBtn")?.addEventListener("click", async () => {
+      await Promise.allSettled([loadTailscaleStatus(true), loadComponents(true)]);
+      toast("อัปเดตสถานะ Tailscale แล้ว");
+    });
+    $("tailscaleInstallBtn")?.addEventListener("click", () => startComponentInstall("tailscale"));
+    $("tailscaleLoginForm")?.addEventListener("submit", tailscaleLoginSubmit);
+    $("tailscaleCancelBtn")?.addEventListener("click", tailscaleCancelLogin);
+    $("tailscaleDownBtn")?.addEventListener("click", () => tailscaleAction("down"));
+    $("tailscaleLogoutBtn")?.addEventListener("click", () => tailscaleAction("logout"));
+    $("tailscaleCopyLogin")?.addEventListener("click", tailscaleCopyLoginUrl);
     document.addEventListener("click", (e) => {
       const openComp = e.target.closest("[data-open-components]");
       if (openComp) {
@@ -9955,7 +10255,7 @@
     initChatHistory();
     let savedTab = null;
     try { savedTab = localStorage.getItem("lmstudio.tab"); } catch {}
-    const initial = ["overview", "models", "chat", "images", "downloads", "api", "logs", "terminal", "setup", "settings"].includes(savedTab) ? savedTab : "overview";
+    const initial = ["overview", "models", "chat", "images", "downloads", "api", "logs", "terminal", "tailscale", "setup", "settings"].includes(savedTab) ? savedTab : "overview";
     setTab(initial);
 
     await Promise.allSettled([
@@ -10003,6 +10303,9 @@
     setInterval(() => {
       if (!document.hidden && state.activeTab === "images") loadHfJobs();
     }, 5000);
+    setInterval(() => {
+      if (!document.hidden && state.activeTab === "tailscale") loadTailscaleStatus(false);
+    }, 3000);
     setInterval(() => {
       if (!document.hidden && state.activeTab === "overview") {
         loadComfyStatus().then(() => { state.signatures.service = ""; renderService(); });

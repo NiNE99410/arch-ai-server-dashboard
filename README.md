@@ -5,7 +5,7 @@
 - **llama-swap + CUDA llama.cpp** เป็น backend หลัก (OpenAI-compatible, พอร์ต 1234)
 - **Dashboard** (Python ล้วน ไม่มี dependency) สำหรับจัดการโมเดล, แชท, telemetry, API key/usage, รูปภาพ (ComfyUI), log, terminal — รันเป็น user service `arch-ai-dashboard.service`
 - **Open WebUI** (Docker) สำหรับแชททั่วไป ต่อ llama-swap ตัวเดียวกัน (optional)
-- **คอมโพเนนต์เสริมแบบเลือกติดตั้ง**: Open WebUI, ComfyUI, OpenRGB และ **Strata** (backend ทางเลือกสำหรับโมเดลบางสถาปัตยกรรม ใช้พอร์ตแยกค่าเริ่มต้น `8080`) — ดู `--with-*` และแผง Components ใน Dashboard
+- **คอมโพเนนต์เสริมแบบเลือกติดตั้ง**: Open WebUI, ComfyUI, OpenRGB, **Strata** (backend ทางเลือกสำหรับโมเดลบางสถาปัตยกรรม ใช้พอร์ตแยกค่าเริ่มต้น `8080`) และ **Tailscale** (เครือข่ายส่วนตัว ล็อกอินผ่านแท็บ Tailscale ใน Dashboard ได้) — ดู `--with-*` และแผง Components ใน Dashboard
 - ระบบล็อกอิน **admin คนเดียว + TOTP 2FA + recovery codes** ตั้งแต่ติดตั้งครั้งแรก
 - **ตัวติดตั้งคำสั่งเดียว** (`install.sh`) ที่สแกนฮาร์ดแวร์ ติดตั้งไดรเวอร์/แพ็กเกจ แล้วเปิดใช้ได้ทันที
 
@@ -69,7 +69,7 @@
 | บริการ | พอร์ต | รันแบบ | หน้าที่ |
 |---|---|---|---|
 | SSH (`sshd`) | 22 | system service | ดูแลเครื่องระยะไกล |
-| Tailscale (`tailscaled`) | — | system service | เครือข่ายส่วนตัว (แนะนำแทน port-forward) |
+| Tailscale (`tailscaled`, optional) | — | system service | เครือข่ายส่วนตัว (แนะนำแทน port-forward) — ติดตั้งด้วย `--with-tailscale` แล้วล็อกอินในแท็บ Tailscale |
 | Docker | — | system daemon | รัน Open WebUI |
 | Open WebUI | 3000 | container `open-webui` (`restart=unless-stopped`) | หน้าแชทสำเร็จรูป |
 | **llama-swap** | 1234 | `llama-swap.service` (system) | router โหลด/สลับโมเดลทีละตัว, คืน VRAM |
@@ -122,14 +122,15 @@ cd ~/local-ai-headless
 ./install.sh --with-comfyui       # ติดตั้ง ComfyUI (clone + venv/pip, ยังไม่ enable)
 ./install.sh --with-openrgb       # เปิดใช้การควบคุมไฟ RGB (OpenRGB)
 ./install.sh --with-strata        # ติดตั้ง/อัปเดต Strata Terminal (ไม่โหลดโมเดลอัตโนมัติ)
-./install.sh --without-openwebui --without-comfyui --without-openrgb --without-strata   # ปิดชัดเจน (default)
+./install.sh --with-tailscale     # ติดตั้ง/เปิด tailscaled + ตั้ง operator (ล็อกอินทีหลังใน Dashboard → Tailscale)
+./install.sh --without-openwebui --without-comfyui --without-openrgb --without-strata --without-tailscale   # ปิดชัดเจน (default)
 ```
 
 ### environment ที่ตัวติดตั้งอ่าน
 
 ```bash
 MOCK_GPU_TYPE=NVIDIA          # NVIDIA | AMD | INTEL | CPU
-TAILSCALE_AUTHKEY=tskey-...   # ถ้าใส่ จะ tailscale up ให้อัตโนมัติ
+TAILSCALE_AUTHKEY=tskey-...   # ใช้เมื่อ INSTALL_TAILSCALE=1; เว้นว่าง = ล็อกอินทีหลังใน Dashboard
 TAILSCALE_HOSTNAME=ai-box
 DASHBOARD_USER=youruser       # user ที่เป็นเจ้าของ stack
 DASHBOARD_PORT=3001
@@ -140,6 +141,7 @@ INSTALL_OPENWEBUI=0           # 1 = ติดตั้ง Open WebUI (optional, 
 INSTALL_COMFYUI=0             # 1 = ติดตั้ง ComfyUI (optional, default 0)
 INSTALL_OPENRGB=0             # 1 = เปิดใช้ OpenRGB (optional, default 0)
 INSTALL_STRATA=0              # 1 = ติดตั้ง Strata (optional, default 0)
+INSTALL_TAILSCALE=0           # 1 = ติดตั้ง/เปิด Tailscale (optional, default 0)
 STRATA_PORT=8080              # พอร์ตแยกของ Strata (ค่าเริ่มต้น 8080)
 COMFYUI_DIR=                  # default: ~/model local ai/ComfyUI
 ```
@@ -267,8 +269,9 @@ chmod 600 dashboard/.env
 | `OPENRGB_BIN` | `/usr/bin/openrgb` | เปิด/ปิดไฟ RGB |
 | `DASHBOARD_STATE` | `<dashboard>/state` | โฟลเดอร์ state (keys/usage/admin) |
 | `DASHBOARD_USER` | *(invoking user)* | user เจ้าของ service (installer) |
-| `TAILSCALE_AUTHKEY` | *(ว่าง)* | auth key สำหรับ `tailscale up` อัตโนมัติ |
+| `TAILSCALE_AUTHKEY` | *(ว่าง)* | auth key สำหรับ `tailscale up` อัตโนมัติ (ใช้เมื่อ `INSTALL_TAILSCALE=1`; เว้นว่าง = ล็อกอินผ่านแท็บ Tailscale) |
 | `TAILSCALE_HOSTNAME` | *(hostname)* | ชื่อใน tailnet |
+| `DASHBOARD_TAILSCALE_LOGIN_TIMEOUT_SEC` | `600` | timeout ของ background job `tailscale up` ในแท็บ Tailscale (ขั้นต่ำ 30 วิ) |
 | `REPO_URL` | *(ว่าง)* | ใช้ bootstrap จาก one-liner |
 | `INSTALL_DIR` | `~/local-ai-headless` | ที่ติดตั้ง |
 | `MOCK_GPU_TYPE` | *(ว่าง)* | `NVIDIA` / `AMD` / `CPU` |
@@ -278,6 +281,7 @@ chmod 600 dashboard/.env
 | `INSTALL_COMFYUI` | `0` | ตัวเลือกติดตั้ง ComfyUI (0 = ไม่ติดตั้ง) |
 | `INSTALL_OPENRGB` | `0` | ตัวเลือกเปิดใช้ OpenRGB (0 = ไม่ติดตั้ง) |
 | `INSTALL_STRATA` | `0` | ตัวเลือกติดตั้ง Strata (0 = ไม่ติดตั้ง) |
+| `INSTALL_TAILSCALE` | `0` | ตัวเลือกติดตั้ง/เปิดใช้ Tailscale (0 = ไม่ติดตั้ง) |
 | `STRATA_BIN` | `~/.local/bin/strata` | path ของ executable Strata |
 | `STRATA_PORT` | `8080` | พอร์ตเริ่มต้นที่ส่งให้ `strata serve --port` (แยกจาก llama-swap `1234`) |
 | `STRATA_URL` | `http://127.0.0.1:8080` | URL ที่ Dashboard ใช้ตรวจสอบ/เชื่อมต่อ Strata |
@@ -325,9 +329,9 @@ chmod 600 dashboard/.env
 | Stage | ไฟล์ | ทำอะไร |
 |---|---|---|
 | 01 | `scripts/01_preflight.sh` | ตรวจ OS/kernel/bootloader/cmdline, CPU/RAM/ดิสก์, GPU (`DETECTED_GPU="${MOCK_GPU_TYPE:-$(lspci ...)}"`), บริการเดิม, พอร์ต, เครือข่าย — เขียนผลลง `.install-state` |
-| 02 | `scripts/02_system_deps.sh` | ติดตั้ง base tools, AUR helper (`yay`/`paru`), ไดรเวอร์ตาม vendor (NVIDIA `nvidia-dkms`+`cuda`+`nvidia-container-toolkit`, AMD `mesa`/`vulkan-radeon`, Intel, CPU), docker — โหลด nvidia module และ `nvidia-ctk` (ข้ามใน mock) |
-| 03 | `scripts/03_ai_backends.sh` | build llama.cpp (`GGML_CUDA`/`HIP`/CPU), ดาวน์โหลด llama-swap release, รัน `install-llama-swap-root.sh`; Open WebUI + ComfyUI + OpenRGB + Strata เป็น **optional** (ข้ามโดย default เว้นแต่สั่ง `--with-openwebui` / `--with-comfyui` / `--with-openrgb` / `--with-strata`) รองรับ `COMPONENTS_ONLY=1` และ dry-run |
-| 04 | `scripts/04_network_headless.sh` | เปิด `sshd` + `tailscaled`, `tailscale up` ด้วย `TAILSCALE_AUTHKEY`, ปิด display manager, `set-default multi-user.target` (จำค่าเดิม), เปิดพอร์ต firewalld ถ้ามี |
+| 02 | `scripts/02_system_deps.sh` | ติดตั้ง base tools (`openssh`), AUR helper (`yay`/`paru`), ไดรเวอร์ตาม vendor (NVIDIA `nvidia-dkms`+`cuda`+`nvidia-container-toolkit`, AMD `mesa`/`vulkan-radeon`, Intel, CPU), docker — โหลด nvidia module และ `nvidia-ctk` (ข้ามใน mock) |
+| 03 | `scripts/03_ai_backends.sh` | build llama.cpp (`GGML_CUDA`/`HIP`/CPU), ดาวน์โหลด llama-swap release, รัน `install-llama-swap-root.sh`; Open WebUI + ComfyUI + OpenRGB + Strata + Tailscale เป็น **optional** (ข้ามโดย default เว้นแต่สั่ง `--with-openwebui` / `--with-comfyui` / `--with-openrgb` / `--with-strata` / `--with-tailscale`) รองรับ `COMPONENTS_ONLY=1` และ dry-run |
+| 04 | `scripts/04_network_headless.sh` | เปิด `sshd`; ถ้า `--with-tailscale` จะติดตั้ง/เปิด `tailscaled`, ตั้ง operator เป็น user ของ Dashboard, แล้ว `tailscale up` ด้วย `TAILSCALE_AUTHKEY` (ถ้าไม่ตั้ง key จะข้ามไปล็อกอินในแท็บ Tailscale); ปิด display manager, `set-default multi-user.target` (จำค่าเดิม), เปิดพอร์ต firewalld ถ้ามี |
 | 05 | `scripts/05_dashboard_setup.sh` | สร้าง/รวม `.env` + สุ่ม secrets, สร้าง state dir `0700`, เขียน user unit `arch-ai-dashboard.service` (พร้อม migrate จาก `lmstudio-dashboard.service` เดิมอย่างปลอดภัย), `enable --now`, ติดตั้ง sudoers (จำกัดคำสั่ง) + polkit rule, ตรวจ health |
 
 ตัวอย่างรัน stage เดี่ยว:
@@ -417,7 +421,19 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 - **Quick Switch** โหลดโมเดล preset ด้วยคลิกเดียว
 - **Abort generation** หยุดคำตอบที่ค้าง
 - การ์ด ComfyUI พร้อม Start/Stop
-- **Components**: แผงจัดการคอมโพเนนต์เสริม (Ollama, Open WebUI, ComfyUI, OpenRGB, Strata) ตรวจสถานะ/เวอร์ชัน, ติดตั้ง/อัปเดตแบบ dry-run ได้ผ่าน `GET /api/components/status`, `POST /api/components/install` และ `POST /api/components/update`
+- **Components**: แผงจัดการคอมโพเนนต์เสริม (Ollama, Open WebUI, ComfyUI, OpenRGB, Strata, Tailscale) ตรวจสถานะ/เวอร์ชัน, ติดตั้ง/อัปเดต/ถอนแบบ dry-run ได้ผ่าน `GET /api/components/status`, `POST /api/components/install`, `POST /api/components/update` และ `POST /api/components/uninstall`
+
+### Tailscale (optional)
+- เป็นคอมโพเนนต์เสริม (ปิดไว้เป็นค่าเริ่มต้น) — ติดตั้งจากแท็บ **Tailscale** หรือแผง Components หรือ `./install.sh --with-tailscale`
+- แท็บ **Tailscale** แสดงสถานะ `tailscaled`/backend, Tailscale IP, hostname, MagicDNS, tailnet, peers, version และ service (poll ทุก 3 วินาทีเฉพาะตอนเปิดแท็บ) — ถ้ายังไม่ได้ติดตั้งมีปุ่มติดตั้งในแท็บ
+- **ล็อกอิน/เชื่อมต่อ**:
+  - เว้น Auth key ว่าง → รัน `tailscale up` เป็น background job แล้วแสดงลิงก์ `https://login.tailscale.com/a/...` ให้เปิดในเบราว์เซอร์เพื่อล็อกอิน (ระบบเชื่อมต่อให้อัตโนมัติ) — ยกเลิกได้ระหว่างรอ
+  - ใส่ Auth key (`tskey-auth-...`) → รัน `tailscale up --authkey=...`; ตั้ง Hostname และเลือก `--ssh` / `--accept-routes` ได้
+  - รหัส key ถูก redact ใน log/error และไม่เก็บยาวใน state ของ job
+- **ตัดการเชื่อมต่อ (`down`) / ออกจาก Tailscale (`logout`)**: ต้องยืนยันในหน้าต่าง confirm (`confirm:true`) และจะยกเลิกงานล็อกอินที่ค้างอยู่ก่อน; `logout` ออกจาก tailnet แต่ state เครื่องใน `/var/lib/tailscale` ยังอยู่
+- **สิทธิ์**: installer ตั้ง `tailscale set --operator=$TARGET_USER` ให้แล้ว จึงสั่งงานได้โดยไม่ต้อง sudo; ถ้า operator ยังไม่ถูกตั้ง ระบบจะลอง `sudo -n` แล้วจึงขอรหัส sudo ครั้งเดียว (คล้ายคอมโพเนนต์อื่น)
+- **Uninstall** (แผง Components): ปิด/disable `tailscaled.service` และลบแพ็กเกจ `tailscale` — **ไม่ลบ** state `/var/lib/tailscale`
+- API (ต้อง login cookie): `GET /api/tailscale/status`, `POST /api/tailscale/login` (`{authkey?, hostname?, ssh?, accept_routes?}` → `202` พร้อม `job`), `POST /api/tailscale/cancel`, `POST /api/tailscale/down`, `POST /api/tailscale/logout` (ทั้งสามตัวหลังต้องมี `{"confirm":true}`)
 
 ### โมเดล (Models)
 - ค้นหา/กรอง loaded, LLM/Embedding
@@ -630,6 +646,14 @@ curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/components/install \
   -H 'Content-Type: application/json' -d '{"component":"strata","confirm":true,"dry_run":true}'
 curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/components/update \
   -H 'Content-Type: application/json' -d '{"component":"strata","confirm":true,"dry_run":false}'
+
+# ---- Add-ons: Tailscale (status / login job / cancel / down / logout) ----
+curl -s -b cookie.txt 'http://127.0.0.1:3001/api/tailscale/status'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/tailscale/login \
+  -H 'Content-Type: application/json' -d '{"hostname":"ai-box","ssh":true,"accept_routes":true}'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/tailscale/cancel -H 'Content-Type: application/json' -d '{}'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/tailscale/down -H 'Content-Type: application/json' -d '{"confirm":true}'
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/tailscale/logout -H 'Content-Type: application/json' -d '{"confirm":true}'
 ```
 
 ### 10.2 MCP server (read-only, stdio)
@@ -675,7 +699,8 @@ python3 ~/local-ai-headless/dashboard/mcp_server.py
 
 - container `open-webui` พอร์ต 3000, `restart=unless-stopped`
 - ถ้า container หยุดอยู่ แดชบอร์ดจะแสดงสถานะ `Open WebUI: stopped` แบบอ่านง่าย (ไม่โชว์ Docker stderr ดิบ) พร้อมปุ่ม **Start Open WebUI** / **Restart Open WebUI** — endpoint `POST /api/service/start-openwebui` และ `POST /api/service/restart-openwebui`
-- คอมโพเนนต์เสริมทั้งหมด (Open WebUI, ComfyUI, OpenRGB, Strata) ตรวจสถานะรวมที่ `GET /api/components/status` และติดตั้งผ่าน `POST /api/components/install` (รองรับ `dry_run`) โดยไม่บังคับติดตั้งเป็นค่าเริ่มต้น
+- คอมโพเนนต์เสริมทั้งหมด (Ollama, Open WebUI, ComfyUI, OpenRGB, Strata, Tailscale) ตรวจสถานะรวมที่ `GET /api/components/status` และติดตั้ง/อัปเดต/ถอนผ่าน `POST /api/components/install`, `POST /api/components/update`, `POST /api/components/uninstall` (รองรับ `dry_run`) โดยไม่บังคับติดตั้งเป็นค่าเริ่มต้น
+- Tailscale มี endpoint เพิ่มเติมสำหรับล็อกอิน/ตัดการเชื่อมต่อ: `GET /api/tailscale/status`, `POST /api/tailscale/login`, `POST /api/tailscale/cancel`, `POST /api/tailscale/down`, `POST /api/tailscale/logout` (ดูข้อ 9 — Tailscale)
 - ต่อ llama-swap ผ่าน `http://host.docker.internal:1234/v1`
 - ตั้ง `ollama.enable=false`, `models.base_models_cache=false` (อ่านรายการโมเดลสด)
 
@@ -828,10 +853,21 @@ curl -s http://127.0.0.1:8188/system_stats | head -c 200; echo
 
 ```bash
 systemctl status sshd tailscaled --no-pager | head -30
+sudo systemctl enable --now tailscaled   # Tailscale เป็น optional — ต้องติดตั้งด้วย ./install.sh --with-tailscale ก่อน
 sudo systemctl restart tailscaled
 tailscale status
 # ต่อจอ/คีย์บอร์ดที่ console (TTY) ได้เสมอ — desktop ไม่ได้ถูกลบ
 ```
+
+**แท็บ Tailscale ขึ้นต้องขอรหัส sudo / สั่งงานไม่ได้**
+
+```bash
+sudo tailscale set --operator="$USER"   # ให้ Dashboard สั่ง tailscale ได้โดยไม่ต้อง sudo
+systemctl status tailscaled --no-pager | head -20
+```
+
+- ถ้ายังไม่ได้ติดตั้ง: กดปุ่มติดตั้งในแท็บ Tailscale หรือรัน `./install.sh --with-tailscale`
+- ถ้า `tailscale up` ค้างรอเบราว์เซอร์: เปิดลิงก์ที่แสดงในแท็บหรือกด **ยกเลิกการล็อกอิน** (timeout ตั้งได้ที่ `DASHBOARD_TAILSCALE_LOGIN_TIMEOUT_SEC`)
 
 **stage ใดล้มเหลว**
 
@@ -856,6 +892,7 @@ tailscale status
 - **Update/Reset/Delete คุ้มครองด้วยการยืนยันซ้ำ**: `UPDATE` / `ROLLBACK` / `RESET AI` / `DELETE AI` + `confirm:true` (+ challenge token สำหรับ reset/delete) และ backup tag/snapshot ก่อนแก้ไขเสมอ; ตัวติดตั้งปล่อย Open WebUI/ComfyUI เป็น optional
 - **llama-swap ไม่มี auth** — ใช้เฉพาะ LAN/Tailscale
 - **Backup JSON** ที่ export จากเว็บไม่มี secrets (`secrets_included: false`)
+- **Tailscale login job**: Auth key ถูก redact ใน log/output และไม่เก็บใน job state; `down`/`logout` ต้องส่ง `confirm:true` และยกเลิก job ที่ค้างก่อน — ตัวเลือก Tailscale ยังปิดเป็นค่าเริ่มต้น
 
 ---
 
@@ -868,8 +905,8 @@ arch-ai-server-dashboard/
 │   ├── lib.sh                    # helper ร่วม (log, run, env_set, GPU detect, pacman/AUR)
 │   ├── 01_preflight.sh           # audit ฮาร์ดแวร์/OS/บริการ
 │   ├── 02_system_deps.sh         # แพ็กเกจ + ไดรเวอร์ + docker
-│   ├── 03_ai_backends.sh         # llama.cpp + llama-swap + Open WebUI
-│   ├── 04_network_headless.sh    # sshd + tailscale + ปิด DM
+│   ├── 03_ai_backends.sh         # llama.cpp + llama-swap + optional components (รวม Tailscale)
+│   ├── 04_network_headless.sh    # sshd + (ถ้าเปิด) tailscale + ปิด DM
 │   ├── 05_dashboard_setup.sh     # .env/secrets + service + sudoers/polkit
 │   ├── setup_mock_gpu.sh         # nvidia-smi ปลอมสำหรับ VM
 │   ├── reset_2fa.sh              # รีเซ็ตรหัส/ล้าง 2FA
@@ -907,7 +944,7 @@ arch-ai-server-dashboard/
 `~/.config/systemd/user/arch-ai-dashboard.service`
 
 ไม่มีไฟล์โมเดลหรือข้อมูลผู้ใช้เดิมถูกลบ — การติดตั้งเขียนทับเฉพาะไฟล์ที่สคริปต์สร้างเอง
-(และ Open WebUI / ComfyUI / OpenRGB / Strata จะถูกติดตั้ง/เปิดใช้เฉพาะเมื่อสั่ง `--with-openwebui` / `--with-comfyui` / `--with-openrgb` / `--with-strata`)
+(และ Open WebUI / ComfyUI / OpenRGB / Strata / Tailscale จะถูกติดตั้ง/เปิดใช้เฉพาะเมื่อสั่ง `--with-openwebui` / `--with-comfyui` / `--with-openrgb` / `--with-strata` / `--with-tailscale`)
 
 ### การย้าย service เดิม `lmstudio-dashboard.service` → `arch-ai-dashboard.service`
 

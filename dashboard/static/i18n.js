@@ -1234,6 +1234,76 @@
     "— ค่าในฟอร์มด้านบนมาก่อน": "— values in the form above take precedence",
     "โมเดลนี้มาจาก Strata โดยตรง — ใช้ backend strata เท่านั้น": "This model comes directly from Strata — use the strata backend only",
     "อ่านแคตตาล็อกโมเดล Strata ไม่สำเร็จ": "Could not read the Strata model catalog",
+
+    /* --- Tailscale tab / optional component --- */
+    "กำลังโหลดสถานะ Tailscale…": "Loading Tailscale status…",
+    "Tailscale เป็นคอมโพเนนต์เสริม (ไม่บังคับ) — ติดตั้งเพื่อเชื่อมต่อเครื่องนี้เข้ากับ tailnet แบบส่วนตัว":
+      "Tailscale is an optional component — install it to connect this machine to your private tailnet",
+    "Tailscale ยังไม่ได้ติดตั้งบนเครื่องนี้": "Tailscale is not installed on this machine",
+    "ยังไม่ได้ติดตั้ง Tailscale": "Tailscale is not installed yet",
+    "ติดตั้ง Tailscale": "Install Tailscale",
+    "หรือรันด้วยมือ:": "Or run manually:",
+    "(ต้องมี sudo)": "(requires sudo)",
+    "สถานะการเชื่อมต่อ": "Connection status",
+    "ตัดการเชื่อมต่อ (down)": "Disconnect (down)",
+    "ออกจาก Tailscale (logout)": "Sign out of Tailscale (logout)",
+    "ล็อกอิน / เชื่อมต่อ": "Log in / Connect",
+    "เว้น auth key ว่าง: ระบบจะรัน": "Leave the auth key empty: the system runs",
+    "แล้วแสดงลิงก์ล็อกอินให้เปิดในเบราว์เซอร์": "then shows a login link to open in your browser",
+    "Auth key (ไม่บังคับ)": "Auth key (optional)",
+    "tskey-auth-... (เว้นว่างเพื่อล็อกอินผ่านเบราว์เซอร์)": "tskey-auth-... (leave empty to log in via browser)",
+    "Hostname (ไม่บังคับ)": "Hostname (optional)",
+    "ค่าเริ่มต้น: ชื่อเครื่อง": "Default: machine hostname",
+    "เปิด SSH (--ssh)": "Enable SSH (--ssh)",
+    "รับ routes (--accept-routes)": "Accept routes (--accept-routes)",
+    "เชื่อมต่อ / ล็อกอิน": "Connect / Log in",
+    "ยกเลิกการล็อกอิน": "Cancel login",
+    "เปิดลิงก์เพื่อล็อกอิน": "Open the link to log in",
+    "เปิดลิงก์นี้ในเบราว์เซอร์แล้วลงชื่อเข้าใช้ Tailscale ระบบจะเชื่อมต่อให้อัตโนมัติ":
+      "Open this link in your browser and sign in to Tailscale; the system will connect automatically",
+    "คัดลอกลิงก์": "Copy link",
+    "งาน Tailscale:": "Tailscale job:",
+    "กำลังดำเนินการ…": "Working…",
+    "กำลังล็อกอิน…": "Logging in…",
+    "เชื่อมต่อแล้ว": "Connected",
+    "ต้องล็อกอิน": "Login required",
+    "อ่านสถานะไม่ได้": "Cannot read status",
+    "ยังไม่เชื่อมต่อ": "Not connected",
+    "เชื่อมต่อแล้ว (Running)": "Connected (Running)",
+    "ต้องล็อกอิน (NeedsLogin)": "Login required (NeedsLogin)",
+    "ตัดการเชื่อมต่อ (Stopped)": "Disconnected (Stopped)",
+    "service หยุดอยู่": "service stopped",
+    "เริ่มล็อกอิน Tailscale แล้ว": "Tailscale login started",
+    "ยกเลิกการล็อกอิน Tailscale แล้ว": "Tailscale login cancelled",
+    "อัปเดตสถานะ Tailscale แล้ว": "Tailscale status refreshed",
+    "ออกจาก Tailscale แล้ว": "Signed out of Tailscale",
+    "ตัดการเชื่อมต่อ Tailscale แล้ว": "Disconnected from Tailscale",
+    "ออกจาก Tailscale (logout)?": "Sign out of Tailscale (logout)?",
+    "ตัดการเชื่อมต่อ Tailscale?": "Disconnect Tailscale?",
+    "ออกจาก tailnet และยกเลิกการเชื่อมต่อของเครื่องนี้ — ต้องล็อกอินใหม่จึงจะเชื่อมต่ออีกครั้ง":
+      "Sign out of the tailnet and disconnect this machine — you must log in again to reconnect",
+    "ตัดการเชื่อมต่อจาก tailnet ชั่วคราว — การตั้งค่าและคีย์ของเครื่องยังอยู่":
+      "Temporarily disconnect from the tailnet — machine settings and keys are kept",
+    "ระบบจะยกเลิกงานล็อกอินที่ค้างอยู่ก่อน (ถ้ามี)": "Any active login job will be cancelled first (if any)",
+    "ปิด service และลบแพ็กเกจ Tailscale — สถานะเครื่องใน /var/lib/tailscale จะถูกเก็บไว้":
+      "Stops the service and removes the Tailscale package — machine state in /var/lib/tailscale is kept",
+    "ติดตั้งแล้ว (เชื่อมต่อแล้ว)": "Installed (connected)",
+    "ติดตั้งแล้ว (ยังไม่เชื่อมต่อ)": "Installed (not connected)",
+    "optional — ติดตั้งด้วย --with-tailscale หรือแท็บ Tailscale":
+      "optional — install with --with-tailscale or the Tailscale tab",
+    "สถานะ Tailscale อ่านไม่ได้": "Could not read Tailscale status",
+    "ยังไม่ได้ติดตั้ง Tailscale — ติดตั้งก่อนในแท็บ Tailscale หรือรัน ./install.sh --with-tailscale":
+      "Tailscale is not installed — install it in the Tailscale tab or run ./install.sh --with-tailscale",
+    "auth key ไม่ถูกต้อง (ต้องไม่เกิน 512 ตัวอักษรและห้ามมีช่องว่าง)":
+      "Invalid auth key (at most 512 characters and no whitespace)",
+    "ชื่อโฮสต์ต้องเป็น a-z, 0-9, - ยาว 1-63 ตัว และเริ่มด้วยตัวอักษรหรือตัวเลข":
+      "Hostname must use a-z, 0-9 and -, be 1-63 characters long, and start with a letter or digit",
+    "มีการล็อกอิน Tailscale กำลังทำงานอยู่ — รอให้เสร็จหรือยกเลิกก่อน":
+      "A Tailscale login job is running — wait for it to finish or cancel it first",
+    "ไม่มีงานล็อกอิน Tailscale": "No Tailscale login job",
+    "งานล็อกอิน Tailscale นี้จบแล้ว": "This Tailscale login job has already finished",
+    "ต้องสิทธิ์ root สำหรับสั่ง Tailscale — กรุณากรอกรหัส sudo หรือตั้ง operator ด้วย: sudo tailscale set --operator=$USER":
+      "Root privileges are required to run Tailscale — enter the sudo password or configure the operator with: sudo tailscale set --operator=$USER",
   };
 
   /* ------------------------------------------------------------------------
@@ -1906,7 +1976,32 @@
     [/^โหลดแผนลบ AI ไม่สำเร็จ: (.+)$/, function (m) { return "Cannot load Delete AI plan: " + m[1]; }],
     [/^ส่งคำสั่งลบ AI แล้ว · เริ่มใน (.+?) วิ · (.+)$/, function (m) { return "Delete AI command sent · starts in " + m[1] + "s · " + m[2]; }],
     [/^ลบ AI ไม่สำเร็จ: (.+)$/, function (m) { return "Delete AI failed: " + m[1]; }],
-    [/^ลบ AI ถูกบล็อก: (.+?) — ใช้คำสั่งรันด้วยมือด้านบน$/, function (m) { return "Delete AI blocked: " + m[1] + " — use the manual command above"; }]
+    [/^ลบ AI ถูกบล็อก: (.+?) — ใช้คำสั่งรันด้วยมือด้านบน$/, function (m) { return "Delete AI blocked: " + m[1] + " — use the manual command above"; }],
+
+    /* --- Tailscale tab --- */
+    [/^(\d+)\/(\d+) ออนไลน์$/, function (m) { return m[1] + "/" + m[2] + " online"; }],
+    [/^(.+?) · ต้องล็อกอิน$/, function (m) { return trPart(m[1]) + " · login required"; }],
+    [/^(.+?) · service หยุดอยู่$/, function (m) { return trPart(m[1]) + " · service stopped"; }],
+    [/^(.+?) · เชื่อมต่อแล้ว$/, function (m) { return trPart(m[1]) + " · connected"; }],
+    [/^(.+?) · ยังไม่เชื่อมต่อ$/, function (m) { return trPart(m[1]) + " · not connected"; }],
+    [/^เริ่มล็อกอิน Tailscale ไม่สำเร็จ: (.*)$/,
+      function (m) { return "Failed to start Tailscale login: " + trPart(m[1]); }],
+    [/^ยกเลิกการล็อกอินไม่สำเร็จ: (.*)$/,
+      function (m) { return "Failed to cancel login: " + trPart(m[1]); }],
+    [/^ออกจาก Tailscale ไม่สำเร็จ: (.*)$/,
+      function (m) { return "Failed to sign out of Tailscale: " + trPart(m[1]); }],
+    [/^ตัดการเชื่อมต่อ ?ไม่สำเร็จ: (.*)$/,
+      function (m) { return "Failed to disconnect: " + trPart(m[1]); }],
+    [/^Tailscale login เกินเวลา (\d+) วินาที$/,
+      function (m) { return "Tailscale login timed out after " + m[1] + "s"; }],
+    [/^tailscale up ออกด้วยรหัส (-?\d+)$/,
+      function (m) { return "tailscale up exited with code " + m[1]; }],
+    [/^tailscale (\S+) ออกด้วยรหัส (-?\d+)$/,
+      function (m) { return "tailscale " + m[1] + " exited with code " + m[2]; }],
+    [/^tailscale (\S+) ใช้เวลาเกิน (\d+) วินาที$/,
+      function (m) { return "tailscale " + m[1] + " timed out after " + m[2] + "s"; }],
+    [/^ต้องยืนยันก่อนดำเนินการ Tailscale \((.+)\) \(confirm: true\)$/,
+      function (m) { return "Confirmation required before running Tailscale (" + m[1] + ") (confirm: true)"; }]
   ];
 
   var lang = "th";

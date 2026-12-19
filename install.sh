@@ -2,7 +2,7 @@
 # =============================================================================
 # Arch AI Server Dashboard — one-command installer
 # =============================================================================
-#   ./install.sh                     # essentials auto + interactive chooser for 5 optional components
+#   ./install.sh                     # essentials auto + interactive chooser for 6 optional components
 #   ./install.sh --dry-run           # show every action, change nothing
 #   ./install.sh --mock-gpu          # VM/GPU-less test: fake nvidia-smi (NVIDIA)
 #   ./install.sh --mock-gpu=AMD      # fake a different vendor
@@ -12,14 +12,15 @@
 #   ./install.sh --with-comfyui      # also install ComfyUI (venv)
 #   ./install.sh --with-openrgb      # also install OpenRGB (RGB lighting control)
 #   ./install.sh --with-strata       # also install/update Strata Terminal (no model load)
-#   ./install.sh --without-ollama --without-openwebui --without-comfyui --without-openrgb --without-strata
+#   ./install.sh --with-tailscale    # also install Tailscale (login later in Dashboard → Tailscale)
+#   ./install.sh --without-ollama --without-openwebui --without-comfyui --without-openrgb --without-strata --without-tailscale
 #                                    # explicit choices skip the interactive optional-component menu
 #
 # Essentials are always installed automatically without asking: base packages,
 # Python/venv, GPU drivers/CUDA, llama.cpp + llama-swap, dashboard/deps, and
-# headless networking. Interactive runs without any --with-* / --without-* flag
-# ask ONLY about the 5 optional components above (whiptail/dialog or a numeric
-# bash menu), then show a short summary before starting.
+# headless networking (sshd). Interactive runs without any --with-* /
+# --without-* flag ask ONLY about the 6 optional components above
+# (whiptail/dialog or a numeric bash menu), then show a short summary before starting.
 #
 # One-liner from a private repo:
 #   read -rsp 'GitHub token: ' GH_TOKEN && echo && \
@@ -34,6 +35,7 @@
 #   INSTALL_OLLAMA=0|1             INSTALL_OPENWEBUI=0|1   INSTALL_COMFYUI=0|1   (optional components)
 #   INSTALL_OPENRGB=0|1            (optional RGB lighting via OpenRGB)
 #   INSTALL_STRATA=0|1             STRATA_PORT=8080   STRATA_BIN=~/.local/bin/strata
+#   INSTALL_TAILSCALE=0|1          (optional Tailscale; join/login from the Dashboard)
 #   COMFYUI_DIR=~/model local ai/ComfyUI
 # =============================================================================
 set -euo pipefail
@@ -54,7 +56,7 @@ ASSUME_YES="${ASSUME_YES:-0}"
 # Remember whether the caller already chose explicitly via env or flags; only
 # a fully interactive run with no explicit optional choices gets the menu.
 OPTIONAL_EXPLICIT=0
-for _opt_var in INSTALL_OLLAMA INSTALL_OPENWEBUI INSTALL_COMFYUI INSTALL_OPENRGB INSTALL_STRATA; do
+for _opt_var in INSTALL_OLLAMA INSTALL_OPENWEBUI INSTALL_COMFYUI INSTALL_OPENRGB INSTALL_STRATA INSTALL_TAILSCALE; do
   case "${!_opt_var+x}" in x) OPTIONAL_EXPLICIT=1 ;; esac
 done
 unset _opt_var
@@ -63,6 +65,7 @@ INSTALL_OPENWEBUI="${INSTALL_OPENWEBUI:-0}"
 INSTALL_COMFYUI="${INSTALL_COMFYUI:-0}"
 INSTALL_OPENRGB="${INSTALL_OPENRGB:-0}"
 INSTALL_STRATA="${INSTALL_STRATA:-0}"
+INSTALL_TAILSCALE="${INSTALL_TAILSCALE:-0}"
 # Empty means "not specified": stage 03 defaults to 8080 and stage 05 keeps
 # any existing STRATA_PORT in dashboard/.env instead of overwriting it.
 STRATA_PORT="${STRATA_PORT:-}"
@@ -91,10 +94,12 @@ while [ $# -gt 0 ]; do
     --without-openrgb) INSTALL_OPENRGB=0; OPTIONAL_EXPLICIT=1 ;;
     --with-strata) INSTALL_STRATA=1; OPTIONAL_EXPLICIT=1 ;;
     --without-strata) INSTALL_STRATA=0; OPTIONAL_EXPLICIT=1 ;;
+    --with-tailscale) INSTALL_TAILSCALE=1; OPTIONAL_EXPLICIT=1 ;;
+    --without-tailscale) INSTALL_TAILSCALE=0; OPTIONAL_EXPLICIT=1 ;;
     --yes|-y)      ASSUME_YES=1 ;;
     --stages=*)    STAGES="${1#*=}" ;;
     -h|--help)
-      sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+      awk 'NR <= 4 { next } /^# =====/ { exit } { sub(/^# ?/, ""); print }' "$0"
       exit 0 ;;
     *) echo "unknown option: $1 (try --help)" >&2; exit 2 ;;
   esac
@@ -125,6 +130,7 @@ apply_optional_selection() {
   INSTALL_COMFYUI=0
   INSTALL_OPENRGB=0
   INSTALL_STRATA=0
+  INSTALL_TAILSCALE=0
   for tok in $picked; do
     case "$tok" in
       ollama) INSTALL_OLLAMA=1 ;;
@@ -132,6 +138,7 @@ apply_optional_selection() {
       comfyui) INSTALL_COMFYUI=1 ;;
       openrgb) INSTALL_OPENRGB=1 ;;
       strata) INSTALL_STRATA=1 ;;
+      tailscale) INSTALL_TAILSCALE=1 ;;
     esac
   done
 }
@@ -147,22 +154,24 @@ choose_optional_components() {
   if [ "$tool" = "whiptail" ]; then
     result="$(whiptail --title "Optional components" --checklist \
       "Essentials install automatically. Select optional components (Space toggles, Enter confirms):" \
-      21 78 10 \
+      23 82 12 \
       "ollama"    "Ollama — local LLM runtime"                OFF \
       "openwebui" "Open WebUI — Docker web interface (:3000)"  OFF \
       "comfyui"   "ComfyUI — image generation (venv)"         OFF \
       "openrgb"   "OpenRGB — RGB lighting control"            OFF \
       "strata"    "Strata — separate-port backend (no models auto-loaded)" OFF \
+      "tailscale" "Tailscale — private network (sign in from Dashboard)"   OFF \
       3>&1 1>&2 2>&3)" || die "aborted by user"
   elif [ "$tool" = "dialog" ]; then
     result="$(dialog --stdout --title "Optional components" --checklist \
       "Essentials install automatically. Select optional components:" \
-      21 78 10 \
+      23 82 12 \
       "ollama"    "Ollama — local LLM runtime"                off \
       "openwebui" "Open WebUI — Docker web interface (:3000)"  off \
       "comfyui"   "ComfyUI — image generation (venv)"         off \
       "openrgb"   "OpenRGB — RGB lighting control"            off \
-      "strata"    "Strata — separate-port backend (no models auto-loaded)" off)" || die "aborted by user"
+      "strata"    "Strata — separate-port backend (no models auto-loaded)" off \
+      "tailscale" "Tailscale — private network (sign in from Dashboard)"   off)" || die "aborted by user"
   else
     while true; do
       cat <<'EOF'
@@ -172,12 +181,13 @@ Select optional components (essentials are installed automatically):
   3) ComfyUI
   4) OpenRGB
   5) Strata (separate port)
+  6) Tailscale (login later in Dashboard)
 EOF
       IFS= read -r -p "Numbers separated by spaces (a = all, Enter = none): " reply || reply=""
       reply="${reply//,/ }"
       [ -z "$reply" ] && { result=""; break; }
       if [ "$reply" = "a" ] || [ "$reply" = "A" ] || [ "$reply" = "all" ]; then
-        result="ollama openwebui comfyui openrgb strata"
+        result="ollama openwebui comfyui openrgb strata tailscale"
         break
       fi
       local bad=0 tok
@@ -188,11 +198,12 @@ EOF
           3) result="$result comfyui" ;;
           4) result="$result openrgb" ;;
           5) result="$result strata" ;;
+          6) result="$result tailscale" ;;
           *) bad=1 ;;
         esac
       done
       if [ "$bad" = "0" ]; then break; fi
-      echo "Invalid selection — enter numbers 1-5 separated by spaces." >&2
+      echo "Invalid selection — enter numbers 1-6 separated by spaces." >&2
       result=""
     done
   fi
@@ -218,7 +229,7 @@ note "log         : $INSTALL_LOG"
 note "dry-run     : $DRY_RUN"
 note "mock gpu    : ${MOCK_GPU_TYPE:-<autodetect>}"
 note "skip llama.cpp: $SKIP_LLAMA_CPP"
-note "optional    : ollama=$INSTALL_OLLAMA openwebui=$INSTALL_OPENWEBUI comfyui=$INSTALL_COMFYUI openrgb=$INSTALL_OPENRGB strata=$INSTALL_STRATA (strata port $STRATA_PORT_DISPLAY)"
+note "optional    : ollama=$INSTALL_OLLAMA openwebui=$INSTALL_OPENWEBUI comfyui=$INSTALL_COMFYUI openrgb=$INSTALL_OPENRGB strata=$INSTALL_STRATA tailscale=$INSTALL_TAILSCALE (strata port $STRATA_PORT_DISPLAY)"
 
 # ---------------------------------------------------------------------------
 # repo bootstrap (supports `curl ... | bash`)
@@ -303,6 +314,7 @@ export_vars=(
   "INSTALL_COMFYUI=$INSTALL_COMFYUI"
   "INSTALL_OPENRGB=$INSTALL_OPENRGB"
   "INSTALL_STRATA=$INSTALL_STRATA"
+  "INSTALL_TAILSCALE=$INSTALL_TAILSCALE"
   "STRATA_PORT=$STRATA_PORT"
   "STRATA_BIN=$STRATA_BIN"
   "STRATA_URL=${STRATA_URL:-}"
@@ -322,7 +334,7 @@ run_stage() {
 }
 
 # ---------------------------------------------------------------------------
-# optional components chooser (5 items only; essentials are automatic)
+# optional components chooser (6 items only; essentials are automatic)
 # ---------------------------------------------------------------------------
 print_install_summary() {
   local on off
@@ -333,7 +345,7 @@ This will:
   1. audit the hardware (read-only)
   2. install base packages, Python/venv, GPU drivers/CUDA, Docker + AUR helper
   3. build llama.cpp and install llama-swap
-  4. enable sshd + Tailscale, disable the desktop (multi-user.target)
+  4. enable sshd, disable the desktop (multi-user.target)
   5. install the dashboard as a user service with generated secrets
   Optional components:
   - Ollama     : $([ "$INSTALL_OLLAMA" = "1" ] && echo "$on" || echo "$off")
@@ -341,6 +353,7 @@ This will:
   - ComfyUI    : $([ "$INSTALL_COMFYUI" = "1" ] && echo "$on" || echo "$off")
   - OpenRGB    : $([ "$INSTALL_OPENRGB" = "1" ] && echo "$on" || echo "$off")
   - Strata     : $([ "$INSTALL_STRATA" = "1" ] && echo "$on (port $STRATA_PORT_DISPLAY)" || echo "$off")
+  - Tailscale  : $([ "$INSTALL_TAILSCALE" = "1" ] && echo "$on (sign in later in Dashboard → Tailscale)" || echo "$off")
 
 Nothing is deleted. Existing configs/databases are kept.
 EOF
@@ -416,11 +429,20 @@ if [ "$INSTALL_STRATA" = "1" ]; then
 else
   STRATA_LINE="not installed (optional — rerun with --with-strata)"
 fi
+if [ "$INSTALL_TAILSCALE" = "1" ]; then
+  if [ -n "$TS_IP" ]; then
+    TAILSCALE_LINE="connected · http://$TS_IP:$PORT"
+  else
+    TAILSCALE_LINE="installed (optional — sign in at Dashboard → Tailscale)"
+  fi
+else
+  TAILSCALE_LINE="not installed (optional — rerun with --with-tailscale)"
+fi
 
 cat <<EOF
 
   Dashboard     : http://${LAN_IP:-<host>}:$PORT
-  Tailscale     : ${TS_IP:+http://$TS_IP:$PORT}
+  Tailscale     : $TAILSCALE_LINE
   Ollama        : $OLLAMA_LINE
   Open WebUI    : $OPENWEBUI_LINE
   ComfyUI       : $COMFYUI_LINE

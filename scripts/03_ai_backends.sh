@@ -8,10 +8,11 @@ UNINSTALL_OPENWEBUI="${UNINSTALL_OPENWEBUI:-0}"
 UNINSTALL_COMFYUI="${UNINSTALL_COMFYUI:-0}"
 UNINSTALL_OPENRGB="${UNINSTALL_OPENRGB:-0}"
 UNINSTALL_STRATA="${UNINSTALL_STRATA:-0}"
+UNINSTALL_TAILSCALE="${UNINSTALL_TAILSCALE:-0}"
 UNINSTALL_ANY=0
 if [ "$UNINSTALL_OLLAMA" = "1" ] || [ "$UNINSTALL_OPENWEBUI" = "1" ] || \
    [ "$UNINSTALL_COMFYUI" = "1" ] || [ "$UNINSTALL_OPENRGB" = "1" ] || \
-   [ "$UNINSTALL_STRATA" = "1" ]; then
+   [ "$UNINSTALL_STRATA" = "1" ] || [ "$UNINSTALL_TAILSCALE" = "1" ]; then
   UNINSTALL_ANY=1
 fi
 STRATA_ONLY_RUN=0
@@ -21,10 +22,12 @@ if [ "$COMPONENTS_ONLY" = "1" ] && \
    [ "${INSTALL_OPENWEBUI:-0}" != "1" ] && \
    [ "${INSTALL_COMFYUI:-0}" != "1" ] && \
    [ "${INSTALL_OPENRGB:-0}" != "1" ] && \
+   [ "${INSTALL_TAILSCALE:-0}" != "1" ] && \
    [ "$UNINSTALL_OLLAMA" != "1" ] && \
    [ "$UNINSTALL_OPENWEBUI" != "1" ] && \
    [ "$UNINSTALL_COMFYUI" != "1" ] && \
-   [ "$UNINSTALL_OPENRGB" != "1" ]; then
+   [ "$UNINSTALL_OPENRGB" != "1" ] && \
+   [ "$UNINSTALL_TAILSCALE" != "1" ]; then
   STRATA_ONLY_RUN=1
 fi
 if is_dry; then
@@ -175,19 +178,21 @@ fi
 fi  # COMPONENTS_ONLY
 
 # --- optional components ---------------------------------------------------
-# Ollama, Open WebUI, ComfyUI, OpenRGB and Strata are OPTIONAL and OFF by default.
-# Enable with: --with-openwebui / --with-comfyui / --with-openrgb / --with-strata
-# or env INSTALL_* =1.
+# Ollama, Open WebUI, ComfyUI, OpenRGB, Strata and Tailscale are OPTIONAL and
+# OFF by default. Enable with: --with-openwebui / --with-comfyui /
+# --with-openrgb / --with-strata / --with-tailscale or env INSTALL_* =1.
 INSTALL_OLLAMA="${INSTALL_OLLAMA:-0}"
 INSTALL_OPENWEBUI="${INSTALL_OPENWEBUI:-0}"
 INSTALL_COMFYUI="${INSTALL_COMFYUI:-0}"
 INSTALL_OPENRGB="${INSTALL_OPENRGB:-0}"
 INSTALL_STRATA="${INSTALL_STRATA:-0}"
+INSTALL_TAILSCALE="${INSTALL_TAILSCALE:-0}"
 STRATA_UPDATE="${STRATA_UPDATE:-0}"
 UPDATE_OLLAMA="${UPDATE_OLLAMA:-0}"
 UPDATE_OPENWEBUI="${UPDATE_OPENWEBUI:-0}"
 UPDATE_COMFYUI="${UPDATE_COMFYUI:-0}"
 UPDATE_OPENRGB="${UPDATE_OPENRGB:-0}"
+UPDATE_TAILSCALE="${UPDATE_TAILSCALE:-0}"
 STRATA_PORT="${STRATA_PORT:-8080}"
 
 # --- shared helpers (Strata) -------------------------------------------------
@@ -468,6 +473,81 @@ EOF
   fi
 fi
 
+# --- Tailscale (optional) ----------------------------------------------------
+section "tailscale (optional)"
+ensure_tailscale_ready() {
+  if is_dry; then
+    info "[dry-run] would enable/start tailscaled.service and set tailscale operator=$TARGET_USER"
+    return 0
+  fi
+  if svc_exists tailscaled.service; then
+    run systemctl enable tailscaled.service >/dev/null 2>&1 || true
+    if ! systemctl is-active --quiet tailscaled.service; then
+      run systemctl start tailscaled.service || warn "could not start tailscaled.service"
+    fi
+  else
+    warn "tailscaled.service not found — package install may be incomplete"
+  fi
+  if have tailscale; then
+    local ts_ok=0 ts_try
+    for ts_try in 1 2 3 4 5; do
+      if tailscale set --operator="$TARGET_USER" >/dev/null 2>&1; then
+        ts_ok=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$ts_ok" = "1" ]; then
+      ok "tailscale operator: $TARGET_USER (Dashboard can sign in without sudo)"
+    else
+      warn "could not set tailscale operator — run: sudo tailscale set --operator=$TARGET_USER"
+    fi
+  fi
+}
+if [ "$INSTALL_TAILSCALE" != "1" ]; then
+  if have tailscale; then
+    ok "tailscale already present — kept (optional, skipped)"
+  else
+    info "Tailscale skipped (optional) — enable with --with-tailscale / INSTALL_TAILSCALE=1"
+  fi
+else
+  if have tailscale; then
+    if [ "$UPDATE_TAILSCALE" = "1" ]; then
+      if is_dry; then
+        info "[dry-run] would update tailscale (pacman/AUR) and try-restart tailscaled.service"
+      else
+        if pacman -Si tailscale >/dev/null 2>&1; then
+          pac_install tailscale
+        else
+          aur_install tailscale
+        fi
+        have tailscale && ok "Tailscale updated: $(command -v tailscale)" || warn "Tailscale update failed"
+        if systemctl is-active --quiet tailscaled; then
+          run systemctl try-restart tailscaled || warn "could not restart tailscaled.service"
+        fi
+      fi
+    else
+      ok "tailscale already installed: $(command -v tailscale)"
+    fi
+  elif is_dry; then
+    info "[dry-run] would install tailscale (pacman/AUR)"
+  else
+    if pacman -Si tailscale >/dev/null 2>&1; then
+      pac_install tailscale
+    else
+      aur_install tailscale
+    fi
+    if have tailscale; then
+      ok "Tailscale installed: $(command -v tailscale)"
+    else
+      warn "Tailscale not installed — install it with: sudo pacman -S tailscale"
+    fi
+  fi
+  if is_dry || have tailscale; then
+    ensure_tailscale_ready
+  fi
+fi
+
 # --- Strata (optional backend, separate port) -------------------------------
 section "strata (optional backend, port=$STRATA_PORT)"
 STRATA_EXISTING="$(find_strata_bin || true)"
@@ -617,6 +697,17 @@ if [ "$UNINSTALL_ANY" = "1" ]; then
       uninstall_user_systemctl daemon-reload
       remove_pacman_pkg openrgb
       ok "OpenRGB removed (rgb-off.service removed)"
+    fi
+  fi
+
+  if [ "$UNINSTALL_TAILSCALE" = "1" ]; then
+    section "tailscale (uninstall)"
+    if is_dry; then
+      info "[dry-run] would disable/stop tailscaled.service and remove tailscale package (state in /var/lib/tailscale kept)"
+    else
+      systemctl disable --now tailscaled.service >/dev/null 2>&1 || systemctl stop tailscaled.service >/dev/null 2>&1 || true
+      remove_pacman_pkg tailscale
+      ok "Tailscale removed (machine state kept in /var/lib/tailscale)"
     fi
   fi
 

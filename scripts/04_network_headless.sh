@@ -14,23 +14,56 @@ fi
 enable_now sshd.service
 ok "sshd enabled"
 
-# --- tailscale ------------------------------------------------------------
-pac_install tailscale
-enable_now tailscaled.service
-if have tailscale; then
-  if [ -n "${TAILSCALE_AUTHKEY:-}" ]; then
-    log "joining tailnet (hostname=${TAILSCALE_HOSTNAME:-$(hostname)})"
-    if is_dry; then
-      info "[dry-run] tailscale up --authkey=*** --ssh"
-    else
-      tailscale up --authkey "$TAILSCALE_AUTHKEY" \
-        --hostname "${TAILSCALE_HOSTNAME:-$(hostname)}" --ssh --accept-routes || \
-        warn "tailscale up failed — run 'sudo tailscale up' manually"
-    fi
-  else
-    info "TAILSCALE_AUTHKEY not set — join later with: sudo tailscale up --ssh"
+# --- tailscale (optional) -------------------------------------------------
+# Only installed/enabled when explicitly selected (--with-tailscale or
+# INSTALL_TAILSCALE=1). Users can still sign in later from the Dashboard's
+# Tailscale tab; the operator is set so the dashboard user needs no sudo.
+if [ "${INSTALL_TAILSCALE:-0}" = "1" ]; then
+  section "tailscale (optional)"
+  pac_install tailscale
+  enable_now tailscaled.service
+  TS_OK=0
+  if have tailscale; then
+    TS_OK=1
+  elif is_dry; then
+    TS_OK=1
   fi
-  is_dry || info "tailscale ip: $(tailscale ip -4 2>/dev/null | head -1 || echo '<not connected>')"
+  if [ "$TS_OK" = "1" ]; then
+    if is_dry; then
+      info "[dry-run] tailscale set --operator=$TARGET_USER"
+    else
+      TS_OP_OK=0
+      for _try in 1 2 3 4 5; do
+        if tailscale set --operator="$TARGET_USER" >/dev/null 2>&1; then
+          TS_OP_OK=1
+          break
+        fi
+        sleep 1
+      done
+      if [ "$TS_OP_OK" = "1" ]; then
+        ok "tailscale operator: $TARGET_USER (Dashboard can sign in without sudo)"
+      else
+        warn "could not set tailscale operator — run: sudo tailscale set --operator=$TARGET_USER"
+      fi
+    fi
+    if [ -n "${TAILSCALE_AUTHKEY:-}" ]; then
+      log "joining tailnet (hostname=${TAILSCALE_HOSTNAME:-$(hostname)})"
+      if is_dry; then
+        info "[dry-run] tailscale up --authkey=*** --hostname=${TAILSCALE_HOSTNAME:-$(hostname)} --ssh --accept-routes"
+      else
+        tailscale up --authkey "$TAILSCALE_AUTHKEY" \
+          --hostname "${TAILSCALE_HOSTNAME:-$(hostname)}" --ssh --accept-routes || \
+          warn "tailscale up failed — sign in at Dashboard → Tailscale or run 'sudo tailscale up' manually"
+      fi
+    else
+      info "TAILSCALE_AUTHKEY not set — sign in later at Dashboard → Tailscale (or run: sudo tailscale up --ssh)"
+    fi
+    is_dry || info "tailscale ip: $(tailscale ip -4 2>/dev/null | head -1 || echo '<not connected>')"
+  elif ! is_dry; then
+    warn "tailscale binary missing after package install"
+  fi
+else
+  info "Tailscale skipped (optional) — enable with --with-tailscale / INSTALL_TAILSCALE=1"
 fi
 
 # --- network manager ------------------------------------------------------
@@ -79,6 +112,10 @@ fi
 
 section "04 summary"
 printf '    sshd       : %s / %s\n' "$(systemctl is-enabled sshd 2>/dev/null || echo -)" "$(systemctl is-active sshd 2>/dev/null || echo -)"
-printf '    tailscaled : %s / %s\n' "$(systemctl is-enabled tailscaled 2>/dev/null || echo -)" "$(systemctl is-active tailscaled 2>/dev/null || echo -)"
+if [ "${INSTALL_TAILSCALE:-0}" = "1" ]; then
+  printf '    tailscaled : %s / %s\n' "$(systemctl is-enabled tailscaled 2>/dev/null || echo -)" "$(systemctl is-active tailscaled 2>/dev/null || echo -)"
+else
+  printf '    tailscaled : skipped (optional)\n'
+fi
 printf '    target     : %s\n' "$(systemctl get-default)"
 ok "stage 04 complete"

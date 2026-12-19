@@ -366,7 +366,7 @@ fi
 
 # --- dashboard runtime ----------------------------------------------------
 section "dashboard runtime"
-pac_install openssh tailscale
+pac_install openssh
 if [ "$NVIDIA_REBOOT_NEEDED" = "1" ] || [ "$NVIDIA_MKINITCPIO_FAILED" = "1" ]; then
   if [ "$NVIDIA_REBOOT_NEEDED" = "1" ]; then
     warn "NVIDIA driver/early-KMS setup changed — REBOOT RECOMMENDED (this installer will not reboot automatically)."
