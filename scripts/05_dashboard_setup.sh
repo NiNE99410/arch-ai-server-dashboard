@@ -169,10 +169,8 @@ run loginctl enable-linger "$TARGET_USER" || warn "enable-linger failed"
 # --- sudoers (limited, no general sudo) -----------------------------------
 section "sudoers (limited root actions)"
 SUDOERS=/etc/sudoers.d/local-ai-headless
-if [ "$DRY_RUN" = "1" ]; then
-  info "[dry-run] would write $SUDOERS"
-else
-  cat > "$SUDOERS" <<EOF
+sudoers_tmp="$(mktemp)"
+cat > "$sudoers_tmp" <<EOF
 # Local AI Dashboard — limited root actions only (no general sudo)
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl reboot
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff
@@ -183,8 +181,34 @@ $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/nvidia-smi
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/cpupower
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/renice
 EOF
-  chmod 440 "$SUDOERS"
-  visudo -cf "$SUDOERS"
+
+if ! visudo -c -f "$sudoers_tmp" >/dev/null 2>&1; then
+  rm -f "$sudoers_tmp"
+  die "generated sudoers for $TARGET_USER failed 'visudo -c -f' — $SUDOERS was not changed"
+fi
+
+if is_dry; then
+  rm -f "$sudoers_tmp"
+  info "[dry-run] would install $SUDOERS (mode 0440, root:root) with NOPASSWD reboot/poweroff"
+elif [ -f "$SUDOERS" ] && cmp -s "$sudoers_tmp" "$SUDOERS" \
+     && [ "$(stat -c '%a %U:%G' "$SUDOERS")" = "440 root:root" ]; then
+  rm -f "$sudoers_tmp"
+  ok "sudoers already up to date: $SUDOERS"
+else
+  if [ -f "$SUDOERS" ] && [ ! -e "${SUDOERS}.bak.local-ai" ]; then
+    cp -a "$SUDOERS" "${SUDOERS}.bak.local-ai"
+  fi
+  # Stage next to the destination (dot-suffixed names are ignored by sudo)
+  # then rename atomically so sudo never sees a partially written file.
+  sudoers_stage="${SUDOERS}.tmp.$$"
+  if install -m 0440 -o root -g root "$sudoers_tmp" "$sudoers_stage" \
+     && mv -f "$sudoers_stage" "$SUDOERS"; then
+    rm -f "$sudoers_tmp" "$sudoers_stage"
+    ok "sudoers updated: $SUDOERS (NOPASSWD reboot/poweroff)"
+  else
+    rm -f "$sudoers_tmp" "$sudoers_stage"
+    die "failed to install validated sudoers to $SUDOERS"
+  fi
 fi
 
 # --- polkit (reboot/power-off from the web UI without a prompt) -----------

@@ -83,7 +83,14 @@ run_sh() {
 }
 
 require_root() {
-  [ "$(id -u)" -eq 0 ] || die "stage '$0' must run as root (use install.sh, or: sudo bash $0)"
+  if [ "$(id -u)" -eq 0 ]; then
+    return 0
+  fi
+  if is_dry; then
+    info "dry-run: root check skipped (no changes will be made)"
+    return 0
+  fi
+  die "stage '$0' must run as root (use install.sh, or: sudo bash $0)"
 }
 
 # ---------------------------------------------------------------------------
@@ -91,6 +98,10 @@ require_root() {
 # ---------------------------------------------------------------------------
 state_set() {
   local key="$1" val="$2"
+  if is_dry; then
+    info "[dry-run] would record state: $key=$val"
+    return 0
+  fi
   if [ ! -f "$STATE_FILE" ]; then
     ( umask 077; : > "$STATE_FILE" )
   fi

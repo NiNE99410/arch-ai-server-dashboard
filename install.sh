@@ -244,14 +244,31 @@ fi
 # sudo once + keepalive
 # ---------------------------------------------------------------------------
 SUDO=()
-if [ "$(id -u)" -ne 0 ]; then
+SUDO_KEEPALIVE_PID=""
+cleanup_sudo_keepalive() {
+  if [ -n "${SUDO_KEEPALIVE_PID:-}" ]; then
+    kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+    wait "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+    SUDO_KEEPALIVE_PID=""
+  fi
+}
+trap cleanup_sudo_keepalive EXIT
+trap 'cleanup_sudo_keepalive; exit 130' INT
+trap 'cleanup_sudo_keepalive; exit 143' TERM
+trap 'cleanup_sudo_keepalive; exit 129' HUP
+
+if [ "$(id -u)" -eq 0 ]; then
+  note "running as root — sudo keepalive not needed"
+elif [ "$DRY_RUN" = "1" ]; then
+  note "dry-run: skipping sudo authentication (stages run read-only as $(id -un))"
+else
   command -v sudo >/dev/null 2>&1 || die "sudo is required"
   say "requesting sudo (you will be asked once)"
   sudo -v || die "sudo authentication failed"
-  KEEPALIVE=0
-  ( while true; do sudo -n true 2>/dev/null || exit; sleep 45; done ) &
-  KEEPALIVE=$!
-  trap 'kill "$KEEPALIVE" 2>/dev/null || true' EXIT
+  # Refresh the sudo timestamp while long builds run. The trap above stops it
+  # on normal exit, Ctrl-C, SIGTERM or a dropped SSH session.
+  ( while :; do sleep 60; sudo -n true 2>/dev/null || exit 0; done ) </dev/null >/dev/null 2>&1 &
+  SUDO_KEEPALIVE_PID=$!
   SUDO=(sudo -n)
 fi
 

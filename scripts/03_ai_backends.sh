@@ -63,6 +63,28 @@ if [ "$COMPONENTS_ONLY" = "1" ]; then
 else
 
 # --- llama.cpp ------------------------------------------------------------
+ensure_llama_build_deps() {
+  if is_dry; then
+    info "[dry-run] would ensure llama.cpp build deps: cmake ninja base-devel git"
+    return 0
+  fi
+  local -a missing=()
+  local tool
+  for tool in cmake ninja git make gcc g++; do
+    have "$tool" || missing+=("$tool")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    log "installing llama.cpp build dependencies (missing: ${missing[*]})"
+    pac_install cmake ninja base-devel git
+  fi
+  if ! have cmake; then
+    die "cmake is required to build llama.cpp but was not found — install it with: sudo pacman -S --needed --noconfirm cmake base-devel git"
+  fi
+  if ! have make && ! have ninja; then
+    die "no build tool found — install base-devel (make) or ninja before building llama.cpp"
+  fi
+}
+
 build_llama_cpp() {
   if [ "$SKIP_LLAMA_CPP" = "1" ] || [ -n "$MOCK_GPU_TYPE" ]; then
     if [ -x "$LLAMA_CPP_DIR/llama-server" ] || have llama-server; then
@@ -76,6 +98,7 @@ build_llama_cpp() {
     ok "llama-server already installed — skipping build"
     return 0
   fi
+  ensure_llama_build_deps
   log "building llama.cpp (this can take 10-40 min on first install)"
   if [ ! -d "$LLAMA_CPP_DIR/.git" ]; then
     run git clone --depth=1 https://github.com/ggml-org/llama.cpp.git "$LLAMA_CPP_DIR"
