@@ -391,7 +391,11 @@
       "Configure context, GPU layers, flash attention, KV cache etc. per model — saving resyncs the llama-swap config immediately (applies on the next load; if loaded, Unload then Load again)",
     "ตัวเลือกโหลดขั้นสูง (batch / threads / jinja / mlock / flags เพิ่มเติม)":
       "Advanced load options (batch / threads / jinja / mlock / extra flags)",
+    "ตัวเลือกขั้นสูง": "Advanced options",
     "ตัวเลือกโหลดขั้นสูง": "Advanced load options",
+    "Strata ไม่รองรับสถาปัตยกรรมนี้": "Strata does not support this architecture",
+    "Strata ไม่พร้อมใช้งาน": "Strata is not available",
+    "ยังไม่ได้ติดตั้ง Strata": "Strata is not installed yet",
     "Extra flags (ต่อท้าย command ของ llama-server)": "Extra flags (appended to the llama-server command)",
     "ใช้ Jinja template (--jinja)": "Use Jinja template (--jinja)",
     "Lock หน่วยความจำ (--mlock)": "Lock memory (--mlock)",

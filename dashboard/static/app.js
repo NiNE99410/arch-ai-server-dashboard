@@ -2569,8 +2569,14 @@
         };
   }
 
+  function msStrataSelected() {
+    const sel = $("msBackend");
+    return !!sel && sel.value === "strata";
+  }
+
   function scheduleEstimate(mode) {
     mode = mode === "ms" ? "ms" : "load";
+    if (mode === "ms" && msStrataSelected()) return;
     const modal = $(mode === "ms" ? "modelSettingsModal" : "loadModal");
     if (!modal || modal.classList.contains("hidden")) return;
     clearTimeout(state.estTimer);
@@ -2606,6 +2612,13 @@
     mode = mode === "ms"
       ? "ms"
       : (mode === "load" ? "load" : ($("modelSettingsModal") && !$("modelSettingsModal").classList.contains("hidden") ? "ms" : "load"));
+    if (mode === "ms" && msStrataSelected()) {
+      clearTimeout(state.estTimer);
+      state.estTimer = null;
+      const estBox = $("msVramEstimateBox");
+      if (estBox) estBox.classList.add("hidden");
+      return;
+    }
     const model = mode === "ms" ? ($("msModelKey")?.value || "") : ($("loadModelKey")?.value || "");
     if (!model) return;
     clearTimeout(state.estTimer);
@@ -2904,6 +2917,21 @@
 
   function updateMsLoadPreview() {
     if (!$("msModelKey") || !$("msModelKey").value) return;
+    const strataMode = msStrataSelected();
+    const ggufSection = $("msGgufLoadSection");
+    if (ggufSection) ggufSection.classList.toggle("hidden", strataMode);
+    const estBox = $("msVramEstimateBox");
+    if (estBox) estBox.classList.toggle("hidden", strataMode);
+    const flagsPreviewEl = $("msFlagsPreview");
+    if (flagsPreviewEl) flagsPreviewEl.classList.toggle("hidden", strataMode);
+    if (strataMode) {
+      clearTimeout(state.estTimer);
+      state.estTimer = null;
+      if (flagsPreviewEl) flagsPreviewEl.textContent = "";
+      const ctxHintEl = $("msCtxHint");
+      if (ctxHintEl) ctxHintEl.textContent = "";
+      return;
+    }
     const c = state.msLoad || {};
     const model = c.model || modelByKey($("msModelKey").value) || {};
     const defaults = c.defaults || modelLoadDefaults(model);
@@ -2947,11 +2975,64 @@
     }
   }
 
+  function primeMsBackendUi(model) {
+    const sel = $("msBackend");
+    if (!sel || !model) return;
+    const supported = model.strata_supported === true;
+    const installed = model.strata_installed === true;
+    const available = model.strata_available === true;
+    const backend = model.backend === "strata" ? "strata" : "llama-swap";
+    const strataOpt = [...sel.options].find((o) => o.value === "strata");
+    if (strataOpt) strataOpt.disabled = !(supported && installed && available);
+    sel.value = backend === "strata" && strataOpt && strataOpt.disabled ? "llama-swap" : backend;
+    const archEl = $("msBackendArch");
+    if (archEl) {
+      archEl.textContent = supported ? "Strata: Supported" : "Strata: Unsupported";
+      archEl.dataset.supported = supported ? "true" : "false";
+      archEl.classList.remove("hidden", "up", "warn");
+      archEl.classList.add(supported ? "up" : "warn");
+    }
+    state.msBackend = {
+      caps: {
+        backend: model.backend,
+        strata_supported: supported,
+        strata_installed: installed,
+        strata_available: available,
+        strata_running: model.strata_running === true,
+        strata_default_port: model.strata_port ?? 8080,
+        allowed_backends: supported && installed && available
+          ? (model.strata_native && model.backend === "strata" ? ["strata"] : ["llama-swap", "strata"])
+          : ["llama-swap"],
+        architecture: model.architecture,
+        strata_assets: null,
+        strata_resources: model.strata_resources || null,
+      },
+      assets: null,
+      resources: model.strata_resources || null,
+      original: {
+        backend,
+        port: Number(model.strata_port) || null,
+        profile: "",
+      },
+    };
+    const strataMode = sel.value === "strata";
+    const ggufSection = $("msGgufLoadSection");
+    if (ggufSection) ggufSection.classList.toggle("hidden", strataMode);
+    const assetsBox = $("msStrataAssets");
+    if (assetsBox) assetsBox.classList.toggle("hidden", !strataMode);
+    const estBox = $("msVramEstimateBox");
+    if (estBox) estBox.classList.toggle("hidden", strataMode);
+    const flagsEl = $("msFlagsPreview");
+    if (flagsEl) flagsEl.classList.toggle("hidden", strataMode);
+    if (strataMode) renderMsStrataAssets(null, model.strata_resources || null);
+  }
+
   function openModelSettings(model) {
     $("msModelKey").value = model.key;
     $("msModelName").textContent = `${model.display_name || model.key} · ${model.key}`;
     $("msResult").classList.add("hidden");
     $("msResult").textContent = "";
+    primeMsBackendUi(model);
     $("modelSettingsModal").classList.remove("hidden");
     loadModelSettings();
   }
@@ -2999,11 +3080,20 @@
     const backend = res.backend === "strata" || backendCaps.backend === "strata" ? "strata" : "llama-swap";
     const strataPort = res.strata_port ?? backendCaps.strata_port ?? backendCaps.strata_default_port ?? 8080;
     const strataProfile = res.strata_profile ?? backendCaps.strata_profile ?? "";
+    const strataAssets = res.strata_assets
+      || backendCaps.strata_assets
+      || (backendCaps.strata_plan && backendCaps.strata_plan.strata_assets)
+      || null;
+    const strataResources = res.strata_resources
+      || backendCaps.strata_resources
+      || null;
     if ($("msBackend")) $("msBackend").value = backend;
     if ($("msStrataPort")) $("msStrataPort").value = strataPort ?? "";
     if ($("msStrataProfile")) $("msStrataProfile").value = strataProfile ?? "";
     state.msBackend = {
       caps: backendCaps,
+      assets: strataAssets,
+      resources: strataResources,
       original: {
         backend,
         port: Number(strataPort) || null,
@@ -3072,19 +3162,33 @@
       : (available ? ["llama-swap", "strata"] : ["llama-swap"]);
     const allowLlama = allowed.includes("llama-swap");
     const allowStrata = allowed.includes("strata");
+    const strataUsable = allowStrata && supported && installed && available;
     const llamaOpt = [...sel.options].find((o) => o.value === "llama-swap");
-    if (llamaOpt) llamaOpt.disabled = !allowLlama;
-    const strataOpt = [...sel.options].find((o) => o.value === "strata");
-    if (strataOpt) strataOpt.disabled = !allowStrata || !available;
-    let backend = sel.value === "strata" ? "strata" : "llama-swap";
-    if (!allowed.includes(backend)) {
-      backend = allowStrata ? "strata" : "llama-swap";
-      if (sel.value !== backend) sel.value = backend;
+    if (llamaOpt) {
+      llamaOpt.disabled = !allowLlama;
+      llamaOpt.removeAttribute("title");
     }
+    const strataOpt = [...sel.options].find((o) => o.value === "strata");
+    if (strataOpt) {
+      strataOpt.disabled = !strataUsable;
+      strataOpt.title = !supported
+        ? "Strata ไม่รองรับสถาปัตยกรรมนี้"
+        : !installed
+          ? "ยังไม่ได้ติดตั้ง Strata"
+          : !available
+            ? "Strata ไม่พร้อมใช้งาน"
+            : "";
+      if (!strataOpt.title) strataOpt.removeAttribute("title");
+    }
+    let backend = sel.value === "strata" ? "strata" : "llama-swap";
+    if (backend === "strata" && !strataUsable) backend = "llama-swap";
+    if (!allowed.includes(backend)) backend = allowLlama ? "llama-swap" : (strataUsable ? "strata" : "llama-swap");
+    if (sel.value !== backend) sel.value = backend;
     const archEl = $("msBackendArch");
     if (archEl) {
       const archs = (caps.supported_architectures || []).join(", ") || "—";
       archEl.textContent = supported ? "Strata: Supported" : "Strata: Unsupported";
+      archEl.dataset.supported = supported ? "true" : "false";
       archEl.title = `สถาปัตยกรรม: ${caps.architecture || "ไม่ทราบ"} · รองรับ: ${archs}`;
       archEl.classList.remove("hidden", "up", "warn");
       archEl.classList.add(supported ? "up" : "warn");
@@ -3200,6 +3304,80 @@
     }
     const planEl = $("msBackendPlan");
     if (planEl) planEl.textContent = backend === "strata" ? cmd : "";
+    const strataMode = backend === "strata";
+    const ggufSection = $("msGgufLoadSection");
+    if (ggufSection) ggufSection.classList.toggle("hidden", strataMode);
+    const assetsBox = $("msStrataAssets");
+    if (assetsBox) assetsBox.classList.toggle("hidden", !strataMode);
+    const flagsEl = $("msFlagsPreview");
+    if (flagsEl) flagsEl.classList.toggle("hidden", strataMode);
+    const estBox = $("msVramEstimateBox");
+    if (estBox) estBox.classList.toggle("hidden", strataMode);
+    if (strataMode) {
+      clearTimeout(state.estTimer);
+      state.estTimer = null;
+      renderMsStrataAssets(
+        state.msBackend && state.msBackend.assets,
+        state.msBackend && state.msBackend.resources
+      );
+    }
+  }
+
+  function renderMsStrataAssets(assets, resources) {
+    const box = $("msStrataAssets");
+    const body = $("msStrataAssetsBody");
+    const totalEl = $("msStrataAssetsTotal");
+    if (!box || !body) return;
+    body.textContent = "";
+    const addRow = (label, value, sub) => {
+      const row = document.createElement("div");
+      row.className = "strata-asset-row";
+      const head = document.createElement("div");
+      head.className = "strata-asset-head";
+      const l = document.createElement("span");
+      l.textContent = label;
+      const v = document.createElement("b");
+      v.textContent = value;
+      head.append(l, v);
+      row.append(head);
+      if (sub) {
+        const p = document.createElement("div");
+        p.className = "strata-asset-path";
+        p.textContent = sub;
+        p.title = sub;
+        row.append(p);
+      }
+      body.append(row);
+    };
+    const pack = assets && assets.pack;
+    const ple = assets && assets.ple;
+    const fmtAsset = (info) => {
+      if (!info || !info.exists) return "—";
+      const gb = Number(info.gb);
+      return Number.isFinite(gb) ? `${gb.toFixed(2)} GB` : fmtBytes(info.bytes);
+    };
+    addRow("Pack", fmtAsset(pack), pack && pack.exists ? pack.path : "");
+    addRow("PLE", fmtAsset(ple), ple && ple.exists ? ple.path : "");
+    if (totalEl) {
+      const totalGb = assets ? Number(assets.total_gb) : NaN;
+      totalEl.textContent = assets && assets.ok && Number.isFinite(totalGb)
+        ? `Total ${totalGb.toFixed(2)} GB`
+        : "—";
+    }
+    if (assets && assets.error) {
+      const err = document.createElement("div");
+      err.className = "hint warn-text";
+      err.textContent = assets.error;
+      body.append(err);
+    }
+    if (resources && resources.available) {
+      const ram = Number(resources.ram_gb ?? (Number(resources.ram_bytes || 0) / 1e9));
+      const vram = Number(resources.vram_gb ?? (Number(resources.vram_bytes || 0) / 1e9));
+      addRow(
+        "RAM / VRAM",
+        `RAM ${Number.isFinite(ram) ? ram.toFixed(2) : "—"} GB · VRAM ${Number.isFinite(vram) ? vram.toFixed(2) : "—"} GB`
+      );
+    }
   }
 
   async function loadModelSettings() {
@@ -9316,7 +9494,10 @@
     $("loadResetDefaults")?.addEventListener("click", resetLoadQuickDefaults);
 
     $("msForm").addEventListener("submit", saveModelSettings);
-    $("msBackend")?.addEventListener("change", updateMsBackendUi);
+    $("msBackend")?.addEventListener("change", () => {
+      updateMsBackendUi();
+      if ($("msModelKey")?.value && state.msLoad) updateMsLoadPreview();
+    });
     $("msStrataPort")?.addEventListener("input", updateMsBackendUi);
     $("msStrataProfile")?.addEventListener("input", updateMsBackendUi);
     $("msClose").addEventListener("click", closeModelSettings);

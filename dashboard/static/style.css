@@ -2118,6 +2118,14 @@ body.chat-active #tab-chat.active {
 
 /* ---------- Strata model catalog / download ---------- */
 #strataCatalogPanel { margin-top: 0; }
+.strata-assets { margin: 10px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(0,0,0,.16); }
+.strata-assets-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; font-size: 12px; }
+.strata-assets-body { display: grid; gap: 7px; font-size: 11px; }
+.strata-asset-row { display: grid; gap: 3px; }
+.strata-asset-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.strata-asset-head span { color: var(--muted); }
+.strata-asset-head b { color: var(--text); }
+.strata-asset-path { color: var(--muted-2); font-size: 10px; overflow-wrap: anywhere; word-break: break-all; }
 .table.strata-table { min-width: 640px; }
 .strata-act-cell { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .strata-row-warn { flex-basis: 100%; color: var(--warn); font-size: 10.5px; line-height: 1.4; }
