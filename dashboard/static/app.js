@@ -9646,6 +9646,26 @@
     });
     $("chatAttachTextBtn")?.addEventListener("click", () => $("chatTextFiles")?.click());
     $("chatAttachImageBtn")?.addEventListener("click", () => $("chatImageFiles")?.click());
+    $("chatSystemPromptBtn")?.addEventListener("click", () => {
+      const layout = document.querySelector(".chat-layout");
+      if (layout && layout.classList.contains("side-collapsed")) applyChatSideCollapsed(false);
+      const input = $("chatSystem");
+      const field = input ? input.closest(".field") : null;
+      if (field && field.scrollIntoView) {
+        try { field.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch {}
+      }
+      if (input) {
+        try { input.focus({ preventScroll: true }); } catch { input.focus(); }
+        if (typeof input.setSelectionRange === "function") {
+          const end = input.value.length;
+          try { input.setSelectionRange(end, end); } catch {}
+        }
+      }
+      if (field) {
+        field.classList.add("flash-focus");
+        setTimeout(() => field.classList.remove("flash-focus"), 1400);
+      }
+    });
     $("chatTextFiles")?.addEventListener("change", async () => {
       const input = $("chatTextFiles");
       const files = input.files ? [...input.files] : [];

@@ -645,12 +645,20 @@ body.chat-active main { display: flex; flex-direction: column; flex: 1; min-heig
   background: transparent; box-shadow: none !important; outline: none;
 }
 .composer textarea:focus { border: 0; box-shadow: none !important; }
-.composer .btn.composer-attach {
-  width: 36px; height: 36px; min-height: 36px; padding: 0; flex: 0 0 auto;
-  display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 50%; border-color: transparent; background: transparent; font-size: 15px; line-height: 1;
+.composer .btn.composer-attach,
+.composer .btn.composer-pill {
+  width: auto; height: 34px; min-height: 34px; padding: 0 12px; flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface); color: var(--muted);
+  font-size: 11.5px; font-weight: 500; line-height: 1; white-space: nowrap;
 }
-.composer .btn.composer-attach:hover { background: rgba(255,255,255,.08); }
+.composer .btn.composer-attach:hover,
+.composer .btn.composer-pill:hover {
+  color: var(--text); background: var(--surface-hover); border-color: var(--line-strong);
+}
+.composer .btn.composer-pill[aria-controls]:hover { color: var(--text); }
+.composer-pill .ic { width: 13px; height: 13px; opacity: .85; flex: 0 0 auto; }
 .composer-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .composer .btn.send { width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; border-radius: 50%; display: grid; place-items: center; gap: 0; }
 .composer .send-label { display: none; }
@@ -1952,7 +1960,9 @@ body.chat-active #tab-chat.active {
   grid-area: attach;
   display: flex;
   align-items: center;
-  gap: 2px;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
 }
 .composer-actions {
   grid-area: actions;
@@ -1961,19 +1971,33 @@ body.chat-active #tab-chat.active {
   justify-content: flex-end;
   gap: 6px;
 }
-.composer .btn.composer-attach {
-  width: 34px;
+.composer .btn.composer-attach,
+.composer .btn.composer-pill {
+  width: auto;
   height: 34px;
   min-height: 34px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 50%;
-  background: transparent;
-  opacity: .72;
-  font-size: 15px;
+  padding: 0 12px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
   line-height: 1;
+  white-space: nowrap;
 }
-.composer .btn.composer-attach:hover { opacity: 1; background: var(--surface-hover); }
+.composer .btn.composer-attach:hover,
+.composer .btn.composer-pill:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+.composer-pill .ic { width: 13px; height: 13px; opacity: .85; flex: 0 0 auto; }
 .composer .btn.send {
   width: 34px;
   height: 34px;
@@ -2092,6 +2116,9 @@ body.chat-active #tab-chat.active {
   .composer { padding: 8px 10px 7px; border-radius: 22px; }
   .chat-shell.chat-empty-mode .composer-wrap { padding-bottom: 0; }
   .composer-shortcuts { gap: 6px; margin-top: 10px; }
+  .composer-attach-group { gap: 4px; }
+  .composer .btn.composer-attach,
+  .composer .btn.composer-pill { padding: 0 9px; gap: 4px; font-size: 11px; }
   .pill-shortcut { padding: 7px 11px; font-size: 11.5px; }
   .sidebar .tab,
   .sidebar .nav-action { min-height: 40px; padding: 8px 10px; font-size: 12.5px; }

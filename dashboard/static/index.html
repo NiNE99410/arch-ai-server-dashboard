@@ -495,8 +495,9 @@
             <div id="chatAttachBar" class="chat-attach-bar hidden"></div>
             <div class="composer">
               <div class="composer-attach-group">
-                <button id="chatAttachTextBtn" class="btn ghost small composer-attach" type="button" title="แนบไฟล์ข้อความ" aria-label="แนบไฟล์ข้อความ">📄</button>
-                <button id="chatAttachImageBtn" class="btn ghost small composer-attach" type="button" title="แนบรูปภาพ" aria-label="แนบรูปภาพ">🖼</button>
+                <button id="chatAttachTextBtn" class="btn ghost small composer-attach composer-pill" type="button" title="แนบไฟล์ข้อความ" aria-label="แนบไฟล์ข้อความ"><svg class="ic" aria-hidden="true"><use href="#i-doc"/></svg><span>แนบไฟล์</span></button>
+                <button id="chatAttachImageBtn" class="btn ghost small composer-attach composer-pill" type="button" title="แนบรูปภาพ" aria-label="แนบรูปภาพ"><svg class="ic" aria-hidden="true"><use href="#i-image"/></svg><span>แนบรูป</span></button>
+                <button id="chatSystemPromptBtn" class="btn ghost small composer-pill composer-system" type="button" title="แก้ไข System Prompt" aria-label="แก้ไข System Prompt" aria-controls="chatSide"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg><span>System Prompt</span></button>
               </div>
               <input id="chatTextFiles" class="hidden" type="file" multiple accept=".txt,.md,.json,.csv,.log,.js,.ts,.py,.html,.css,.xml,.yaml,.yml,.ini,.sh,.sql">
               <input id="chatImageFiles" class="hidden" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif">
