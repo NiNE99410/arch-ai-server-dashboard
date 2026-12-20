@@ -2,8 +2,12 @@
 """Logic/unit tests for URL normalization, sharded GGUF, and PLE/MTP pairing."""
 from __future__ import annotations
 
+import ast
+import hashlib
 import importlib.util
+import json
 import os
+import shlex
 import struct
 import sys
 import tempfile
@@ -455,6 +459,468 @@ class RestartControlsPresenceTests(unittest.TestCase):
         self.assertIn('"/api/system/restart-dashboard"', server)
         self.assertIn("waitForDashboardRestart", app)
         self.assertIn("restartDashboardFromUi", app)
+
+
+class StrataVisibilityTests(unittest.TestCase):
+    def test_merged_strata_files_disk_fallback_and_registry_outside_roots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            strata = (
+                root
+                / "strata-engine"
+                / "Qwen4-35B-A3B-Strata"
+                / "Qwen4-35B-A3B-Balanced-v3.strata"
+            )
+            strata.parent.mkdir(parents=True, exist_ok=True)
+            strata.write_bytes(b"x" * 96)
+            outside = Path(tmp) / "outside-kept.strata"
+            outside.write_bytes(b"y" * 32)
+            stale = Path(tmp) / "gone.strata"
+            reg = {
+                "strata_files": [
+                    {
+                        "id": "stratafile-outside",
+                        "key": "stratafile-outside",
+                        "type": "strata-file",
+                        "path": str(outside),
+                        "link_path": str(outside),
+                        "rel_path": "outside/outside-kept.strata",
+                        "display_name": "Outside Kept",
+                        "publisher": "local",
+                        "size_bytes": 32,
+                        "is_symlink": False,
+                    },
+                    {
+                        "id": "stratafile-stale",
+                        "key": "stratafile-stale",
+                        "type": "strata-file",
+                        "path": str(stale),
+                        "rel_path": "stale/gone.strata",
+                    },
+                ]
+            }
+            orig_roots = SERVER.MODEL_ROOTS
+            SERVER.MODEL_ROOTS = [str(root)]
+            try:
+                merged = SERVER._merged_strata_files(reg)
+            finally:
+                SERVER.MODEL_ROOTS = orig_roots
+            by_key = {item["key"]: item for item in merged}
+            self.assertEqual(len(merged), 2)
+            self.assertIn("stratafile-outside", by_key)
+            self.assertEqual(by_key["stratafile-outside"]["display_name"], "Outside Kept")
+            self.assertNotIn("stratafile-stale", by_key)
+            disk_items = [v for k, v in by_key.items() if k != "stratafile-outside"]
+            self.assertEqual(len(disk_items), 1)
+            disk_item = disk_items[0]
+            self.assertFalse(disk_item["loadable"])
+            self.assertEqual(disk_item["type"], "strata-file")
+            self.assertEqual(disk_item["size_bytes"], 96)
+            self.assertEqual(disk_item["filename"], "Qwen4-35B-A3B-Balanced-v3.strata")
+            self.assertEqual(
+                disk_item["rel_path"],
+                "strata-engine/Qwen4-35B-A3B-Strata/Qwen4-35B-A3B-Balanced-v3.strata",
+            )
+
+    def test_delete_disk_only_strata_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            strata = root / "url" / "downloads" / "model.strata"
+            strata.parent.mkdir(parents=True, exist_ok=True)
+            strata.write_bytes(b"z" * 100)
+            saved = (
+                SERVER.MODEL_ROOTS,
+                SERVER.MODEL_CONFIG_DIR,
+                SERVER.registry_model,
+                SERVER.load_registry,
+                SERVER.resync_llama_swap,
+                SERVER.llama_running,
+            )
+            SERVER.MODEL_ROOTS = [str(root)]
+            SERVER.MODEL_CONFIG_DIR = str(Path(tmp) / "model-configs")
+            SERVER.registry_model = lambda key: None
+            SERVER.load_registry = lambda force=False: {"strata_files": [], "models": []}
+            SERVER.resync_llama_swap = lambda reason="": {"ok": True, "reason": reason}
+            SERVER.llama_running = lambda timeout=5.0: (200, [], {})
+            try:
+                entries = SERVER._merged_strata_files({"strata_files": []})
+                self.assertEqual(len(entries), 1)
+                res = SERVER.delete_model(entries[0]["key"])
+            finally:
+                (
+                    SERVER.MODEL_ROOTS,
+                    SERVER.MODEL_CONFIG_DIR,
+                    SERVER.registry_model,
+                    SERVER.load_registry,
+                    SERVER.resync_llama_swap,
+                    SERVER.llama_running,
+                ) = saved
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["freed_bytes"], 100)
+            self.assertFalse(strata.exists())
+
+    def test_models_page_renders_strata_rows_and_filter(self):
+        index = (ROOT / "dashboard" / "static" / "index.html").read_text()
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text()
+        css = (ROOT / "dashboard" / "static" / "style.css").read_text()
+        self.assertIn('<option value="strata">Strata (.strata)</option>', index)
+        self.assertIn("state.strataFiles = data.strata_files || []", app)
+        self.assertIn("function filteredStrataFiles()", app)
+        self.assertIn("function renderStrataFileRow(f)", app)
+        self.assertIn("body.appendChild(renderStrataFileRow(f))", app)
+        self.assertIn(".pill.strata", css)
+
+
+class StrataProvisioningTests(unittest.TestCase):
+    def _script(self, path: Path, body: str) -> str:
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(0o755)
+        return str(path)
+
+    def test_scan_passes_no_pictures_and_no_draft_and_falls_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "argv.log"
+            script = self._script(
+                Path(tmp) / "fake-strata",
+                f"""
+printf '%s\\n' "$*" >> {shlex.quote(str(log))}
+case "$2" in
+  *fallback*)
+    case "$*" in
+      *--no-pictures*) echo "unknown option" >&2; exit 2 ;;
+    esac
+    ;;
+esac
+printf '%s' '{{"schema_version":1,"ok":true,"builds":[]}}'
+""",
+            )
+            data, err = SERVER._strata_provision_scan(script, str(Path(tmp) / "normal.strata"))
+            self.assertIsNone(err)
+            self.assertTrue(data["ok"])
+            argv1 = log.read_text().splitlines()[0]
+            self.assertIn("scan", argv1)
+            self.assertIn("--no-pictures", argv1)
+            self.assertIn("--no-draft", argv1)
+            log.write_text("")
+            data2, err2 = SERVER._strata_provision_scan(
+                script, str(Path(tmp) / "fallback.strata")
+            )
+            self.assertIsNone(err2)
+            self.assertTrue(data2["ok"])
+            lines = log.read_text().splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertIn("--no-pictures", lines[0])
+            self.assertNotIn("--no-pictures", lines[1])
+
+    def test_discover_finds_strata_and_skips_companions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            folder = root / "strata-engine" / "Qwen4-35B-A3B-Strata"
+            folder.mkdir(parents=True)
+            main = folder / "Qwen4-35B-A3B-Balanced-v3.strata"
+            main.write_bytes(b"main")
+            (folder / "Qwen4-35B-A3B-MTP.strata").write_bytes(b"mtp")
+            (folder / "Qwen4-35B-A3B-Vision.strata").write_bytes(b"vision")
+            orig_roots = SERVER._strata_provision_roots
+            SERVER._strata_provision_roots = lambda: [str(root)]
+            try:
+                found = SERVER._strata_discover_model_files(
+                    "qwen4-35b-a3b-balanced", {}, None
+                )
+            finally:
+                SERVER._strata_provision_roots = orig_roots
+            self.assertEqual(found, [str(main)])
+
+    def test_accepts_strata_pack_stages_pinned_aliases_and_recipe_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "models" / "strata-engine" / "Qwen4-35B-A3B-Strata"
+            tok_dir = folder / "tokenizer"
+            tok_dir.mkdir(parents=True)
+            model = folder / "Qwen4-35B-A3B-Balanced-v3.strata"
+            ple = folder / "PLE-Q4.gguf"
+            tok = tok_dir / "tokenizer.json"
+            model.write_bytes(b"model")
+            ple.write_bytes(b"ple")
+            tok.write_text("{}")
+            scan_data = {
+                "schema_version": 1,
+                "ok": True,
+                "problems": [],
+                "files": [
+                    {
+                        "path": str(model),
+                        "role": "model",
+                        "verified": "size",
+                        "pinned_name": "Qwen4-35B-A3B-Balanced.strata",
+                    },
+                    {
+                        "path": str(ple),
+                        "role": "ple",
+                        "verified": "size",
+                        "pinned_name": "Qwen4-35B-A3B-PLE-Q4.gguf",
+                    },
+                ],
+                "builds": [
+                    {
+                        "family": "qwen4-35b-a3b",
+                        "model": "Balanced",
+                        "custom": False,
+                        "state": "complete",
+                        "can_start": True,
+                        "missing": [
+                            {"role": "vision", "optional": True, "bytes": 893190144}
+                        ],
+                        "optional_missing": [],
+                        "download_gb": 0.89,
+                        "files": [
+                            {
+                                "path": str(model),
+                                "role": "model",
+                                "bytes": 5,
+                                "verified": "size",
+                            },
+                            {
+                                "path": str(ple),
+                                "role": "ple",
+                                "bytes": 3,
+                                "verified": "size",
+                            },
+                        ],
+                    }
+                ],
+            }
+            saved = (
+                SERVER.STATE_DIR,
+                SERVER.HOME,
+                SERVER.MODEL_CONFIG_DIR,
+                SERVER._strata_provision_roots,
+                SERVER._STRATA_QWEN4_TOKENIZER_PINS,
+            )
+            SERVER.STATE_DIR = str(Path(tmp) / "state")
+            SERVER.HOME = str(Path(tmp) / "home")
+            SERVER.MODEL_CONFIG_DIR = str(Path(tmp) / "model-configs")
+            SERVER._STRATA_QWEN4_TOKENIZER_PINS = {
+                "tokenizer.json": (2, hashlib.sha256(b"{}").hexdigest())
+            }
+            try:
+                accepted = SERVER._strata_provision_accept_build(scan_data, model)
+                self.assertIsNotNone(accepted)
+                self.assertEqual(accepted["family"], "qwen4-35b-a3b")
+                self.assertEqual(accepted["model"], "Balanced")
+                self.assertEqual(accepted["basename"], model.name)
+                self.assertEqual(accepted["source_basename"], model.name)
+                self.assertEqual(accepted["download_gb"], 0.0)
+                self.assertEqual(accepted["dir_name"], folder.name)
+                staging = Path(accepted["gguf_dir"])
+                self.assertNotEqual(staging, folder)
+                self.assertTrue(str(staging).startswith(SERVER.STATE_DIR))
+                alias_model = staging / "Qwen4-35B-A3B-Balanced.strata"
+                alias_ple = staging / "Qwen4-35B-A3B-PLE-Q4.gguf"
+                alias_tok = staging / "tokenizer" / "tokenizer.json"
+                self.assertTrue(alias_model.is_symlink())
+                self.assertTrue(alias_ple.is_symlink())
+                self.assertTrue(alias_tok.is_symlink())
+                self.assertEqual(alias_model.resolve(), model.resolve())
+                self.assertEqual(alias_ple.resolve(), ple.resolve())
+                self.assertEqual(alias_tok.resolve(), tok.resolve())
+                recipe, err = SERVER._strata_provision_recipe_normalize(
+                    {
+                        "schema_version": 1,
+                        "family": "qwen4-35b-a3b",
+                        "model": "Balanced",
+                        "basename": accepted["basename"],
+                        "dir_name": accepted["dir_name"],
+                        "run_config": "strata-balanced.json",
+                    }
+                )
+                self.assertIsNone(err)
+                self.assertEqual(recipe["basename"], model.name)
+                SERVER._strata_provision_save_recipe("qwen4-35b-a3b-balanced", recipe)
+                cfg, _path = SERVER.read_model_config("qwen4-35b-a3b-balanced")
+                loaded, load_err = SERVER._strata_recipe_from_cfg(cfg)
+                self.assertIsNone(load_err)
+                self.assertEqual(loaded["basename"], model.name)
+                self.assertEqual(loaded["dir_name"], folder.name)
+            finally:
+                (
+                    SERVER.STATE_DIR,
+                    SERVER.HOME,
+                    SERVER.MODEL_CONFIG_DIR,
+                    SERVER._strata_provision_roots,
+                    SERVER._STRATA_QWEN4_TOKENIZER_PINS,
+                ) = saved
+
+    def test_rejects_strata_pack_with_missing_required_files_or_tokenizer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "pack"
+            folder.mkdir()
+            model = folder / "Qwen4-35B-A3B-Balanced-v3.strata"
+            ple = folder / "PLE-Q4.gguf"
+            model.write_bytes(b"model")
+            ple.write_bytes(b"ple")
+            scan_data = {
+                "schema_version": 1,
+                "ok": True,
+                "problems": [],
+                "files": [
+                    {
+                        "path": str(model),
+                        "role": "model",
+                        "verified": "size",
+                        "pinned_name": "Qwen4-35B-A3B-Balanced.strata",
+                    }
+                ],
+                "builds": [
+                    {
+                        "family": "qwen4-35b-a3b",
+                        "model": "Balanced",
+                        "custom": False,
+                        "state": "partial",
+                        "can_start": True,
+                        "missing": [
+                            {
+                                "role": "ple",
+                                "optional": False,
+                                "bytes": 11520226288,
+                            }
+                        ],
+                        "optional_missing": [],
+                        "download_gb": 11.52,
+                        "files": [
+                            {"path": str(model), "role": "model", "verified": "size"}
+                        ],
+                    }
+                ],
+            }
+            saved = (
+                SERVER.STATE_DIR,
+                SERVER.HOME,
+                SERVER.MODEL_CONFIG_DIR,
+                SERVER._strata_provision_roots,
+                SERVER._STRATA_QWEN4_TOKENIZER_PINS,
+            )
+            SERVER.STATE_DIR = str(Path(tmp) / "state")
+            SERVER.HOME = str(Path(tmp) / "home")
+            SERVER.MODEL_CONFIG_DIR = str(Path(tmp) / "model-configs")
+            SERVER._STRATA_QWEN4_TOKENIZER_PINS = {
+                "tokenizer.json": (2, hashlib.sha256(b"{}").hexdigest())
+            }
+            try:
+                # No tokenizer.json anywhere -> rejected.
+                self.assertIsNone(
+                    SERVER._strata_provision_accept_build(scan_data, model)
+                )
+                tok_dir = folder / "tokenizer"
+                tok_dir.mkdir()
+                tok_file = tok_dir / "tokenizer.json"
+                tok_file.write_text("{}")
+                # Required PLE still missing -> rejected even if can_start is true.
+                self.assertIsNone(
+                    SERVER._strata_provision_accept_build(scan_data, model)
+                )
+                # Wrong tokenizer content (size/hash mismatch) -> rejected.
+                scan_data["builds"][0]["missing"] = []
+                scan_data["builds"][0]["can_start"] = True
+                scan_data["builds"][0]["files"].append(
+                    {"path": str(ple), "role": "ple", "verified": "size"}
+                )
+                scan_data["files"].append(
+                    {
+                        "path": str(ple),
+                        "role": "ple",
+                        "verified": "size",
+                        "pinned_name": "Qwen4-35B-A3B-PLE-Q4.gguf",
+                    }
+                )
+                tok_file.write_text("no")
+                self.assertIsNone(
+                    SERVER._strata_provision_accept_build(scan_data, model)
+                )
+                tok_file.write_text("{}")
+                self.assertIsNotNone(
+                    SERVER._strata_provision_accept_build(scan_data, model)
+                )
+                # Unverified (not pinned) build file -> rejected.
+                scan_data["builds"][0]["files"][0]["verified"] = "not_pinned"
+                self.assertIsNone(
+                    SERVER._strata_provision_accept_build(scan_data, model)
+                )
+                scan_data["builds"][0]["files"][0]["verified"] = "size"
+                # Required PLE declared missing with can_start false -> rejected.
+                scan_data["builds"][0]["missing"] = [
+                    {"role": "ple", "optional": False, "bytes": 1}
+                ]
+                scan_data["builds"][0]["can_start"] = False
+                self.assertIsNone(
+                    SERVER._strata_provision_accept_build(scan_data, model)
+                )
+            finally:
+                (
+                    SERVER.STATE_DIR,
+                    SERVER.HOME,
+                    SERVER.MODEL_CONFIG_DIR,
+                    SERVER._strata_provision_roots,
+                    SERVER._STRATA_QWEN4_TOKENIZER_PINS,
+                ) = saved
+
+    def test_only_one_accept_build_definition_exists(self):
+        tree = ast.parse((ROOT / "dashboard" / "server.py").read_text())
+        names = [
+            node.name
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "_strata_provision_accept_build"
+        ]
+        self.assertEqual(names, ["_strata_provision_accept_build"])
+
+    def test_install_uses_staged_dir_and_disables_optional_downloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            install = Path(tmp) / "install"
+            install.mkdir()
+            staging = Path(tmp) / "staging"
+            staging.mkdir()
+            log = Path(tmp) / "install-args.log"
+            run_cfg = install / "strata-balanced.json"
+            script = self._script(
+                Path(tmp) / "fake-strata-install",
+                f"""
+printf '%s\\n' "$@" > {shlex.quote(str(log))}
+cat > {shlex.quote(str(run_cfg))} <<'JSON'
+{{"exe":"/bin/true","tokenizer":"/tmp/tok","args":["--model","x"]}}
+JSON
+printf '%s\\n' '{{"event":"done","exit_code":0,"run_config":"{str(run_cfg)}"}}'
+""",
+            )
+            saved = (
+                SERVER._strata_provision_target_dir,
+                SERVER._strata_provision_install_dirs,
+            )
+            SERVER._strata_provision_target_dir = lambda: str(install)
+            SERVER._strata_provision_install_dirs = lambda: [str(install)]
+            try:
+                result = SERVER._strata_provision_install(
+                    script,
+                    {
+                        "family": "qwen4-35b-a3b",
+                        "model": "Balanced",
+                        "gguf_dir": str(staging),
+                    },
+                )
+            finally:
+                (
+                    SERVER._strata_provision_target_dir,
+                    SERVER._strata_provision_install_dirs,
+                ) = saved
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["run_config"], str(run_cfg))
+            args = log.read_text().splitlines()
+            self.assertEqual(args[args.index("--gguf-dir") + 1], str(staging))
+            self.assertEqual(args[args.index("--vision") + 1], "no")
+            self.assertEqual(args[args.index("--mtp") + 1], "off")
+            self.assertEqual(args[args.index("--loop") + 1], "off")
+            self.assertIn("--no-start", args)
+            self.assertIn("--yes", args)
+
 
 
 if __name__ == "__main__":

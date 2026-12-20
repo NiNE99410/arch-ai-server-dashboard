@@ -1437,6 +1437,85 @@
     });
   }
 
+  function filteredStrataFiles() {
+    const q = ($("modelSearch").value || "").trim().toLowerCase();
+    const type = $("modelType").value;
+    const loadedOnly = $("modelLoadedOnly").checked;
+    if (loadedOnly) return [];
+    if (type !== "all" && type !== "strata") return [];
+    return (state.strataFiles || []).filter((f) => {
+      if (!f || typeof f !== "object") return false;
+      if (!q) return true;
+      const hay = `${f.key || ""} ${f.id || ""} ${f.display_name || ""} ${f.filename || ""} ${f.publisher || ""} ${f.rel_path || ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  function renderStrataFileRow(f) {
+    const tr = document.createElement("tr");
+    tr.dataset.strataFile = f.key || f.id || "";
+    const tdName = document.createElement("td");
+    const nm = document.createElement("div");
+    nm.className = "model-name";
+    nm.textContent = f.display_name || f.filename || f.key || "Strata";
+    const sub = document.createElement("div");
+    sub.className = "model-sub";
+    const subBits = [f.key || f.id || "", "STRATA"];
+    if (f.rel_path) subBits.push(f.rel_path);
+    else if (f.filename) subBits.push(f.filename);
+    sub.textContent = subBits.filter(Boolean).join(" · ");
+    tdName.append(nm, sub);
+    const hint = document.createElement("div");
+    hint.className = "ctx";
+    hint.textContent = "ไฟล์แพ็ก Strata — แสดงใน Models แล้ว แต่ยังไม่ใช่โมเดล llama-swap (ต้องติดตั้ง/Prepare ผ่าน Strata backend)";
+    tdName.appendChild(hint);
+
+    const tdType = document.createElement("td");
+    const tp = document.createElement("span");
+    tp.className = "pill strata";
+    tp.textContent = "strata";
+    tdType.appendChild(tp);
+
+    const tdParams = document.createElement("td");
+    tdParams.textContent = "—";
+
+    const tdQuant = document.createElement("td");
+    tdQuant.textContent = "STRATA";
+
+    const tdSize = document.createElement("td");
+    tdSize.className = "mono";
+    tdSize.textContent = fmtBytes(f.size_bytes);
+    tdSize.title = f.path || f.link_path || "";
+
+    const tdCtx = document.createElement("td");
+    tdCtx.className = "ctx";
+    tdCtx.textContent = "—";
+
+    const tdState = document.createElement("td");
+    const pill = document.createElement("span");
+    pill.className = "pill warn";
+    pill.textContent = "strata pack";
+    const detail = document.createElement("div");
+    detail.className = "ctx";
+    detail.textContent = f.loadable === false ? "ไม่โหลดผ่าน llama-swap โดยตรง" : "รอ Prepare/ติดตั้ง";
+    tdState.append(pill, detail);
+
+    const tdAct = document.createElement("td");
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const del = document.createElement("button");
+    del.className = "btn danger-ghost small";
+    del.type = "button";
+    del.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-x"/></svg>';
+    del.title = "ลบไฟล์ .strata ออกจากดิสก์";
+    del.addEventListener("click", () => deleteStrataFile(f));
+    actions.appendChild(del);
+    tdAct.appendChild(actions);
+
+    tr.append(tdName, tdType, tdParams, tdQuant, tdSize, tdCtx, tdState, tdAct);
+    return tr;
+  }
+
   function auxKindLabel(kind) {
     return String(kind || "").toUpperCase();
   }
@@ -1712,10 +1791,12 @@
     body.textContent = "";
     renderAuxiliaryPanels();
     const rows = filteredModels();
+    const strataRows = filteredStrataFiles();
     renderModelsLoaded(collectLoadedInstances());
-    $("modelsCount").textContent = `${rows.length} / ${state.models.length}`;
+    const totalCount = (state.models || []).length + (state.strataFiles || []).length;
+    $("modelsCount").textContent = `${rows.length + strataRows.length} / ${totalCount}`;
 
-    if (!rows.length) {
+    if (!rows.length && !strataRows.length) {
       body.innerHTML = `<tr><td colspan="8" class="muted">No models match.</td></tr>`;
       return;
     }
@@ -1906,6 +1987,9 @@
       tdAct.appendChild(actions);
       tr.append(tdName, tdType, tdParams, tdQuant, tdSize, tdCtx, tdState, tdAct);
       body.appendChild(tr);
+    }
+    for (const f of strataRows) {
+      body.appendChild(renderStrataFileRow(f));
     }
   }
 

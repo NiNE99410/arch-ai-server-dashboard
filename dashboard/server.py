@@ -696,6 +696,150 @@ def registry_model(model_id: str):
     return load_registry()["index"].get(model_id)
 
 
+def _strata_file_slugify(text: str) -> str:
+    text = str(text or "").strip().lower()
+    text = re.sub(r"\s+", "-", text)
+    text = re.sub(r"[^a-z0-9._-]+", "-", text)
+    text = re.sub(r"-{2,}", "-", text).strip("-._")
+    text = text.strip("-")
+    return text or "model"
+
+
+def _strata_file_pretty_name(text: str) -> str:
+    return str(text or "").replace("_", " ").strip() or "Model"
+
+
+def _scan_strata_files_disk(roots=None) -> list[dict]:
+    """Discover .strata files under MODEL_ROOTS even when the registry is stale."""
+    root_list = list(roots) if roots is not None else list(MODEL_ROOTS)
+    found: list[tuple[str, str, str, os.stat_result, str, str]] = []
+    seen_real: set[str] = set()
+    for raw_root in root_list:
+        if not isinstance(raw_root, str) or not raw_root.strip():
+            continue
+        root = os.path.abspath(os.path.expanduser(raw_root.strip()))
+        if not os.path.isdir(root):
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames.sort()
+            for filename in sorted(filenames):
+                if not filename.lower().endswith(".strata"):
+                    continue
+                link_path = os.path.join(dirpath, filename)
+                if os.path.islink(link_path) and not os.path.exists(link_path):
+                    continue
+                real = os.path.realpath(link_path)
+                if not os.path.isfile(real) or real in seen_real:
+                    continue
+                seen_real.add(real)
+                try:
+                    st = os.stat(real)
+                except OSError:
+                    continue
+                rel = os.path.relpath(link_path, root).replace("\\", "/")
+                found.append((link_path, real, st, filename, rel))
+    found.sort(key=lambda x: x[4].lower())
+    out = []
+    used: dict[str, int] = {}
+    for link_path, real, st, filename, rel in found:
+        parts = rel.split("/")
+        publisher = parts[0] if len(parts) > 1 else "local"
+        if parts and parts[0].lower() == "url":
+            publisher = "url"
+        if parts and parts[0].lower() == "local":
+            publisher = "local"
+        stem_rel = os.path.splitext(rel)[0]
+        base = "stratafile-" + _strata_file_slugify(stem_rel.replace("/", "-"))
+        count = used.get(base, 0) + 1
+        used[base] = count
+        mid = base if count == 1 else f"{base}-{count}"
+        out.append(
+            {
+                "id": mid,
+                "key": mid,
+                "display_name": _strata_file_pretty_name(os.path.splitext(filename)[0]),
+                "type": "strata-file",
+                "publisher": publisher or "local",
+                "path": real,
+                "link_path": link_path,
+                "rel_path": rel,
+                "filename": filename,
+                "size_bytes": int(st.st_size),
+                "is_symlink": os.path.islink(link_path),
+                "loadable": False,
+            }
+        )
+    return out
+
+
+def _merged_strata_files(reg: dict | None = None) -> list[dict]:
+    """Merge registry .strata metadata with a live disk scan under MODEL_ROOTS."""
+    if reg is None:
+        reg = load_registry()
+    disk = _scan_strata_files_disk()
+    disk_by_real: dict[str, dict] = {}
+    for item in disk:
+        key = os.path.normcase(os.path.realpath(str(item.get("path") or "")))
+        if key:
+            disk_by_real[key] = item
+    out: list[dict] = []
+    seen: set[str] = set()
+    for raw in (reg or {}).get("strata_files") or []:
+        if not isinstance(raw, dict):
+            continue
+        raw_path = raw.get("path") or raw.get("link_path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            continue
+        real = os.path.realpath(raw_path)
+        if not os.path.isfile(real) or not real.lower().endswith(".strata"):
+            continue
+        key = os.path.normcase(real)
+        if key in seen:
+            continue
+        disk_item = disk_by_real.get(key)
+        if disk_item is not None:
+            entry = dict(disk_item)
+        else:
+            try:
+                st = os.stat(real)
+            except OSError:
+                continue
+            link_path = raw.get("link_path") if isinstance(raw.get("link_path"), str) else raw_path
+            filename = os.path.basename(real)
+            rel = raw.get("rel_path")
+            if not isinstance(rel, str) or not rel.strip():
+                rel = filename
+            entry = {
+                "id": raw.get("id") or raw.get("key") or "stratafile-" + _strata_file_slugify(os.path.splitext(rel)[0].replace("/", "-")),
+                "key": raw.get("key") or raw.get("id") or "stratafile-" + _strata_file_slugify(os.path.splitext(rel)[0].replace("/", "-")),
+                "display_name": _strata_file_pretty_name(os.path.splitext(filename)[0]),
+                "type": "strata-file",
+                "publisher": raw.get("publisher") or "local",
+                "path": real,
+                "link_path": link_path,
+                "rel_path": rel,
+                "filename": raw.get("filename") or filename,
+                "size_bytes": int(raw.get("size_bytes") or st.st_size),
+                "is_symlink": os.path.islink(link_path),
+                "loadable": False,
+            }
+        for field in ("id", "key", "display_name", "publisher"):
+            val = raw.get(field)
+            if val not in (None, ""):
+                entry[field] = val
+        entry["loadable"] = False
+        seen.add(key)
+        out.append(entry)
+    for item in disk:
+        key = os.path.normcase(os.path.realpath(str(item.get("path") or "")))
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    out.sort(key=lambda x: str(x.get("rel_path") or x.get("filename") or "").lower())
+    return out
+
+
 def llama_api(method: str, path: str, payload=None, timeout: float = 10.0):
     return http_json(method, LLAMA_SWAP + path, payload, timeout)
 
@@ -1483,9 +1627,7 @@ def list_llama_models() -> dict:
         "auxiliary": [
             a for a in (reg.get("auxiliary") or []) if isinstance(a, dict)
         ],
-        "strata_files": [
-            f for f in (reg.get("strata_files") or []) if isinstance(f, dict)
-        ],
+        "strata_files": _merged_strata_files(reg),
         "aux_supported": _registry_aux_supported(reg),
     }
 
@@ -3037,6 +3179,11 @@ def delete_model(model_key: str):
                 sf.get("id"),
                 sf.get("key"),
             ):
+                entry = sf
+                break
+    if not entry:
+        for sf in _merged_strata_files(load_registry()):
+            if model_key in (sf.get("id"), sf.get("key")):
                 entry = sf
                 break
     if not entry:
@@ -5721,10 +5868,17 @@ def _strata_provision_recipe_normalize(raw):
     if not isinstance(model, str) or not STRATA_PROVISION_MODEL_RE.fullmatch(model):
         return None, "invalid"
     basename = mapped.get("basename")
+    basename_low = basename.lower() if isinstance(basename, str) else ""
+    if basename_low.endswith(".strata"):
+        basename_ext = ".strata"
+    elif basename_low.endswith(".gguf"):
+        basename_ext = ".gguf"
+    else:
+        basename_ext = ""
     if (
-        not _strata_provision_safe_name(basename)
-        or len(basename) <= len(".gguf")
-        or not basename.lower().endswith(".gguf")
+        not basename_ext
+        or not _strata_provision_safe_name(basename)
+        or len(basename) <= len(basename_ext)
         or basename.startswith(".")
     ):
         return None, "invalid"
@@ -6252,7 +6406,15 @@ def _strata_discover_model_files(
                 path = os.path.normpath(os.path.join(HOME, text))
         else:
             path = os.path.normpath(text)
-        if not path.lower().endswith(".gguf") or not os.path.isfile(path):
+        low = path.lower()
+        if not low.endswith((".gguf", ".strata")) or low.endswith((".part", ".bad")):
+            return
+        base = os.path.basename(low)
+        if low.endswith(".strata") and re.search(
+            r"(^|[-_.])(mtp|vision|engram|mmproj)([-_.]|$)", base
+        ):
+            return
+        if not os.path.isfile(path):
             return
         real = os.path.realpath(path)
         key = os.path.normcase(real)
@@ -6273,6 +6435,7 @@ def _strata_discover_model_files(
                 if recipe:
                     add(os.path.join(path, recipe["basename"]))
                 add(os.path.join(path, model + ".gguf"))
+                add(os.path.join(path, model + ".strata"))
 
     recipe_basename = recipe["basename"] if recipe else ""
     recipe_dir = recipe.get("dir_name") if recipe else None
@@ -6284,6 +6447,7 @@ def _strata_discover_model_files(
     else:
         for root in roots:
             add(os.path.join(root, model + ".gguf"))
+            add(os.path.join(root, model + ".strata"))
 
     budget = STRATA_PROVISION_DISCOVERY_MAX_ENTRIES
     target_key = _strata_norm_key(model)
@@ -6315,14 +6479,18 @@ def _strata_discover_model_files(
                 low = fname.lower()
                 if (
                     fname.startswith(".")
-                    or not low.endswith(".gguf")
+                    or not low.endswith((".gguf", ".strata"))
                     or low.endswith((".part", ".bad"))
+                ):
+                    continue
+                if low.endswith(".strata") and re.search(
+                    r"(^|[-_.])(mtp|vision|engram|mmproj)([-_.]|$)", low
                 ):
                     continue
                 if recipe:
                     matched = fname.casefold() == recipe_basename.casefold()
                 else:
-                    file_key = _strata_norm_key(fname[:-5])
+                    file_key = _strata_norm_key(os.path.splitext(fname)[0])
                     matched = bool(
                         target_key
                         and len(target_key) >= 4
@@ -6364,37 +6532,246 @@ def _strata_provision_run_env(binary: str) -> dict:
 
 def _strata_provision_scan(binary: str, candidate: str):
     envp = _strata_provision_run_env(binary)
+    attempts = (
+        [binary, "scan", candidate, "--output", "json", "--no-pictures", "--no-draft"],
+        [binary, "scan", candidate, "--output", "json"],
+    )
+    last_err = "invalid"
+    for argv in attempts:
+        try:
+            proc = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                timeout=STRATA_PROVISION_SCAN_TIMEOUT,
+                env=envp,
+                stdin=subprocess.DEVNULL,
+                cwd=HOME,
+            )
+        except subprocess.TimeoutExpired:
+            log_event("service", f"strata scan timeout file={os.path.basename(candidate)}", "WARNING")
+            return None, "timeout"
+        except Exception as e:
+            log_event("service", f"strata scan error: {str(e)[:200]}", "WARNING")
+            return None, "error"
+        stdout = proc.stdout or ""
+        if len(stdout) > 8 * 1024 * 1024:
+            return None, "too_large"
+        try:
+            data = json.loads(stdout)
+        except Exception:
+            last_err = "invalid"
+            # Older Strata releases may not know --no-pictures/--no-draft.
+            if proc.returncode != 0 and len(argv) > 5:
+                continue
+            return None, last_err
+        if (
+            not isinstance(data, dict)
+            or type(data.get("schema_version")) is not int
+            or data.get("schema_version") != 1
+            or not isinstance(data.get("ok"), bool)
+        ):
+            last_err = "invalid"
+            if proc.returncode != 0 and len(argv) > 5:
+                continue
+            return None, last_err
+        return data, None
+    return None, last_err
+
+
+_STRATA_QWEN4_TOKENIZER_NAMES = (
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "chat_template.jinja",
+    "generation_config.json",
+)
+# Pins from upstream qwen4_family.TOKENIZER_FILES.  Only files that match their
+# published size and SHA-256 are staged; the three small files may also be
+# supplied by Strata's own shipped copies if they are missing locally, while
+# tokenizer.json must be present and exact.
+_STRATA_QWEN4_TOKENIZER_PINS = {
+    "tokenizer.json": (
+        13_305_274,
+        "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+    ),
+    "tokenizer_config.json": (
+        8_645,
+        "316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9",
+    ),
+    "chat_template.jinja": (
+        11_897,
+        "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0",
+    ),
+    "generation_config.json": (
+        201,
+        "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc",
+    ),
+}
+
+
+def _strata_file_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _strata_qwen4_tokenizer_valid(name: str, path: str) -> bool:
+    pin = _STRATA_QWEN4_TOKENIZER_PINS.get(name)
     try:
-        proc = subprocess.run(
-            [binary, "scan", candidate, "--output", "json"],
-            capture_output=True,
-            text=True,
-            timeout=STRATA_PROVISION_SCAN_TIMEOUT,
-            env=envp,
-            stdin=subprocess.DEVNULL,
-            cwd=HOME,
+        if not os.path.isfile(path):
+            return False
+        if pin is None:
+            return True
+        size, sha = pin
+        if os.path.getsize(path) != size:
+            return False
+        if sha and _strata_file_sha256(path) != sha:
+            return False
+        return True
+    except OSError:
+        return False
+
+
+def _strata_qwen4_tokenizer_entries(gguf_dir: str) -> list[tuple[str, str]]:
+    """Find the Qwen4 tokenizer files that match their published pins."""
+    folder = os.path.abspath(gguf_dir)
+    dirs: list[str] = [
+        os.path.join(folder, "tokenizer"),
+        folder,
+    ]
+    for root in _strata_provision_roots():
+        dirs.append(os.path.join(root, "qwen4-35b-a3b", "tokenizer"))
+        dirs.append(os.path.join(root, "qwen4-35b-a3b"))
+    dirs.extend(
+        [
+            os.path.join(HOME, "Strata-data", "models", "qwen4-35b-a3b", "tokenizer"),
+            os.path.join(HOME, "Strata-data", "models", "qwen4-35b-a3b"),
+            os.path.join(HOME, ".local", "share", "strata", "models", "qwen4-35b-a3b", "tokenizer"),
+            os.path.join(HOME, ".local", "share", "strata", "models", "qwen4-35b-a3b"),
+        ]
+    )
+    data_root = str(env("STRATA_DATA_DIR") or "").strip()
+    if data_root:
+        expanded = _strata_expand_path(data_root)
+        dirs.extend(
+            [
+                os.path.join(expanded, "models", "qwen4-35b-a3b", "tokenizer"),
+                os.path.join(expanded, "models", "qwen4-35b-a3b"),
+            ]
         )
-    except subprocess.TimeoutExpired:
-        log_event("service", f"strata scan timeout file={os.path.basename(candidate)}", "WARNING")
-        return None, "timeout"
-    except Exception as e:
-        log_event("service", f"strata scan error: {str(e)[:200]}", "WARNING")
-        return None, "error"
-    stdout = proc.stdout or ""
-    if len(stdout) > 8 * 1024 * 1024:
-        return None, "too_large"
+    glob_roots = [os.path.join(HOME, "Strata-data"), os.path.join(HOME, ".local", "share", "strata", "install")]
+    if data_root:
+        glob_roots.append(_strata_expand_path(data_root))
+    for base in glob_roots:
+        try:
+            dirs.extend(sorted(glob.glob(os.path.join(base, "packs", "*", "tokenizer-hf"))))
+        except Exception:
+            pass
+    out: list[tuple[str, str]] = []
+    for name in _STRATA_QWEN4_TOKENIZER_NAMES:
+        for directory in dirs:
+            if not directory:
+                continue
+            path = os.path.join(directory, name)
+            if _strata_qwen4_tokenizer_valid(name, path):
+                out.append((name, os.path.abspath(path)))
+                break
+    return out
+
+
+def _strata_prepare_staging_dir(
+    model: str,
+    entries: list[dict],
+    tokenizer_entries: list[tuple[str, str]] | None = None,
+) -> str:
+    """Make a private staging folder of symlinks named as Strata expects.
+
+    Downloaded Hugging Face files use remote names (for example
+    Qwen4-35B-A3B-Balanced-v3.strata or PLE-Q4.gguf) while `strata install`
+    looks up the local pinned names in --gguf-dir.  Symlinking avoids copying
+    or renaming the user's files.
+    """
+    base = os.path.join(STATE_DIR, "strata-provision")
+    os.makedirs(base, exist_ok=True)
+    base_real = os.path.realpath(base)
+    primary_dir = os.path.dirname(str(entries[0]["path"])) if entries else ""
+    seed_bits = [
+        os.path.normcase(os.path.realpath(primary_dir)),
+        str(model),
+    ] + sorted(
+        f"{item.get('expected')}:{os.path.basename(str(item.get('path') or ''))}"
+        for item in entries
+    )
+    digest = hashlib.sha256("|".join(seed_bits).encode("utf-8")).hexdigest()[:12]
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(model)).strip(".-")[:60] or "model"
+    staging = os.path.join(base, f"{slug}-{digest}")
+    os.makedirs(staging, mode=0o700, exist_ok=True)
+    stage_real = os.path.realpath(staging)
+    if os.path.commonpath([base_real, stage_real]) != base_real:
+        raise ValueError("invalid staging path")
+
+    def link_one(directory: str, name: str, source: str) -> None:
+        if not _strata_provision_safe_name(name):
+            raise ValueError("unsafe staging filename")
+        if not isinstance(source, str) or not os.path.isfile(source):
+            raise ValueError("staging source missing")
+        directory_abs = os.path.abspath(directory)
+        dest = os.path.abspath(os.path.join(directory_abs, name))
+        if os.path.dirname(dest) != directory_abs:
+            raise ValueError("unsafe staging destination")
+        if os.path.islink(dest):
+            try:
+                if os.path.realpath(dest) == os.path.realpath(source):
+                    return
+            except OSError:
+                pass
+            os.unlink(dest)
+        elif os.path.exists(dest):
+            raise ValueError("unexpected file in staging directory")
+        os.symlink(os.path.abspath(source), dest)
+
+    wanted: set[str] = set()
+    for item in entries:
+        expected = str(item.get("expected") or "")
+        source = str(item.get("path") or "")
+        link_one(staging, expected, source)
+        wanted.add(expected)
     try:
-        data = json.loads(stdout)
-    except Exception:
-        return None, "invalid"
-    if (
-        not isinstance(data, dict)
-        or type(data.get("schema_version")) is not int
-        or data.get("schema_version") != 1
-        or not isinstance(data.get("ok"), bool)
-    ):
-        return None, "invalid"
-    return data, None
+        for name in os.listdir(stage_real):
+            if name in wanted or name == "tokenizer" or name.endswith(".done"):
+                continue
+            path = os.path.join(stage_real, name)
+            if os.path.islink(path):
+                os.unlink(path)
+    except OSError:
+        pass
+    tok_entries = list(tokenizer_entries or [])
+    if tok_entries:
+        tok_dir = os.path.join(stage_real, "tokenizer")
+        if os.path.islink(tok_dir):
+            raise ValueError("unexpected symlink in staging directory")
+        os.makedirs(tok_dir, mode=0o700, exist_ok=True)
+        if os.path.realpath(tok_dir) != os.path.abspath(tok_dir):
+            raise ValueError("invalid staging tokenizer path")
+        wanted_tok: set[str] = set()
+        for name, source in tok_entries:
+            link_one(tok_dir, name, source)
+            wanted_tok.add(name)
+        try:
+            for name in os.listdir(tok_dir):
+                if name in wanted_tok or name.endswith(".done"):
+                    continue
+                path = os.path.join(tok_dir, name)
+                if os.path.islink(path):
+                    os.unlink(path)
+        except OSError:
+            pass
+    return staging
 
 
 def _strata_provision_accept_build(scan_data: dict, candidate: str):
@@ -6406,9 +6783,15 @@ def _strata_provision_accept_build(scan_data: dict, candidate: str):
     files = scan_data.get("files")
     if not isinstance(files, list):
         return None
+    top_by_real: dict[str, dict] = {}
     for row in files:
-        if isinstance(row, dict) and row.get("verified") == "mismatch":
+        if not isinstance(row, dict):
+            continue
+        if row.get("verified") == "mismatch":
             return None
+        raw_path = row.get("path")
+        if isinstance(raw_path, str) and raw_path:
+            top_by_real[os.path.normcase(os.path.realpath(raw_path))] = row
     builds = scan_data.get("builds")
     if not isinstance(builds, list):
         return None
@@ -6428,71 +6811,86 @@ def _strata_provision_accept_build(scan_data: dict, candidate: str):
             continue
         if not isinstance(model, str) or not STRATA_PROVISION_MODEL_RE.fullmatch(model):
             continue
-        if build.get("state") != "complete" or build.get("can_start") is not True:
+        if build.get("can_start") is not True:
             continue
         missing = build.get("missing")
-        if not isinstance(missing, list) or len(missing) != 0:
+        if not isinstance(missing, list):
+            continue
+        required_missing = False
+        for item in missing:
+            if not isinstance(item, dict):
+                required_missing = True
+                break
+            if item.get("optional") is True:
+                continue
+            required_missing = True
+            break
+        if required_missing:
             continue
         optional_missing = build.get("optional_missing")
         if optional_missing is None:
             optional_missing = []
         if not isinstance(optional_missing, list):
             continue
-        unsafe_optional = False
-        for item in optional_missing:
-            if not isinstance(item, dict):
-                unsafe_optional = True
-                break
-            role = str(item.get("role") or "").lower()
-            name = str(item.get("name") or "").lower()
-            if role in ("mmproj", "vision") or "mmproj" in name:
-                unsafe_optional = True
-                break
-        if unsafe_optional:
-            continue
-        download_gb = build.get("download_gb")
-        if (
-            isinstance(download_gb, bool)
-            or not isinstance(download_gb, (int, float))
-            or float(download_gb) != 0.0
-        ):
+        if any(not isinstance(item, dict) for item in optional_missing):
             continue
         build_files = build.get("files")
         if not isinstance(build_files, list) or not build_files:
             continue
         paths: list[str] = []
+        entries: list[dict] = []
         bad = False
         candidate_in_build = False
+        primary_path = None
         for item in build_files:
             if not isinstance(item, dict):
                 bad = True
                 break
-            if item.get("verified") == "mismatch":
+            if item.get("verified") not in ("yes", "size"):
                 bad = True
                 break
             raw_path = item.get("path")
             if not isinstance(raw_path, str) or not raw_path or not os.path.isabs(raw_path):
                 bad = True
                 break
-            if os.path.normcase(os.path.realpath(raw_path)) == cand_real:
-                candidate_in_build = True
             if not os.path.isfile(raw_path):
                 bad = True
                 break
-            paths.append(os.path.abspath(raw_path))
+            real_key = os.path.normcase(os.path.realpath(raw_path))
+            if real_key == cand_real:
+                candidate_in_build = True
+            actual = os.path.abspath(raw_path)
+            top = top_by_real.get(real_key) or {}
+            pinned = top.get("pinned_name")
+            expected = (
+                os.path.basename(pinned)
+                if isinstance(pinned, str) and pinned.strip()
+                else os.path.basename(actual)
+            )
+            if not _strata_provision_safe_name(expected):
+                bad = True
+                break
+            role = str(item.get("role") or "").lower()
+            paths.append(actual)
+            entries.append({"expected": expected, "path": actual, "role": role})
+            if primary_path is None and role in ("model", "shard1"):
+                primary_path = actual
         if bad or not paths or not candidate_in_build:
             continue
+        if primary_path is None:
+            primary_path = paths[0]
         dirs = {os.path.normcase(os.path.dirname(p)) for p in paths}
         if len(dirs) != 1:
             continue
         gguf_dir = os.path.dirname(paths[0])
         if not os.path.isdir(gguf_dir):
             continue
-        basename = os.path.basename(candidate)
+        basename = os.path.basename(primary_path)
+        ext = os.path.splitext(basename)[1].lower()
         if (
-            not _strata_provision_safe_name(basename)
-            or len(basename) <= len(".gguf")
-            or not basename.lower().endswith(".gguf")
+            ext not in (".gguf", ".strata")
+            or not _strata_provision_safe_name(basename)
+            or len(basename) <= len(ext)
         ):
             continue
         dir_name = os.path.basename(gguf_dir.rstrip(os.sep))
@@ -6502,10 +6900,32 @@ def _strata_provision_accept_build(scan_data: dict, candidate: str):
             or dir_name.strip() != dir_name
         ):
             continue
+        tokenizer_entries: list[tuple[str, str]] = []
+        if family == "qwen4-35b-a3b":
+            tokenizer_entries = _strata_qwen4_tokenizer_entries(gguf_dir)
+            has_tokenizer_json = any(name == "tokenizer.json" for name, _src in tokenizer_entries)
+            if not has_tokenizer_json:
+                continue
+        renamed = any(
+            item["expected"] != os.path.basename(item["path"]) for item in entries
+        )
+        install_dir = gguf_dir
+        if ext == ".strata" or renamed or tokenizer_entries:
+            try:
+                install_dir = _strata_prepare_staging_dir(
+                    model, entries, tokenizer_entries
+                )
+            except Exception as e:
+                log_event(
+                    "service",
+                    f"strata provision staging failed: {str(e)[:200]}",
+                    "ERROR",
+                )
+                continue
         return {
             "family": family,
             "model": model,
-            "gguf_dir": gguf_dir,
+            "gguf_dir": install_dir,
             "basename": basename,
             "source_basename": basename,
             "dir_name": dir_name,
@@ -8157,8 +8577,8 @@ def _strata_auto_provision_locked(
         return _strata_provision_payload(
             "missing_files",
             False,
-            error="ไม่พบไฟล์โมเดล GGUF ในเครื่องสำหรับสร้าง Strata run config",
-            guidance="วางไฟล์ GGUF ไว้ในโฟลเดอร์โมเดล หรือติดตั้งผ่าน Strata Setup/strata launch แล้วลองใหม่",
+            error="ไม่พบไฟล์โมเดล GGUF หรือ .strata ในเครื่องสำหรับสร้าง Strata run config",
+            guidance="วางไฟล์โมเดล (GGUF หรือ .strata พร้อมไฟล์ companion/tokenizer) ไว้ในโฟลเดอร์โมเดล หรือติดตั้งผ่าน Strata Setup/strata launch แล้วลองใหม่",
             **recipe_fields,
         )
     chosen = None
@@ -8198,7 +8618,7 @@ def _strata_auto_provision_locked(
             "unsupported",
             False,
             error="ไฟล์โมเดลนี้ไม่ใช่ build ที่ Strata รองรับครบถ้วน — ไม่ดาวน์โหลดหรือติดตั้งอัตโนมัติ",
-            guidance="ใช้ไฟล์ GGUF ที่ตรงกับ build ที่ Strata เผยแพร่ หรือติดตั้งผ่าน Strata Setup/strata launch ด้วยตัวเอง",
+            guidance="ใช้ไฟล์ GGUF หรือ .strata ที่ตรงกับ build ที่ Strata เผยแพร่ พร้อมไฟล์ PLE/tokenizer ที่ครบ หรือติดตั้งผ่าน Strata Setup/strata launch ด้วยตัวเอง",
             source_basename=source_basename,
             download_gb=unsupported_download_gb,
             **recipe_fields,

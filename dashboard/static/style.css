@@ -421,6 +421,7 @@ select.input { cursor: pointer; }
 .pill.loaded { color: #052e26; background: var(--good); border-color: transparent; font-weight: 700; }
 .pill.llm { color: #bfdbfe; border-color: rgba(56,189,248,.3); }
 .pill.embedding { color: #ddd6fe; border-color: rgba(167,139,250,.35); }
+.pill.strata { color: #fde68a; border-color: rgba(251,191,36,.35); }
 .pill.good { color: #052e26; background: var(--good); border-color: transparent; font-weight: 700; }
 .pill.warn { color: #2b2205; background: var(--warn); border-color: transparent; font-weight: 700; }
 .pill.bad { color: #2b0710; background: var(--bad); border-color: transparent; font-weight: 700; }
