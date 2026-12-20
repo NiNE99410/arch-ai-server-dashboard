@@ -112,7 +112,7 @@ HOME = os.path.expanduser(str(env("DASHBOARD_HOME") or "~"))
 # Repo checkout that holds install.sh / scripts/. The dashboard lives in
 # <repo>/dashboard, so the parent is the installer root unless overridden.
 INSTALL_ROOT = os.path.abspath(
-    os.path.expanduser(str(env("DASHBOARD_INSTALL_DIR") or PROJECT_ROOT))
+    os.path.expanduser(str(env("DASHBOARD_INSTALL_DIR") or env("INSTALL_DIR") or PROJECT_ROOT))
 )
 LLAMA_SWAP = str(
     env("LLAMA_SWAP_URL", env("LMSTUDIO_URL", "http://127.0.0.1:1234"))
@@ -209,7 +209,7 @@ STRATA_INSTALL_JOBS_KEEP = 12
 STRATA_NATIVE_CACHE_TTL = 5.0
 
 # ---- categorized log store (on disk, size + age rotation) -------------------
-LOG_DIR = str(env("DASHBOARD_LOG_DIR", os.path.join(LLAMA_SWAP_BASE, "logs")))
+LOG_DIR = str(env("DASHBOARD_LOG_DIR", os.path.join(DASHBOARD_DIR, "logs")))
 LOG_MAX_BYTES = max(64 * 1024, env_int("DASHBOARD_LOG_MAX_BYTES", 5 * 1024 * 1024))
 LOG_MAX_AGE_DAYS = max(1.0, env_float("DASHBOARD_LOG_MAX_AGE_DAYS", 14.0))
 LOG_BACKUPS = max(1, min(20, env_int("DASHBOARD_LOG_BACKUPS", 5)))

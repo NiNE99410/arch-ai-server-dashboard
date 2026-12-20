@@ -81,12 +81,16 @@ MODELS_ROOT="${MODELS_ROOT%/}"
 # is not on the default Arch loader path. Export it so every llama-server we
 # validate (and anything spawned from here) can find libllama-server-impl.so.
 detect_llama_lib_dir() {
-  local saved="" d
+  local saved="" saved_runtime="" d
   if [ -r /etc/llama-swap/lib-path ]; then
     saved="$(head -n 1 /etc/llama-swap/lib-path | tr -d '\r')"
   fi
+  if [ -r /etc/llama-swap/runtime ]; then
+    saved_runtime="$(head -n 1 /etc/llama-swap/runtime | tr -d '\r')"
+  fi
   for d in \
     "${LLAMA_SWAP_LIB_DIR:-}" \
+    "${LLAMA_CPP_LIB_DIR:-}" \
     "$saved" \
     /usr/local/lib \
     /usr/local/lib64 \
@@ -95,7 +99,8 @@ detect_llama_lib_dir() {
     "$BASE/llama.cpp/build/bin" \
     "$BASE/llama.cpp/build/src" \
     "$BASE/llama.cpp/build/lib" \
-    "$(dirname "${LLAMA_SWAP_RUNTIME:-$BASE/llama.cpp/llama-server}" 2>/dev/null || true)"; do
+    "$(dirname "${LLAMA_SWAP_RUNTIME:-$BASE/llama.cpp/llama-server}" 2>/dev/null || true)" \
+    "$(dirname "${saved_runtime:-$BASE/llama.cpp/llama-server}" 2>/dev/null || true)"; do
     [ -n "$d" ] || continue
     if compgen -G "$d/libllama-server-impl.so*" >/dev/null 2>&1 || \
        compgen -G "$d/libllama.so*" >/dev/null 2>&1 || \
@@ -171,8 +176,10 @@ if [ "$(id -u)" -eq 0 ] && [ -d /etc/llama-swap ]; then
     printf '%s\n' "$LLAMA_LIB_DIR" > /etc/llama-swap/lib-path
     chmod 644 /etc/llama-swap/lib-path
     install -d -m 755 /etc/ld.so.conf.d
-    printf '%s\n' "$LLAMA_LIB_DIR" > /etc/ld.so.conf.d/llama-cpp.conf
-    chmod 644 /etc/ld.so.conf.d/llama-cpp.conf
+    printf '%s\n' "$LLAMA_LIB_DIR" > /etc/ld.so.conf.d/arch-ai-llama.conf
+    chmod 644 /etc/ld.so.conf.d/arch-ai-llama.conf
+    # Migrate the filename written by earlier installer versions.
+    rm -f /etc/ld.so.conf.d/llama-cpp.conf
     ldconfig 2>/dev/null || true
   fi
 fi

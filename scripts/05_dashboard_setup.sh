@@ -45,31 +45,15 @@ if [ -n "${STRATA_URL:-}" ]; then env_set STRATA_URL "$STRATA_URL"; fi
 # Keep the dashboard, downloader and llama-swap scanner on one models root.
 # Preserve an existing .env value (or explicit env override) across re-runs.
 REPO_DIR_REAL="$(cd "$INSTALL_DIR" && pwd -P)"
-EXISTING_MODELS_ROOT="$(env_get MODELS_ROOT "$ENV_FILE" 2>/dev/null || true)"
-MODELS_ROOT="${MODELS_ROOT:-${EXISTING_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}}"
-case "$MODELS_ROOT" in
-  "~") MODELS_ROOT="$TARGET_HOME" ;;
-  "~/"*) MODELS_ROOT="$TARGET_HOME/${MODELS_ROOT#\~/}" ;;
-esac
-MODELS_ROOT="${MODELS_ROOT%/}"
+MODELS_ROOT="$(resolve_models_root)"
 env_set MODELS_ROOT "$MODELS_ROOT"
 # Auto-fill path/identity keys when missing or left empty in .env.
 env_ensure_value DASHBOARD_REPO_DIR "$REPO_DIR_REAL"
 env_ensure_value INSTALL_DIR "$REPO_DIR_REAL"
 env_ensure_value TOTP_ISSUER "Arch Local AI Dashboard"
-DASHBOARD_LOG_DIR_VALUE="${DASHBOARD_LOG_DIR:-$(env_get DASHBOARD_LOG_DIR "$ENV_FILE" 2>/dev/null || true)}"
-DASHBOARD_LOG_DIR_VALUE="${DASHBOARD_LOG_DIR_VALUE:-$REPO_DIR_REAL/dashboard/logs}"
-case "$DASHBOARD_LOG_DIR_VALUE" in
-  "~") DASHBOARD_LOG_DIR_VALUE="$TARGET_HOME" ;;
-  "~/"*) DASHBOARD_LOG_DIR_VALUE="$TARGET_HOME/${DASHBOARD_LOG_DIR_VALUE#\~/}" ;;
-esac
+DASHBOARD_LOG_DIR_VALUE="$(resolve_dashboard_log_dir)"
 env_ensure_value DASHBOARD_LOG_DIR "$DASHBOARD_LOG_DIR_VALUE"
-DASHBOARD_STATE_VALUE="${DASHBOARD_STATE:-$(env_get DASHBOARD_STATE "$ENV_FILE" 2>/dev/null || true)}"
-DASHBOARD_STATE_VALUE="${DASHBOARD_STATE_VALUE:-$REPO_DIR_REAL/dashboard/state}"
-case "$DASHBOARD_STATE_VALUE" in
-  "~") DASHBOARD_STATE_VALUE="$TARGET_HOME" ;;
-  "~/"*) DASHBOARD_STATE_VALUE="$TARGET_HOME/${DASHBOARD_STATE_VALUE#\~/}" ;;
-esac
+DASHBOARD_STATE_VALUE="$(resolve_dashboard_state)"
 env_ensure_value DASHBOARD_STATE "$DASHBOARD_STATE_VALUE"
 # Secrets — generated once, preserved on re-runs.
 env_ensure DASHBOARD_SESSION_SECRET random
@@ -85,7 +69,9 @@ else
   if [ -f "$INSTALL_DIR/scripts/uninstall_ai_stack.sh" ]; then
     install -m 755 -o root -g root "$INSTALL_DIR/scripts/uninstall_ai_stack.sh" /usr/local/bin/ai-stack-uninstall
   fi
-  install -d -m 755 /etc/llama-swap
+fi
+ensure_target_dir /etc/llama-swap 755
+if ! is_dry; then
   printf '%s\n' "$REPO_DIR_REAL" > /etc/llama-swap/install-path
   printf '%s\n' "$MODELS_ROOT" > /etc/llama-swap/models-root
   chmod 644 /etc/llama-swap/install-path /etc/llama-swap/models-root

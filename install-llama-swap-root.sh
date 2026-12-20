@@ -37,6 +37,7 @@ if ! id "$TARGET_USER" >/dev/null 2>&1; then
 fi
 TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
 TARGET_UID="$(id -u "$TARGET_USER")"
+TARGET_GROUP="$(id -gn "$TARGET_USER")"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Resolve the repo/install root dynamically (never assume a fixed folder name).
@@ -79,9 +80,12 @@ MODELS_ROOT="${MODELS_ROOT%/}"
 #   error while loading shared libraries: libllama-server-impl.so: cannot open
 #   shared object file: No such file or directory
 llama_lib_candidates() {
-  local saved="" d
+  local saved="" saved_runtime="" d
   if [ -r /etc/llama-swap/lib-path ]; then
     saved="$(head -n 1 /etc/llama-swap/lib-path | tr -d '\r')"
+  fi
+  if [ -r /etc/llama-swap/runtime ]; then
+    saved_runtime="$(head -n 1 /etc/llama-swap/runtime | tr -d '\r')"
   fi
   for d in \
     "${LLAMA_SWAP_LIB_DIR:-}" \
@@ -94,7 +98,8 @@ llama_lib_candidates() {
     "$BASE/llama.cpp/build/bin" \
     "$BASE/llama.cpp/build/src" \
     "$BASE/llama.cpp/build/lib" \
-    "$(dirname "$BASE/llama.cpp/llama-server" 2>/dev/null || true)"; do
+    "$(dirname "$BASE/llama.cpp/llama-server" 2>/dev/null || true)" \
+    "$(dirname "${saved_runtime:-$BASE/llama.cpp/llama-server}" 2>/dev/null || true)"; do
     [ -n "$d" ] || continue
     if compgen -G "$d/libllama-server-impl.so*" >/dev/null 2>&1 || \
        compgen -G "$d/libllama.so*" >/dev/null 2>&1 || \
@@ -119,6 +124,17 @@ detect_llama_lib_dir() {
   printf '%s\n' "$d"
 }
 
+register_llama_lib_path() {
+  local libdir="$1"
+  [ -n "$libdir" ] || return 0
+  install -d -m 755 /etc/ld.so.conf.d
+  printf '%s\n' "$libdir" > /etc/ld.so.conf.d/arch-ai-llama.conf
+  chmod 644 /etc/ld.so.conf.d/arch-ai-llama.conf
+  # Migrate the filename written by earlier installer versions.
+  rm -f /etc/ld.so.conf.d/llama-cpp.conf
+  ldconfig 2>/dev/null || true
+}
+
 llama_runtime_works() {
   local rt="$1" ld_path="$2"
   [ -x "$rt" ] || return 1
@@ -139,12 +155,23 @@ fi
 RUNTIME="${RUNTIME_CANDIDATES[0]:-$BASE/llama.cpp/llama-server}"
 SYSTEMCTL="${SYSTEMCTL:-/usr/bin/systemctl}"
 
-[ -x "$BASE/bin/llama-swap" ] || { echo "ไม่พบ $BASE/bin/llama-swap" >&2; exit 1; }
+LLAMA_SWAP_SRC=""
+if [ -x "$BASE/bin/llama-swap" ]; then
+  LLAMA_SWAP_SRC="$BASE/bin/llama-swap"
+elif [ -x /usr/local/bin/llama-swap ]; then
+  LLAMA_SWAP_SRC="/usr/local/bin/llama-swap"
+elif command -v llama-swap >/dev/null 2>&1; then
+  LLAMA_SWAP_SRC="$(command -v llama-swap)"
+else
+  echo "ไม่พบ $BASE/bin/llama-swap หรือ llama-swap ในระบบ" >&2
+  exit 1
+fi
 [ -x "$BASE/llama-swap-scan.py" ] || { echo "ไม่พบ $BASE/llama-swap-scan.py" >&2; exit 1; }
 [ -f "$BASE/llama-swap-sync.sh" ] || { echo "ไม่พบ $BASE/llama-swap-sync.sh" >&2; exit 1; }
-install -d -o "$TARGET_USER" -g "$(id -gn "$TARGET_USER")" -m 755 "$MODELS_ROOT"
+install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 "$MODELS_ROOT"
 [ -d "$MODELS_ROOT" ] || { echo "ไม่พบโฟลเดอร์โมเดล: $MODELS_ROOT" >&2; exit 1; }
 [ -x "$SYSTEMCTL" ] || { echo "ไม่พบ systemctl: $SYSTEMCTL" >&2; exit 1; }
+install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 /etc/llama-swap
 
 LLAMA_LIB_DIR="$(detect_llama_lib_dir || true)"
 LLAMA_LD_PATH="/opt/cuda/lib64:/opt/rocm/lib"
@@ -152,10 +179,7 @@ if [ -n "$LLAMA_LIB_DIR" ]; then
   LLAMA_LD_PATH="$LLAMA_LIB_DIR:$LLAMA_LD_PATH"
   # Register the library directory system-wide as well, so llama-server (and
   # any tool run outside systemd) works without a manual LD_LIBRARY_PATH.
-  install -d -m 755 /etc/ld.so.conf.d
-  printf '%s\n' "$LLAMA_LIB_DIR" > /etc/ld.so.conf.d/llama-cpp.conf
-  chmod 644 /etc/ld.so.conf.d/llama-cpp.conf
-  ldconfig 2>/dev/null || true
+  register_llama_lib_path "$LLAMA_LIB_DIR"
 fi
 
 RUNTIME_OK=0
@@ -178,18 +202,22 @@ if [ "$RUNTIME_OK" -ne 1 ]; then
 fi
 
 echo "== 1) ติดตั้ง binary + scanner + sync helper =="
-install -m 755 -o root -g root "$BASE/bin/llama-swap" /usr/local/bin/llama-swap
+if [ "$LLAMA_SWAP_SRC" != "/usr/local/bin/llama-swap" ]; then
+  install -m 755 -o root -g root "$LLAMA_SWAP_SRC" /usr/local/bin/llama-swap
+fi
 install -m 755 -o root -g root "$BASE/llama-swap-scan.py" /usr/local/bin/llama-swap-scan
 install -m 755 -o root -g root "$BASE/llama-swap-sync.sh" /usr/local/bin/llama-swap-sync
 # Persist the resolved paths so the installed sync helper works from any
 # repo folder name and keeps seeing the same models root as the dashboard.
-install -d -m 755 /etc/llama-swap
+install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 /etc/llama-swap
 printf '%s\n' "$BASE" > /etc/llama-swap/install-path
 printf '%s\n' "$MODELS_ROOT" > /etc/llama-swap/models-root
 printf '%s\n' "$RUNTIME" > /etc/llama-swap/runtime
 if [ -n "$LLAMA_LIB_DIR" ]; then
   printf '%s\n' "$LLAMA_LIB_DIR" > /etc/llama-swap/lib-path
   chmod 644 /etc/llama-swap/lib-path
+else
+  rm -f /etc/llama-swap/lib-path
 fi
 chmod 644 /etc/llama-swap/install-path /etc/llama-swap/models-root /etc/llama-swap/runtime
 if [ -f "$BASE/scripts/uninstall_ai_stack.sh" ]; then
@@ -198,8 +226,8 @@ fi
 /usr/local/bin/llama-swap -version || true
 
 echo "== 2) สร้าง config/registry จากไฟล์ GGUF (scan + validate) =="
-install -d -m 755 /etc/llama-swap
-LLAMA_SWAP_MODELS_ROOT="$MODELS_ROOT" LLAMA_SWAP_RUNTIME="$RUNTIME" \
+LLAMA_SWAP_USER="$TARGET_USER" LLAMA_SWAP_TARGET_HOME="$TARGET_HOME" \
+  LLAMA_SWAP_MODELS_ROOT="$MODELS_ROOT" LLAMA_SWAP_RUNTIME="$RUNTIME" \
   LLAMA_SWAP_LIB_DIR="$LLAMA_LIB_DIR" \
   LLAMA_SWAP_CONFIG=/etc/llama-swap/config.yaml \
   LLAMA_SWAP_REGISTRY=/etc/llama-swap/models.json \

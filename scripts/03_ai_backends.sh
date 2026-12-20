@@ -41,13 +41,9 @@ else
 fi
 
 GPU_VENDOR="$(state_get GPU_VENDOR "$(detect_gpu_vendor)")"
-ENV_MODELS_ROOT="$(env_get MODELS_ROOT "$ENV_FILE" 2>/dev/null || true)"
-MODELS_ROOT="${MODELS_ROOT:-${ENV_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}}"
-case "$MODELS_ROOT" in
-  "~") MODELS_ROOT="$TARGET_HOME" ;;
-  "~/"*) MODELS_ROOT="$TARGET_HOME/${MODELS_ROOT#\~/}" ;;
-esac
-MODELS_ROOT="${MODELS_ROOT%/}"
+MODELS_ROOT="$(resolve_models_root)"
+DASHBOARD_STATE_DIR="$(resolve_dashboard_state)"
+DASHBOARD_LOG_DIR_PATH="$(resolve_dashboard_log_dir)"
 LLAMA_CPP_DIR="$INSTALL_DIR/llama.cpp"
 LLAMA_SWAP_BIN="$INSTALL_DIR/bin/llama-swap"
 
@@ -56,8 +52,9 @@ section "03 · ai backends (gpu=$GPU_VENDOR)"
 # --- models dir -----------------------------------------------------------
 if [ "$UNINSTALL_ANY" != "1" ]; then
   ensure_target_dir "$MODELS_ROOT" 755
-  ensure_target_dir "$INSTALL_DIR/dashboard/state" 700
-  ensure_target_dir "$INSTALL_DIR/dashboard/state/model-configs" 700
+  ensure_target_dir "$DASHBOARD_STATE_DIR" 700
+  ensure_target_dir "$DASHBOARD_STATE_DIR/model-configs" 700
+  ensure_target_dir "$DASHBOARD_LOG_DIR_PATH" 750
 fi
 info "models root: $MODELS_ROOT"
 
@@ -92,30 +89,136 @@ ensure_llama_build_deps() {
   fi
 }
 
+# Detect where llama.cpp installed libllama-server-impl.so / libllama*.so /
+# libggml*.so*, independent of the repo folder name or distro libdir.
+detect_llama_lib_dir_local() {
+  local d saved="" found
+  if [ -r /etc/llama-swap/lib-path ]; then
+    saved="$(head -n 1 /etc/llama-swap/lib-path | tr -d '\r')"
+  fi
+  for d in \
+    "${LLAMA_SWAP_LIB_DIR:-}" \
+    "${LLAMA_CPP_LIB_DIR:-}" \
+    "$saved" \
+    /usr/local/lib \
+    /usr/local/lib64 \
+    /usr/lib \
+    /usr/lib64 \
+    "$LLAMA_CPP_DIR/build/bin" \
+    "$LLAMA_CPP_DIR/build/src" \
+    "$LLAMA_CPP_DIR/build/lib"; do
+    [ -n "$d" ] || continue
+    if compgen -G "$d/libllama-server-impl.so*" >/dev/null 2>&1 || \
+       compgen -G "$d/libllama.so*" >/dev/null 2>&1 || \
+       compgen -G "$d/libggml*.so*" >/dev/null 2>&1; then
+      printf '%s\n' "$d"
+      return 0
+    fi
+  done
+  found="$(find "$LLAMA_CPP_DIR/build" /usr/local/lib /usr/local/lib64 /usr/lib /usr/lib64 \
+    -maxdepth 5 \( -name 'libllama-server-impl.so*' -o -name 'libllama.so*' -o -name 'libggml*.so*' \) \
+    -print -quit 2>/dev/null || true)"
+  if [ -n "$found" ]; then
+    dirname "$found"
+    return 0
+  fi
+  return 1
+}
+
+register_llama_lib_path() {
+  local libdir="$1"
+  [ -n "$libdir" ] || return 0
+  if is_dry; then
+    info "[dry-run] would register $libdir in /etc/ld.so.conf.d/arch-ai-llama.conf + ldconfig"
+    return 0
+  fi
+  install -d -m 755 /etc/ld.so.conf.d
+  printf '%s\n' "$libdir" > /etc/ld.so.conf.d/arch-ai-llama.conf
+  chmod 644 /etc/ld.so.conf.d/arch-ai-llama.conf
+  # Migrate the filename written by earlier installer versions.
+  rm -f /etc/ld.so.conf.d/llama-cpp.conf
+  ldconfig 2>/dev/null || true
+}
+
+llama_server_works() {
+  local rt="$1" libdir="${2:-}" ld_path
+  [ -x "$rt" ] || return 1
+  ld_path="${libdir:+$libdir:}/usr/local/lib:/usr/local/lib64:/opt/cuda/lib64:/opt/rocm/lib"
+  LD_LIBRARY_PATH="$ld_path${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    "$rt" --version >/dev/null 2>&1
+}
+
+find_working_llama_runtime() {
+  local libdir="${1:-}" cand
+  local -a cands=("$LLAMA_CPP_DIR/llama-server" /usr/local/bin/llama-server)
+  if have llama-server; then
+    cands+=("$(command -v llama-server)")
+  fi
+  for cand in "${cands[@]}"; do
+    [ -n "$cand" ] || continue
+    [ -x "$cand" ] || continue
+    if llama_server_works "$cand" "$libdir"; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
 build_llama_cpp() {
   if [ "$SKIP_LLAMA_CPP" = "1" ] || [ -n "$MOCK_GPU_TYPE" ]; then
-    if [ -x "$LLAMA_CPP_DIR/llama-server" ] || have llama-server; then
+    if [ -x "$LLAMA_CPP_DIR/llama-server" ] || [ -x /usr/local/bin/llama-server ] || have llama-server; then
       ok "llama-server already present — skipping build"
       return 0
     fi
     warn "llama.cpp build skipped (mock/VM mode) — llama-swap will start without a runtime"
     return 0
   fi
-  if [ -x "$LLAMA_CPP_DIR/llama-server" ] || have llama-server; then
-    ok "llama-server already installed — skipping build"
+
+  # Reuse an existing runtime only when it actually survives `--version`.
+  # This also repairs an install whose libraries exist but were never
+  # registered with the dynamic loader (libllama-server-impl.so missing).
+  local existing_libdir existing_runtime
+  existing_libdir="$(detect_llama_lib_dir_local || true)"
+  if [ -n "$existing_libdir" ]; then
+    LLAMA_CPP_LIB_DIR="$existing_libdir"
+    register_llama_lib_path "$existing_libdir"
+  fi
+  existing_runtime="$(find_working_llama_runtime "$existing_libdir" || true)"
+  if [ -n "$existing_runtime" ]; then
+    ok "llama-server already working ($existing_runtime) — skipping build"
+    if [ "$existing_runtime" != "$LLAMA_CPP_DIR/llama-server" ] \
+       && [ -x /usr/local/bin/llama-server ] \
+       && [ ! -e "$LLAMA_CPP_DIR/llama-server" ] && ! is_dry; then
+      mkdir -p "$LLAMA_CPP_DIR"
+      ln -sfn /usr/local/bin/llama-server "$LLAMA_CPP_DIR/llama-server"
+    fi
     return 0
   fi
+  if [ -x "$LLAMA_CPP_DIR/llama-server" ] || [ -x /usr/local/bin/llama-server ] || have llama-server; then
+    warn "existing llama-server failed --version (libllama-server-impl.so?) — rebuilding llama.cpp"
+  fi
+
   ensure_llama_build_deps
   log "building llama.cpp (this can take 10-40 min on first install)"
-  if [ ! -d "$LLAMA_CPP_DIR/.git" ]; then
+  if [ ! -d "$LLAMA_CPP_DIR/.git" ] && [ ! -f "$LLAMA_CPP_DIR/CMakeLists.txt" ]; then
+    if [ -d "$LLAMA_CPP_DIR" ] && \
+       [ -n "$(find "$LLAMA_CPP_DIR" -mindepth 1 -maxdepth 1 ! -name 'llama-server' -print -quit 2>/dev/null || true)" ]; then
+      die "existing directory $LLAMA_CPP_DIR is not a llama.cpp source checkout — move it aside and re-run ./install.sh"
+    fi
+    if ! is_dry && [ -e "$LLAMA_CPP_DIR/llama-server" ]; then
+      rm -f "$LLAMA_CPP_DIR/llama-server"
+    fi
     run git clone --depth=1 https://github.com/ggml-org/llama.cpp.git "$LLAMA_CPP_DIR"
     run chown -R "$TARGET_USER:$TARGET_GROUP" "$LLAMA_CPP_DIR"
+  elif [ ! -d "$LLAMA_CPP_DIR/.git" ]; then
+    info "using existing llama.cpp source tree: $LLAMA_CPP_DIR"
   fi
   local cmake_args=(-B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=ON)
   # The installed binary lives in /usr/local/bin while its shared libs
   # (libllama-server-impl.so, libllama.so, libggml*.so) go to /usr/local/lib.
   # Bake a sane install rpath so the binary also works before ldconfig runs.
-  cmake_args+=(-DCMAKE_INSTALL_RPATH=/usr/local/lib -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON)
+  cmake_args+=(-DCMAKE_INSTALL_RPATH=/usr/local/lib:/usr/local/lib64 -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON)
   case "$GPU_VENDOR" in
     NVIDIA) cmake_args+=(-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=native) ;;
     AMD)    cmake_args+=(-DGGML_HIP=ON) ;;
@@ -123,37 +226,23 @@ build_llama_cpp() {
   esac
   run runuser -u "$TARGET_USER" -- bash -lc "cd '$LLAMA_CPP_DIR' && cmake ${cmake_args[*]} && cmake --build build --config Release -j\"\$(nproc)\""
   # Install binaries + shared libs system-wide, register the lib directory with
-  # the dynamic loader, then expose the legacy path that
-  # install-llama-swap-root.sh expects.
+  # the dynamic loader, then expose the repo-relative path expected by
+  # install-llama-swap-root.sh.
   if ! is_dry; then
     ( cd "$LLAMA_CPP_DIR" && cmake --install build )
-    ln -sfn /usr/local/bin/llama-server "$LLAMA_CPP_DIR/llama-server"
-    local libdir=""
-    local d
-    for d in /usr/local/lib /usr/local/lib64 "$LLAMA_CPP_DIR/build/bin" "$LLAMA_CPP_DIR/build/src" "$LLAMA_CPP_DIR/build/lib"; do
-      if compgen -G "$d/libllama-server-impl.so*" >/dev/null 2>&1 || \
-         compgen -G "$d/libllama.so*" >/dev/null 2>&1 || \
-         compgen -G "$d/libggml*.so*" >/dev/null 2>&1; then
-        libdir="$d"
-        break
-      fi
-    done
-    if [ -z "$libdir" ]; then
-      local found
-      found="$(find "$LLAMA_CPP_DIR/build" /usr/local/lib /usr/local/lib64 /usr/lib /usr/lib64 \
-        -maxdepth 5 \( -name 'libllama-server-impl.so*' -o -name 'libllama.so*' -o -name 'libggml*.so*' \) \
-        -print -quit 2>/dev/null || true)"
-      [ -n "$found" ] && libdir="$(dirname "$found")"
+    if [ -x /usr/local/bin/llama-server ]; then
+      ln -sfn /usr/local/bin/llama-server "$LLAMA_CPP_DIR/llama-server"
+    else
+      ln -sfn "$LLAMA_CPP_DIR/build/bin/llama-server" "$LLAMA_CPP_DIR/llama-server" 2>/dev/null || true
     fi
+    local libdir runtime
+    libdir="$(detect_llama_lib_dir_local || true)"
     LLAMA_CPP_LIB_DIR="$libdir"
-    if [ -n "$libdir" ]; then
-      install -d -m 755 /etc/ld.so.conf.d
-      printf '%s\n' "$libdir" > /etc/ld.so.conf.d/llama-cpp.conf
-      chmod 644 /etc/ld.so.conf.d/llama-cpp.conf
-    fi
-    ldconfig 2>/dev/null || true
-    local ld_path="${libdir:+$libdir:}/opt/cuda/lib64:/opt/rocm/lib"
-    if ! LD_LIBRARY_PATH="$ld_path" /usr/local/bin/llama-server --version >/dev/null 2>&1; then
+    register_llama_lib_path "$libdir"
+    runtime="/usr/local/bin/llama-server"
+    [ -x "$runtime" ] || runtime="$LLAMA_CPP_DIR/llama-server"
+    local ld_path="${libdir:+$libdir:}/usr/local/lib:/usr/local/lib64:/opt/cuda/lib64:/opt/rocm/lib"
+    if ! LD_LIBRARY_PATH="$ld_path" "$runtime" --version >/dev/null 2>&1; then
       die "llama-server --version ยังไม่ผ่าน (libllama-server-impl.so?) — lib dir: ${libdir:-<not found>} (แก้แล้วรัน ./install.sh --stages=03 ใหม่)"
     fi
     ok "llama-server --version ผ่าน (shared libs: ${libdir:-system})"
@@ -166,6 +255,25 @@ build_llama_cpp
 install_llama_swap_bin() {
   if [ -x "$LLAMA_SWAP_BIN" ]; then
     ok "llama-swap binary present: $LLAMA_SWAP_BIN"
+    return 0
+  fi
+  # Reuse an already installed binary on update runs (repo bin/ is ignored and
+  # may not exist in a fresh checkout of an existing machine).
+  local sys_swap=""
+  if [ -x /usr/local/bin/llama-swap ]; then
+    sys_swap=/usr/local/bin/llama-swap
+  elif have llama-swap; then
+    sys_swap="$(command -v llama-swap)"
+  fi
+  if [ -n "$sys_swap" ]; then
+    if is_dry; then
+      info "[dry-run] would reuse existing $sys_swap as $LLAMA_SWAP_BIN"
+      return 0
+    fi
+    ensure_target_dir "$INSTALL_DIR/bin" 755
+    install -m 755 "$sys_swap" "$LLAMA_SWAP_BIN"
+    chown "$TARGET_USER:$TARGET_GROUP" "$LLAMA_SWAP_BIN"
+    ok "llama-swap binary staged from $sys_swap: $LLAMA_SWAP_BIN"
     return 0
   fi
   log "downloading llama-swap release"
@@ -197,15 +305,25 @@ install_llama_swap_bin() {
 
 install_llama_swap_bin
 
-if [ -x "$LLAMA_SWAP_BIN" ] && [ -x "$LLAMA_CPP_DIR/llama-server" ]; then
-  log "installing llama-swap system service + limited sudoers"
+LLAMA_SWAP_BIN_READY=0
+if [ -x "$LLAMA_SWAP_BIN" ] || [ -x /usr/local/bin/llama-swap ] || have llama-swap; then
+  LLAMA_SWAP_BIN_READY=1
+fi
+LLAMA_RUNTIME_READY=0
+if [ -x "$LLAMA_CPP_DIR/llama-server" ] || [ -x /usr/local/bin/llama-server ] || have llama-server; then
+  LLAMA_RUNTIME_READY=1
+fi
+if [ "$LLAMA_SWAP_BIN_READY" = "1" ] && [ "$LLAMA_RUNTIME_READY" = "1" ]; then
+  log "installing/updating llama-swap system files + limited sudoers"
   if is_dry; then
-    info "[dry-run] would run install-llama-swap-root.sh"
+    info "[dry-run] would run install-llama-swap-root.sh (sync unit, sync helper, lib path, systemd daemon-reload)"
   else
+    LLAMA_SWAP_RUNTIME_SEL="$(find_working_llama_runtime "${LLAMA_CPP_LIB_DIR:-}" || true)"
+    [ -n "$LLAMA_SWAP_RUNTIME_SEL" ] || LLAMA_SWAP_RUNTIME_SEL="$LLAMA_CPP_DIR/llama-server"
     LLAMA_SWAP_USER="$TARGET_USER" \
     LLAMA_SWAP_BASE_DIR="$INSTALL_DIR" \
     LLAMA_SWAP_MODELS_ROOT="$MODELS_ROOT" \
-    LLAMA_SWAP_RUNTIME="$LLAMA_CPP_DIR/llama-server" \
+    LLAMA_SWAP_RUNTIME="$LLAMA_SWAP_RUNTIME_SEL" \
     LLAMA_SWAP_LIB_DIR="${LLAMA_CPP_LIB_DIR:-}" \
       bash "$INSTALL_DIR/install-llama-swap-root.sh"
   fi
@@ -526,7 +644,7 @@ fi
 section "tailscale (optional)"
 ensure_tailscale_ready() {
   if is_dry; then
-    info "[dry-run] would enable/start tailscaled.service and set tailscale operator=$TARGET_USER"
+    info "[dry-run] would enable/start tailscaled.service and run: sudo tailscale set --operator=$TARGET_USER"
     return 0
   fi
   if svc_exists tailscaled.service; then
@@ -538,19 +656,7 @@ ensure_tailscale_ready() {
     warn "tailscaled.service not found — package install may be incomplete"
   fi
   if have tailscale; then
-    local ts_ok=0 ts_try
-    for ts_try in 1 2 3 4 5; do
-      if tailscale set --operator="$TARGET_USER" >/dev/null 2>&1; then
-        ts_ok=1
-        break
-      fi
-      sleep 1
-    done
-    if [ "$ts_ok" = "1" ]; then
-      ok "tailscale operator: $TARGET_USER (Dashboard can sign in without sudo)"
-    else
-      warn "could not set tailscale operator — run: sudo tailscale set --operator=$TARGET_USER"
-    fi
+    ensure_tailscale_operator || true
   fi
 }
 if [ "$INSTALL_TAILSCALE" != "1" ]; then

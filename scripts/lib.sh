@@ -182,6 +182,49 @@ env_ensure_value() {
   ok "$key set to $val"
 }
 
+# expand_target_path <path> — expand a leading ~ to TARGET_HOME.
+expand_target_path() {
+  local p="$1"
+  case "$p" in
+    "~") printf '%s\n' "$TARGET_HOME" ;;
+    "~/"*) printf '%s\n' "$TARGET_HOME/${p#\~/}" ;;
+    *) printf '%s\n' "$p" ;;
+  esac
+}
+
+# resolve_models_root — explicit env > dashboard/.env > target default.
+resolve_models_root() {
+  local val="${MODELS_ROOT:-}"
+  if [ -z "$val" ]; then
+    val="$(env_get MODELS_ROOT "$ENV_FILE" 2>/dev/null || true)"
+  fi
+  [ -n "$val" ] || val="$TARGET_HOME/.lmstudio/models"
+  val="$(expand_target_path "$val")"
+  printf '%s\n' "${val%/}"
+}
+
+# resolve_dashboard_state — explicit env > dashboard/.env > dashboard/state.
+resolve_dashboard_state() {
+  local val="${DASHBOARD_STATE:-}"
+  if [ -z "$val" ]; then
+    val="$(env_get DASHBOARD_STATE "$ENV_FILE" 2>/dev/null || true)"
+  fi
+  [ -n "$val" ] || val="$INSTALL_DIR/dashboard/state"
+  val="$(expand_target_path "$val")"
+  printf '%s\n' "${val%/}"
+}
+
+# resolve_dashboard_log_dir — explicit env > dashboard/.env > dashboard/logs.
+resolve_dashboard_log_dir() {
+  local val="${DASHBOARD_LOG_DIR:-}"
+  if [ -z "$val" ]; then
+    val="$(env_get DASHBOARD_LOG_DIR "$ENV_FILE" 2>/dev/null || true)"
+  fi
+  [ -n "$val" ] || val="$INSTALL_DIR/dashboard/logs"
+  val="$(expand_target_path "$val")"
+  printf '%s\n' "${val%/}"
+}
+
 # ensure_target_dir <path> [mode] — create/chown a runtime directory to TARGET_USER.
 ensure_target_dir() {
   local path="$1" mode="${2:-755}"
@@ -313,4 +356,39 @@ enable_now() {
   else
     info "unit not present, skipping: $unit"
   fi
+}
+
+# Make TARGET_USER the Tailscale operator so the Dashboard can run
+# tailscale up/down/logout without sudo. Idempotent: safe to run on every
+# install/update, and retries briefly while tailscaled finishes starting.
+ensure_tailscale_operator() {
+  if is_dry; then
+    info "[dry-run] would run: sudo tailscale set --operator=$TARGET_USER"
+    return 0
+  fi
+  if ! have tailscale; then
+    warn "tailscale binary missing — cannot set operator for $TARGET_USER"
+    return 1
+  fi
+  local ts_ok=0 ts_try
+  for ts_try in 1 2 3 4 5 6 7 8; do
+    if [ "$(id -u)" -eq 0 ]; then
+      if tailscale set --operator="$TARGET_USER" >/dev/null 2>&1; then
+        ts_ok=1
+        break
+      fi
+    elif have sudo; then
+      if sudo -n tailscale set --operator="$TARGET_USER" >/dev/null 2>&1; then
+        ts_ok=1
+        break
+      fi
+    fi
+    sleep 1
+  done
+  if [ "$ts_ok" = "1" ]; then
+    ok "tailscale operator: $TARGET_USER (Dashboard can sign in without sudo)"
+    return 0
+  fi
+  warn "could not set tailscale operator — run: sudo tailscale set --operator=$TARGET_USER"
+  return 1
 }

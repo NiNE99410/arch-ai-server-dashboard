@@ -170,6 +170,11 @@ if [ "$PURGE_COMFYUI" = "1" ]; then
   say "purging ComfyUI directory (--purge-comfyui)"
   rm -rf "$TARGET_HOME/model local ai/ComfyUI" 2>/dev/null || true
 fi
+rm -f /etc/ld.so.conf.d/arch-ai-llama.conf \
+      /etc/ld.so.conf.d/llama-cpp.conf 2>/dev/null || true
+if command -v ldconfig >/dev/null 2>&1; then
+  ldconfig 2>/dev/null || true
+fi
 rm -rf /etc/llama-swap 2>/dev/null || true
 
 # --- 5. remove limited sudoers + polkit rules --------------------------------

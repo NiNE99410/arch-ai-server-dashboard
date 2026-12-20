@@ -37,23 +37,7 @@ if [ "${INSTALL_TAILSCALE:-0}" = "1" ]; then
     TS_OK=1
   fi
   if [ "$TS_OK" = "1" ]; then
-    if is_dry; then
-      info "[dry-run] tailscale set --operator=$TARGET_USER"
-    else
-      TS_OP_OK=0
-      for _try in 1 2 3 4 5; do
-        if tailscale set --operator="$TARGET_USER" >/dev/null 2>&1; then
-          TS_OP_OK=1
-          break
-        fi
-        sleep 1
-      done
-      if [ "$TS_OP_OK" = "1" ]; then
-        ok "tailscale operator: $TARGET_USER (Dashboard can sign in without sudo)"
-      else
-        warn "could not set tailscale operator — run: sudo tailscale set --operator=$TARGET_USER"
-      fi
-    fi
+    ensure_tailscale_operator || true
     if [ -n "${TAILSCALE_AUTHKEY:-}" ]; then
       log "joining tailnet (hostname=${TAILSCALE_HOSTNAME:-$(hostname)})"
       if is_dry; then

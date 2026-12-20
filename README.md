@@ -966,7 +966,8 @@ arch-ai-server-dashboard/
 
 ไฟล์ที่ตัวติดตั้งสร้างนอก repo:
 `/usr/local/bin/{llama-swap,llama-swap-scan,llama-swap-sync,llama-server,ai-stack-uninstall}`,
-`/etc/llama-swap/{config.yaml,models.json,install-path,models-root,runtime}`,
+`/etc/llama-swap/{config.yaml,models.json,install-path,models-root,runtime,lib-path}`,
+`/etc/ld.so.conf.d/arch-ai-llama.conf` (auto-detected `libllama*.so*` directory for ldconfig),
 `/etc/systemd/system/llama-swap.service`,
 `/etc/sudoers.d/arch-ai-dashboard`,
 `/etc/polkit-1/rules.d/50-arch-ai-dashboard.rules`,
