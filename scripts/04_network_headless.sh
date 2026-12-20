@@ -41,10 +41,11 @@ if [ "${INSTALL_TAILSCALE:-0}" = "1" ]; then
     if [ -n "${TAILSCALE_AUTHKEY:-}" ]; then
       log "joining tailnet (hostname=${TAILSCALE_HOSTNAME:-$(hostname)})"
       if is_dry; then
-        info "[dry-run] tailscale up --authkey=*** --hostname=${TAILSCALE_HOSTNAME:-$(hostname)} --ssh --accept-routes"
+        info "[dry-run] tailscale up --authkey=*** --hostname=${TAILSCALE_HOSTNAME:-$(hostname)} --ssh --accept-routes --operator=$TARGET_USER"
       else
         tailscale up --authkey "$TAILSCALE_AUTHKEY" \
-          --hostname "${TAILSCALE_HOSTNAME:-$(hostname)}" --ssh --accept-routes || \
+          --hostname "${TAILSCALE_HOSTNAME:-$(hostname)}" --ssh --accept-routes \
+          --operator="$TARGET_USER" || \
           warn "tailscale up failed — sign in at Dashboard → Tailscale or run 'sudo tailscale up' manually"
       fi
     else

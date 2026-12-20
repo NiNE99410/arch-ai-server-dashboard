@@ -11228,6 +11228,174 @@ def _tailscale_command_plan(args, sudo_password=None):
     }
 
 
+_TAILSCALE_DEFAULT_CONTROL_URL = "https://controlplane.tailscale.com"
+_TAILSCALE_DEFAULT_NETFILTER_MODE = 2
+
+
+def _tailscale_dashboard_user() -> str:
+    try:
+        name = pwd.getpwuid(os.geteuid()).pw_name
+        if name:
+            return name
+    except Exception:
+        pass
+    return str(os.environ.get("USER") or os.environ.get("LOGNAME") or "").strip()
+
+
+def _tailscale_read_prefs(sudo_password=None) -> dict:
+    """Read `tailscale debug prefs` JSON (best effort)."""
+    argv, sudo_stdin, code, _payload = _tailscale_command_plan(
+        ["debug", "prefs"], sudo_password
+    )
+    if code or not argv:
+        return {}
+    kwargs = {
+        "capture_output": True,
+        "text": True,
+        "timeout": 5,
+        "env": {
+            "PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
+            "HOME": HOME,
+            "LANG": os.environ.get("LANG") or "C.UTF-8",
+            "NO_COLOR": "1",
+        },
+        "cwd": HOME,
+    }
+    if sudo_stdin:
+        kwargs["input"] = sudo_stdin + "\n"
+    else:
+        kwargs["stdin"] = subprocess.DEVNULL
+    try:
+        p = subprocess.run(argv, **kwargs)
+    except Exception:
+        return {}
+    if p.returncode != 0:
+        return {}
+    stdout = (p.stdout or "").strip()
+    if not stdout:
+        return {}
+    try:
+        data = json.loads(stdout)
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _tailscale_up_pref_flags(prefs: dict) -> dict[str, str]:
+    """Translate non-default `debug prefs` settings to `tailscale up` flags.
+
+    `tailscale up` requires every non-default preference to be mentioned
+    explicitly, otherwise it aborts with "requires mentioning all non-default
+    flags". Preserving them here keeps routes/SSH/exit-node/operator intact.
+    """
+    prefs = prefs if isinstance(prefs, dict) else {}
+    flags: dict[str, str] = {}
+
+    def _add(flag: str, enabled: bool, *, default: bool = False) -> None:
+        if bool(enabled) != bool(default):
+            flags[flag] = flag if enabled else f"{flag}=false"
+
+    control = str(prefs.get("ControlURL") or "").strip()
+    if control and control.rstrip("/") != _TAILSCALE_DEFAULT_CONTROL_URL:
+        flags["--login-server"] = f"--login-server={control}"
+    _add("--accept-routes", _tailscale_bool(prefs.get("RouteAll"), False))
+    exit_ip = str(prefs.get("ExitNodeIP") or "").strip()
+    exit_id = str(prefs.get("ExitNodeID") or "").strip()
+    exit_node = exit_ip or exit_id
+    if exit_node:
+        flags["--exit-node"] = f"--exit-node={exit_node}"
+    _add(
+        "--exit-node-allow-lan-access",
+        _tailscale_bool(prefs.get("ExitNodeAllowLANAccess"), False),
+    )
+    _add("--accept-dns", _tailscale_bool(prefs.get("CorpDNS"), True), default=True)
+    _add("--ssh", _tailscale_bool(prefs.get("RunSSH"), False))
+    _add("--shields-up", _tailscale_bool(prefs.get("ShieldsUp"), False))
+    tags = prefs.get("AdvertiseTags")
+    if isinstance(tags, list):
+        clean_tags = [str(t).strip() for t in tags if str(t).strip()]
+        if clean_tags:
+            flags["--advertise-tags"] = "--advertise-tags=" + ",".join(clean_tags)
+    host = str(prefs.get("Hostname") or "").strip()
+    if host:
+        flags["--hostname"] = f"--hostname={host}"
+    raw_routes = prefs.get("AdvertiseRoutes")
+    if isinstance(raw_routes, list):
+        routes = [str(r).strip() for r in raw_routes if str(r).strip()]
+        has_exit = any(r in ("0.0.0.0/0", "::/0") for r in routes)
+        other = [r for r in routes if r not in ("0.0.0.0/0", "::/0")]
+        if has_exit:
+            flags["--advertise-exit-node"] = "--advertise-exit-node"
+        if other:
+            flags["--advertise-routes"] = "--advertise-routes=" + ",".join(other)
+    _add(
+        "--snat-subnet-routes",
+        not _tailscale_bool(prefs.get("NoSNAT"), False),
+        default=True,
+    )
+    _add(
+        "--stateful-filtering",
+        not _tailscale_bool(prefs.get("NoStatefulFiltering"), True),
+    )
+    nfm = prefs.get("NetfilterMode")
+    try:
+        if nfm is not None and int(nfm) != _TAILSCALE_DEFAULT_NETFILTER_MODE:
+            mode = {0: "off", 1: "nodivert", 2: "on"}.get(int(nfm))
+            if mode:
+                flags["--netfilter-mode"] = f"--netfilter-mode={mode}"
+    except (TypeError, ValueError):
+        pass
+    app_connector = prefs.get("AppConnector")
+    if isinstance(app_connector, dict) and _tailscale_bool(
+        app_connector.get("Advertise"), False
+    ):
+        flags["--advertise-connector"] = "--advertise-connector"
+    _add("--report-posture", _tailscale_bool(prefs.get("PostureChecking"), False))
+    operator = str(prefs.get("OperatorUser") or "").strip()
+    if operator:
+        flags["--operator"] = f"--operator={operator}"
+    return flags
+
+
+def _tailscale_operator_for_dashboard(prefs: dict) -> str:
+    user = _tailscale_dashboard_user()
+    if user and user != "root":
+        return user
+    return str((prefs or {}).get("OperatorUser") or "").strip()
+
+
+def _tailscale_build_up_args(
+    prefs: dict,
+    *,
+    hostname: str = "",
+    ssh: bool = True,
+    accept_routes: bool = True,
+    authkey: str = "",
+    operator: str = "",
+) -> list[str]:
+    prefs = prefs if isinstance(prefs, dict) else {}
+    flags = _tailscale_up_pref_flags(prefs)
+    hostname = str(hostname or "").strip()
+    if hostname:
+        flags["--hostname"] = f"--hostname={hostname}"
+    if ssh:
+        flags["--ssh"] = "--ssh"
+    elif "--ssh" in flags:
+        flags["--ssh"] = "--ssh=false"
+    if accept_routes:
+        flags["--accept-routes"] = "--accept-routes"
+    elif "--accept-routes" in flags:
+        flags["--accept-routes"] = "--accept-routes=false"
+    operator = str(operator or "").strip() or str(prefs.get("OperatorUser") or "").strip()
+    if operator:
+        flags["--operator"] = f"--operator={operator}"
+    args = ["up"]
+    args.extend(flags.values())
+    if authkey:
+        args.append(f"--authkey={authkey}")
+    return args
+
+
 def _tailscale_login_worker(job: dict, argv: list, sudo_stdin=None, authkey=None) -> None:
     proc = None
     stop = threading.Event()
@@ -11390,15 +11558,16 @@ def tailscale_login_start(body, sudo_password=None):
                 "error_code": "job_active",
                 "job": _tailscale_job_public(cur),
             }
-    args = ["up"]
-    if authkey:
-        args.append(f"--authkey={authkey}")
-    if hostname:
-        args.append(f"--hostname={hostname}")
-    if ssh:
-        args.append("--ssh")
-    if accept_routes:
-        args.append("--accept-routes")
+    prefs = _tailscale_read_prefs(sudo_password)
+    operator = _tailscale_operator_for_dashboard(prefs)
+    args = _tailscale_build_up_args(
+        prefs,
+        hostname=hostname,
+        ssh=ssh,
+        accept_routes=accept_routes,
+        authkey=authkey,
+        operator=operator,
+    )
     argv, sudo_stdin, code, payload = _tailscale_command_plan(args, sudo_password)
     if code:
         return code, payload
