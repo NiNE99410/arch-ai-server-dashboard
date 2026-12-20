@@ -39,7 +39,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse, urlunparse
 from urllib.request import Request, urlopen
 
 import backend_core as core
@@ -743,7 +743,7 @@ def fetch_text(url: str, timeout: float = 5.0):
 
 
 def _load_override_files_have_fields() -> bool:
-    """True when any per-model config stores non-empty load overrides."""
+    """True when any per-model config stores non-empty load or aux overrides."""
     overrides_dir = os.path.join(STATE_DIR, "model-configs")
     try:
         names = os.listdir(overrides_dir)
@@ -756,7 +756,14 @@ def _load_override_files_have_fields() -> bool:
             data = read_json(os.path.join(overrides_dir, name), {}) or {}
         except Exception:
             continue
-        load = data.get("load") if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            continue
+        aux = data.get("aux")
+        if isinstance(aux, dict) and any(
+            kind in aux and aux.get(kind) is not None for kind in ("ple", "mtp")
+        ):
+            return True
+        load = data.get("load")
         fields = load.get("fields") if isinstance(load, dict) else load
         if isinstance(fields, dict) and any(
             v not in (None, "", [], {})
@@ -772,6 +779,7 @@ def _system_sync_supports_overrides() -> bool:
     markers = (
         ("/usr/local/bin/llama-swap-sync", "OVERRIDES_DIR"),
         ("/usr/local/bin/llama-swap-scan", "read_load_overrides"),
+        ("/usr/local/bin/llama-swap-scan", "read_aux_config"),
     )
     for path, marker in markers:
         try:
@@ -1160,6 +1168,24 @@ def list_llama_models() -> dict:
                 "link_path": reg_m.get("link_path"),
                 "rel_path": reg_m.get("rel_path"),
                 "is_symlink": bool(reg_m.get("is_symlink")),
+                "family_key": reg_m.get("family_key"),
+                "sharded": bool(reg_m.get("sharded")),
+                "shard_count": int(reg_m.get("shard_count") or 1),
+                "shard_parts": reg_m.get("shard_parts") or [],
+                "shard_missing": reg_m.get("shard_missing") or [],
+                "shard_complete": bool(reg_m.get("shard_complete", True)),
+                "auxiliary": reg_m.get("auxiliary")
+                if isinstance(reg_m.get("auxiliary"), dict)
+                else {"ple": [], "mtp": []},
+                "aux_selected": reg_m.get("aux_selected")
+                if isinstance(reg_m.get("aux_selected"), dict)
+                else {},
+                "aux_supported": reg_m.get("aux_supported")
+                if isinstance(reg_m.get("aux_supported"), dict)
+                else {},
+                "aux_flags_applied": reg_m.get("aux_flags_applied")
+                if isinstance(reg_m.get("aux_flags_applied"), dict)
+                else {},
                 "state": "loaded" if loaded else "unloaded",
                 "loaded": loaded,
                 "status": status,
@@ -1454,7 +1480,24 @@ def list_llama_models() -> dict:
         },
         "registry": reg.get("registry_path") or llama_swap_registry_path(),
         "config": llama_swap_config_path(),
+        "auxiliary": [
+            a for a in (reg.get("auxiliary") or []) if isinstance(a, dict)
+        ],
+        "strata_files": [
+            f for f in (reg.get("strata_files") or []) if isinstance(f, dict)
+        ],
+        "aux_supported": _registry_aux_supported(reg),
     }
+
+
+def _registry_aux_supported(reg: dict) -> dict:
+    top = reg.get("aux_supported")
+    if isinstance(top, dict):
+        return dict(top)
+    for m in reg.get("models") or []:
+        if isinstance(m, dict) and isinstance(m.get("aux_supported"), dict):
+            return dict(m["aux_supported"])
+    return {}
 
 
 def openai_models_payload() -> dict:
@@ -2934,8 +2977,40 @@ def _dir_size(path: str) -> int:
     return total
 
 
+def _safe_delete_file(path: str, allowed_exts: tuple[str, ...], label: str = "โมเดล") -> tuple[str, int]:
+    """Validate one exact regular model file inside MODEL_ROOTS for deletion."""
+    if not path:
+        raise ValueError(f"ไม่พบพาธไฟล์{label}บนดิสก์")
+    if os.path.islink(path):
+        raise ValueError(
+            f"{label}นี้เป็น symlink — ระบบลบอัตโนมัติเฉพาะไฟล์ปกติ (ไม่ลบ symlink หรือไฟล์เป้าหมาย)"
+        )
+    real = os.path.realpath(path)
+    if not real or not os.path.isfile(real):
+        raise ValueError(f"ไม่พบไฟล์{label}บนดิสก์")
+    if os.path.isdir(real):
+        raise ValueError("พาธเป็นโฟลเดอร์ — ไม่ลบโฟลเดอร์แบบ recursive")
+    if not real.lower().endswith(allowed_exts):
+        raise ValueError(
+            f"ไฟล์{label}ไม่ใช่ {' / '.join(allowed_exts)} — ยกเลิก"
+        )
+    if real.startswith("/var/lib/ollama/") or "/ollama/" in real:
+        raise ValueError(
+            f"{label}นี้อยู่ใต้ /var/lib/ollama — ไม่ลบอัตโนมัติเพื่อความปลอดภัย"
+        )
+    allowed = False
+    for root in MODEL_ROOTS:
+        root_real = os.path.realpath(root)
+        if real.startswith(root_real + os.sep):
+            allowed = True
+            break
+    if not allowed:
+        raise ValueError(f"พาธ{label}อยู่นอกโฟลเดอร์โมเดลที่อนุญาต")
+    return real, int(os.path.getsize(real))
+
+
 def delete_model(model_key: str):
-    """Delete one exact registry GGUF file, never folders or symlink targets.
+    """Delete one exact registry GGUF / sharded set / .strata file.
 
     Models linked to Ollama blobs (/var/lib/ollama/b... -> sha256-*) and any
     other symlinked model are refused so shared storage is never removed.
@@ -2956,38 +3031,62 @@ def delete_model(model_key: str):
         raise ValueError("โมเดลนี้กำลังโหลดอยู่ — กด Unload ก่อนลบ")
     entry = registry_model(model_key)
     if not entry:
+        reg = load_registry()
+        for sf in reg.get("strata_files") or []:
+            if isinstance(sf, dict) and model_key in (
+                sf.get("id"),
+                sf.get("key"),
+            ):
+                entry = sf
+                break
+    if not entry:
         raise ValueError("ไม่พบโมเดลนี้ใน registry ของ llama-swap")
     link_path = str(entry.get("link_path") or "")
-    is_link = bool(entry.get("is_symlink")) or (
-        bool(link_path) and os.path.islink(link_path)
-    )
-    if is_link:
-        target = os.path.realpath(link_path or str(entry.get("path") or ""))
-        if target.startswith("/var/lib/ollama/") or "/ollama/" in target:
-            raise ValueError(
-                "โมเดลนี้เป็น symlink ไปยัง Ollama blob (/var/lib/ollama) — "
-                "ไม่ลบอัตโนมัติเพื่อความปลอดภัย"
-            )
+    if bool(entry.get("is_symlink")) or (bool(link_path) and os.path.islink(link_path)):
         raise ValueError(
-            "โมเดลนี้เป็น symlink — ระบบลบอัตโนมัติเฉพาะไฟล์ GGUF ปกติ "
+            "โมเดลนี้เป็น symlink — ระบบลบอัตโนมัติเฉพาะไฟล์ปกติ "
             "(ไม่ลบ symlink หรือไฟล์เป้าหมาย)"
         )
-    real = os.path.realpath(str(entry.get("path") or ""))
-    if not real or not os.path.isfile(real):
-        raise ValueError("ไม่พบไฟล์โมเดลบนดิสก์")
-    if os.path.isdir(real):
-        raise ValueError("พาธเป็นโฟลเดอร์ — ไม่ลบโฟลเดอร์แบบ recursive")
-    if not real.lower().endswith(".gguf"):
-        raise ValueError("ไฟล์โมเดลไม่ใช่ .gguf — ยกเลิก")
-    allowed = False
-    for root in MODEL_ROOTS:
-        root_real = os.path.realpath(root)
-        if real.startswith(root_real + os.sep):
-            allowed = True
-            break
-    if not allowed:
-        raise ValueError("พาธโมเดลอยู่นอกโฟลเดอร์โมเดลที่อนุญาต")
-    freed = os.path.getsize(real)
+    # Sharded GGUF set: remove every existing part together.
+    if entry.get("sharded"):
+        part_paths = [
+            str(p.get("link_path") or p.get("path") or "")
+            for p in (entry.get("shard_parts") or [])
+            if isinstance(p, dict) and p.get("exists")
+        ]
+        if not part_paths:
+            part_paths = [str(entry.get("path") or "")]
+        verified = []
+        for pp in part_paths:
+            if os.path.islink(pp):
+                raise ValueError("ชุดไฟล์แบบแบ่งส่วนมี symlink — ไม่ลบอัตโนมัติ")
+            real, size = _safe_delete_file(pp, (".gguf",), "โมเดล")
+            verified.append((real, size))
+        freed = sum(size for _real, size in verified)
+        removed = []
+        for real, _size in verified:
+            os.remove(real)
+            removed.append(real)
+        try:
+            cfg_path = model_config_path(model_key)
+            if os.path.isfile(cfg_path):
+                os.remove(cfg_path)
+        except Exception:
+            pass
+        sync = resync_llama_swap(reason=f"delete:{model_key}")
+        return {
+            "ok": True,
+            "model": model_key,
+            "path": removed[0] if removed else "",
+            "paths": removed,
+            "parts_removed": len(removed),
+            "freed_bytes": freed,
+            "freed_gb": round(freed / (1024 ** 3), 2),
+            "resync": sync,
+        }
+    real_path = str(entry.get("path") or "")
+    allowed_exts = (".strata",) if str(entry.get("type") or "") == "strata-file" else (".gguf",)
+    real, freed = _safe_delete_file(real_path, allowed_exts, "โมเดล")
     os.remove(real)
     try:
         cfg_path = model_config_path(model_key)
@@ -2999,6 +3098,59 @@ def delete_model(model_key: str):
     return {
         "ok": True,
         "model": model_key,
+        "path": real,
+        "freed_bytes": freed,
+        "freed_gb": round(freed / (1024 ** 3), 2),
+        "resync": sync,
+    }
+
+
+def delete_auxiliary_file(body: dict):
+    """Delete one hidden PLE/MTP companion file selected from management UI."""
+    data = body if isinstance(body, dict) else {}
+    ref = str(
+        data.get("path")
+        or data.get("link_path")
+        or data.get("filename")
+        or data.get("rel_path")
+        or ""
+    ).strip()
+    kind_req = str(data.get("type") or "").strip().lower()
+    if not ref:
+        raise ValueError("path is required")
+    reg = load_registry()
+    ref_base = os.path.basename(ref.replace("\\", "/"))
+    cands = []
+    for a in reg.get("auxiliary") or []:
+        if not isinstance(a, dict):
+            continue
+        if kind_req and str(a.get("type") or "") != kind_req:
+            continue
+        cands.append(a)
+    # Prefer exact path/rel matches. Only fall back to a bare filename when
+    # it uniquely identifies one registered companion file.
+    match = None
+    for a in cands:
+        if ref in (a.get("path"), a.get("link_path"), a.get("rel_path")):
+            match = a
+            break
+    if match is None:
+        by_name = [a for a in cands if ref_base == a.get("filename")]
+        if len(by_name) == 1:
+            match = by_name[0]
+    if not match:
+        raise ValueError("ไม่พบไฟล์ PLE/MTP นี้ใน registry — กด Resync ก่อน")
+    if match.get("is_symlink") or os.path.islink(str(match.get("link_path") or "")):
+        raise ValueError("ไฟล์ PLE/MTP เป็น symlink — ไม่ลบอัตโนมัติ")
+    if not is_auxiliary_filename(str(match.get("filename") or "")):
+        raise ValueError("ไฟล์ไม่ใช่ PLE/MTP — ยกเลิก")
+    real, freed = _safe_delete_file(str(match.get("path") or ""), (".gguf",), "PLE/MTP")
+    os.remove(real)
+    sync = resync_llama_swap(reason=f"delete-aux:{match.get('filename')}")
+    return {
+        "ok": True,
+        "type": match.get("type"),
+        "filename": match.get("filename"),
         "path": real,
         "freed_bytes": freed,
         "freed_gb": round(freed / (1024 ** 3), 2),
@@ -3456,6 +3608,65 @@ def restore_config_zip(raw: bytes):
 # --------------------------------------------------------------------------
 # Hugging Face search / download manager
 # --------------------------------------------------------------------------
+MODEL_DOWNLOAD_EXTS = (".gguf", ".strata")
+SHARD_NAME_RE = re.compile(
+    r"^(?P<prefix>.+)-(?P<part>\d{5})-of-(?P<count>\d{5})(?P<ext>\.[A-Za-z0-9._-]+)$",
+    re.I,
+)
+AUX_TOKEN_RE = re.compile(r"(?:^|[-_.])(ple|mtp)(?=[-_.]|$)", re.I)
+
+
+def is_auxiliary_filename(filename: str) -> bool:
+    stem = os.path.splitext(os.path.basename(str(filename or "")))[0]
+    return bool(AUX_TOKEN_RE.search(stem))
+
+
+def parse_shard_name(filename: str):
+    m = SHARD_NAME_RE.match(os.path.basename(str(filename or "")))
+    if not m:
+        return None
+    try:
+        part = int(m.group("part"))
+        count = int(m.group("count"))
+    except ValueError:
+        return None
+    if count < 2 or part < 1 or part > count:
+        return None
+    return {
+        "prefix": m.group("prefix"),
+        "part": part,
+        "count": count,
+        "ext": m.group("ext"),
+    }
+
+
+def shard_part_path(file_path: str, part: int, count: int, info: dict | None = None) -> str:
+    info = info or parse_shard_name(file_path)
+    if not info:
+        return file_path
+    dirname = os.path.dirname(file_path)
+    name = f"{info['prefix']}-{int(part):05d}-of-{int(count):05d}{info['ext']}"
+    return os.path.join(dirname, name) if dirname else name
+
+
+def normalize_download_url(url: str) -> str:
+    """Accept Hugging Face /blob/ URLs by normalizing them to /resolve/."""
+    raw = str(url or "").strip()
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("URL ต้องขึ้นต้น http:// หรือ https://")
+    host = (parsed.hostname or "").lower().replace("www.", "")
+    path = parsed.path
+    if host in ("huggingface.co", "hf.co"):
+        segments = path.split("/")
+        for i, seg in enumerate(segments):
+            if seg == "blob":
+                segments[i] = "resolve"
+                path = "/".join(segments)
+                break
+    return urlunparse(parsed._replace(path=path))
+
+
 def hf_get(path: str, params: dict | None = None, timeout: float = 30.0):
     url = HF_API + path
     if params:
@@ -3558,27 +3769,81 @@ def hf_search(query: str, limit: int = 20, kind: str = "model"):
     return out[: max(1, min(50, int(limit)))]
 
 
-def hf_repo_files(repo: str, kind: str = "model"):
-    kind = "checkpoint" if kind == "checkpoint" else "model"
+def _hf_tree_files(repo: str, timeout: float = 40.0) -> list[dict]:
     repo = (repo or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+", repo):
         raise ValueError("repo ต้องอยู่ในรูป user/name")
     params = {"recursive": "true"}
     code, data = hf_get(
-        "/models/" + quote(repo, safe="/") + "/tree/main", params, timeout=40
+        "/models/" + quote(repo, safe="/") + "/tree/main", params, timeout=timeout
     )
     if code != 200 or not isinstance(data, list):
         raise RuntimeError((data or {}).get("error") or f"HF HTTP {code}")
+    return [item for item in data if isinstance(item, dict) and item.get("type") == "file"]
+
+
+def _hf_discover_shard_files(repo: str, file: str) -> list[dict]:
+    """Return every sibling part for a sharded GGUF path (and metadata)."""
+    info = parse_shard_name(file)
+    if not info or info["ext"].lower() != ".gguf":
+        return [{"path": file, "size": 0}]
+    expected = {}
+    for idx in range(1, info["count"] + 1):
+        name = shard_part_path("", idx, info["count"], info)
+        expected[name] = idx
+    try:
+        tree = _hf_tree_files(repo)
+    except Exception:
+        tree = []
+    by_path = {str(item.get("path") or ""): item for item in tree}
+    # Match by exact expected sibling path first.
+    if by_path:
+        found = {}
+        for idx in range(1, info["count"] + 1):
+            pth = shard_part_path(file, idx, info["count"], info)
+            item = by_path.get(pth)
+            if item is not None:
+                found[idx] = {
+                    "path": pth,
+                    "size": int(item.get("size") or 0),
+                }
+        if info["part"] in found:
+            return [found[i] for i in sorted(found)]
+    # Fallback: construct the deterministic sibling names.
+    return [
+        {"path": shard_part_path(file, idx, info["count"], info), "size": 0}
+        for idx in range(1, info["count"] + 1)
+    ]
+
+
+def hf_repo_files(repo: str, kind: str = "model"):
+    kind = "checkpoint" if kind == "checkpoint" else "model"
+    repo = (repo or "").strip()
+    tree = _hf_tree_files(repo)
     files = []
     gpu_list = gpu_info()
     gpu = gpu_list[0] if gpu_list else {}
-    for item in data:
-        if not isinstance(item, dict) or item.get("type") != "file":
-            continue
+    shard_groups: dict[tuple, dict] = {}
+    for item in tree:
         path = str(item.get("path") or "")
         name = path.rsplit("/", 1)[-1]
         size = int(item.get("size") or 0)
-        if size < 1_000_000:
+        low_name = name.lower()
+        # Small real-world GGUF files are often metadata/tokenizers; still
+        # keep .strata and sharded GGUF parts regardless of advertised size.
+        if (
+            size < 1_000_000
+            and not (
+                kind != "checkpoint"
+                and (
+                    low_name.endswith(".strata")
+                    or (
+                        low_name.endswith(".gguf")
+                        and parse_shard_name(name) is not None
+                    )
+                )
+            )
+        ):
             continue
         if kind == "checkpoint":
             # ComfyUI CheckpointLoaderSimple needs one self-contained file at
@@ -3592,14 +3857,50 @@ def hf_repo_files(repo: str, kind: str = "model"):
             )
             fit, fit_label, fit_class = hf_fit(size, gpu)
             recommended = size <= 8 * 1024 ** 3
-            split = False
-        else:
-            if not path.lower().endswith(".gguf"):
+            files.append(
+                {
+                    "path": path,
+                    "name": name,
+                    "size": size,
+                    "gb": round(size / (1024 ** 3), 2),
+                    "quant": quant,
+                    "recommended": recommended,
+                    "split": False,
+                    "shard_count": 1,
+                    "shard_parts": [path],
+                    "shard_missing": [],
+                    "shard_complete": True,
+                    "fit": fit,
+                    "fit_label": fit_label,
+                    "fit_class": fit_class,
+                }
+            )
+            continue
+        low = path.lower()
+        if not (low.endswith(".gguf") or low.endswith(".strata")):
+            continue
+        if low.endswith(".gguf"):
+            sinfo = parse_shard_name(name)
+            if sinfo and sinfo["ext"].lower() == ".gguf":
+                dirname = path.rsplit("/", 1)[0] if "/" in path else ""
+                gkey = (dirname, sinfo["prefix"], sinfo["count"], sinfo["ext"])
+                g = shard_groups.setdefault(
+                    gkey,
+                    {
+                        "dirname": dirname,
+                        "prefix": sinfo["prefix"],
+                        "count": sinfo["count"],
+                        "ext": sinfo["ext"],
+                        "parts": {},
+                    },
+                )
+                g["parts"][sinfo["part"]] = {"path": path, "size": size}
                 continue
-            fit, fit_label, fit_class = hf_fit(size, gpu)
-            split = bool(re.search(r"-\d{5}-of-\d{5}\.gguf$", name, re.I))
-            quant = _hf_quant(path)
-            recommended = quant == "Q4_K_M"
+        quant = _hf_quant(path) if low.endswith(".gguf") else "STRATA"
+        if low.endswith(".gguf") and not quant:
+            quant = "GGUF"
+        fit, fit_label, fit_class = hf_fit(size, gpu)
+        recommended = quant == "Q4_K_M"
         files.append(
             {
                 "path": path,
@@ -3608,7 +3909,51 @@ def hf_repo_files(repo: str, kind: str = "model"):
                 "gb": round(size / (1024 ** 3), 2),
                 "quant": quant,
                 "recommended": recommended,
-                "split": split,
+                "split": False,
+                "shard_count": 1,
+                "shard_parts": [path],
+                "shard_missing": [],
+                "shard_complete": True,
+                "fit": fit,
+                "fit_label": fit_label,
+                "fit_class": fit_class,
+            }
+        )
+    for g in shard_groups.values():
+        count = int(g["count"])
+        dirname = g["dirname"]
+        prefix = g["prefix"]
+        ext = g["ext"]
+        parts = []
+        missing = []
+        for idx in range(1, count + 1):
+            pname = f"{prefix}-{idx:05d}-of-{count:05d}{ext}"
+            ppath = f"{dirname}/{pname}" if dirname else pname
+            part = g["parts"].get(idx)
+            if part is not None:
+                parts.append(part["path"])
+            else:
+                missing.append(ppath)
+        if not parts:
+            continue
+        total = sum(int(g["parts"][i]["size"]) for i in g["parts"])
+        first_path = parts[0]
+        synth = f"{prefix}{ext}"
+        quant = _hf_quant(synth) or "GGUF"
+        fit, fit_label, fit_class = hf_fit(total, gpu)
+        files.append(
+            {
+                "path": first_path,
+                "name": first_path.rsplit("/", 1)[-1],
+                "size": total,
+                "gb": round(total / (1024 ** 3), 2),
+                "quant": quant,
+                "recommended": quant == "Q4_K_M",
+                "split": True,
+                "shard_count": count,
+                "shard_parts": parts,
+                "shard_missing": missing,
+                "shard_complete": not missing,
                 "fit": fit,
                 "fit_label": fit_label,
                 "fit_class": fit_class,
@@ -3738,256 +4083,330 @@ def _hf_download_worker(job_id: str, repo: str, file: str, gen: int = 0):
                 _hf_update(job_id, status="paused")
                 _hf_save_jobs()
             return
-        dest_dir, final_path, root_real = _job_dest(
-            job.get("kind") or "model", repo, file
-        )
-        os.makedirs(dest_dir, exist_ok=True)
-        os.makedirs(os.path.dirname(final_path), exist_ok=True)
-        if not os.path.realpath(final_path).startswith(root_real + os.sep):
-            raise ValueError("unsafe destination path")
-        part_path = final_path + ".part"
-        if os.path.isfile(final_path) and os.path.getsize(final_path) > 0:
-            fsize = os.path.getsize(final_path)
-            _hf_update(
-                job_id,
-                status="completed",
-                downloaded_bytes=fsize,
-                total_bytes=fsize,
-                progress_pct=100.0,
-                path=final_path,
-                finished_at=time.time(),
+        kind = job.get("kind") or "model"
+        raw_parts = job.get("parts")
+        if not isinstance(raw_parts, list) or not raw_parts:
+            raw_parts = [{"file": file, "url": job.get("url") or "", "size": 0}]
+        parts = []
+        for rp in raw_parts:
+            if not isinstance(rp, dict):
+                continue
+            pfile = str(rp.get("file") or file)
+            purl = str(rp.get("url") or "")
+            if not purl:
+                purl = job.get("url") or (
+                    f"{HF_HOST}/{quote(repo, safe='/')}/resolve/main/"
+                    f"{quote(pfile, safe='/')}?download=true"
+                )
+            parts.append(
+                {
+                    "file": pfile,
+                    "url": purl,
+                    "size": int(rp.get("size") or 0),
+                }
             )
-            _hf_save_jobs()
-            if (job.get("kind") or "model") == "model" and str(final_path).lower().endswith(".gguf"):
-                threading.Thread(
-                    target=_resync_after_download,
-                    daemon=True,
-                ).start()
-            return
-        # Free-space guard before any network/disk write (unknown size: margin).
-        core.download_space_check(
-            part_path, needed_bytes=0, margin_bytes=DOWNLOAD_SPACE_MARGIN
-        )
-        url = job.get("url") or (
-            f"{HF_HOST}/{quote(repo, safe='/')}/resolve/main/"
-            f"{quote(file, safe='/')}?download=true"
-        )
-        max_attempts = DOWNLOAD_MAX_RETRIES + 1
+        if not parts:
+            raise RuntimeError("download job has no files")
+        part_ctx = []
+        for p in parts:
+            dest_dir, final_path, root_real = _job_dest(kind, repo, p["file"])
+            if not os.path.realpath(final_path).startswith(root_real + os.sep):
+                raise ValueError("unsafe destination path")
+            part_ctx.append(
+                {
+                    "dest_dir": dest_dir,
+                    "final_path": final_path,
+                    "root_real": root_real,
+                    "part_path": final_path + ".part",
+                }
+            )
+        part_states = []
+        for p, ctx in zip(parts, part_ctx):
+            final_path = ctx["final_path"]
+            exists = os.path.isfile(final_path) and os.path.getsize(final_path) > 0
+            fsize = os.path.getsize(final_path) if exists else 0
+            part_states.append(
+                {
+                    "file": p["file"],
+                    "url": p["url"],
+                    "size": p["size"] or fsize,
+                    "downloaded_bytes": fsize,
+                    "status": "completed" if exists else "pending",
+                    "path": final_path if exists else None,
+                }
+            )
+        total_parts = len(parts)
+        base_done = 0
+        base_total = 0
+        completed_parts = 0
+        first_final_path = None
+        has_model_file = False
         attempts = 0
-        completed = False
-        last_exc: Exception | None = None
+        for p, ctx, state in zip(parts, part_ctx, part_states):
+            final_path = ctx["final_path"]
+            if str(final_path).lower().endswith(MODEL_DOWNLOAD_EXTS):
+                has_model_file = True
+            if first_final_path is None:
+                first_final_path = final_path
+            if state["status"] == "completed":
+                fsize = int(state["downloaded_bytes"] or 0)
+                base_done += fsize
+                base_total += fsize
+                completed_parts += 1
+                continue
+            dest_dir = ctx["dest_dir"]
+            part_path = ctx["part_path"]
+            os.makedirs(dest_dir, exist_ok=True)
+            os.makedirs(os.path.dirname(final_path), exist_ok=True)
+            purl = p["url"]
+            max_attempts = DOWNLOAD_MAX_RETRIES + 1
+            attempts = 0
+            part_done = False
+            last_exc: Exception | None = None
+            part_total_hint = int(p.get("size") or 0)
 
-        def _check_stop() -> bool:
-            """Return True when this worker must stop (paused/canceled/stale)."""
-            if _hf_gen.get(job_id) != gen:
-                return True
-            if (event is not None and event.is_set()) or _hf_is_paused(job_id):
-                if _hf_gen.get(job_id) == gen:
-                    _hf_update(job_id, status="paused", speed_bps=0, eta=None)
-                    _hf_save_jobs()
-                return True
-            return False
+            def _check_stop() -> bool:
+                """Return True when this worker must stop (paused/canceled/stale)."""
+                if _hf_gen.get(job_id) != gen:
+                    return True
+                if (event is not None and event.is_set()) or _hf_is_paused(job_id):
+                    if _hf_gen.get(job_id) == gen:
+                        _hf_update(job_id, status="paused", speed_bps=0, eta=None)
+                        _hf_save_jobs()
+                    return True
+                return False
 
-        while attempts < max_attempts and not completed:
-            if _check_stop():
-                return
-            attempts += 1
-            _hf_update(
-                job_id,
-                status="downloading",
-                attempts=attempts,
-                retries=max(0, attempts - 1),
-                error=None,
-            )
-            try:
-                pos = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
-                headers = {"User-Agent": HF_UA, "Accept-Encoding": "identity"}
-                if pos > 0:
-                    headers["Range"] = f"bytes={pos}-"
-                req = Request(url, headers=headers)
-                resp = None
-                try:
-                    resp = urlopen(req, timeout=120)
-                except HTTPError as he:
-                    if he.code == 416 and pos > 0:
-                        cr = (he.headers.get("Content-Range") if he.headers else "") or ""
-                        m = re.search(r"/(\d+)\s*$", cr)
-                        if m and int(m.group(1)) == pos:
-                            # .part already contains the complete remote file
-                            total = pos
-                            os.replace(part_path, final_path)
-                            completed = True
-                        else:
-                            # stale / oversized .part -> restart cleanly
-                            try:
-                                os.remove(part_path)
-                            except OSError:
-                                pass
-                            raise ConnectionError(
-                                "HTTP 416 partial file reset; restarting from 0"
-                            )
-                    else:
-                        raise
-                if completed:
-                    break
-                with resp:
-                    status = resp.status
-                    if status not in (200, 206):
-                        raise RuntimeError(f"HTTP {status}")
-                    clen = int(resp.headers.get("Content-Length") or 0) or 0
-                    crange = resp.headers.get("Content-Range") or ""
-                    total = 0
-                    mode = "ab" if (pos > 0 and status == 206) else "wb"
-                    if status == 206:
-                        m = re.search(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", crange)
-                        if m:
-                            start = int(m.group(1))
-                            if start != pos:
-                                if start == 0:
-                                    pos = 0
-                                    mode = "wb"
-                                else:
-                                    raise RuntimeError(
-                                        f"unexpected Content-Range start {start} (local {pos})"
-                                    )
-                            total = int(m.group(3)) if m.group(3) != "*" else pos + clen
-                        else:
-                            total = pos + clen
-                    else:
-                        if pos > 0:
-                            # server ignored Range -> rewrite .part from zero
-                            log_event(
-                                "model",
-                                f"download {job_id}: server ignored Range (HTTP 200); restarting from 0",
-                            )
-                            pos = 0
-                            mode = "wb"
-                        total = clen
-                    if total:
-                        core.download_space_check(
-                            part_path,
-                            needed_bytes=total,
-                            part_bytes=pos,
-                            margin_bytes=DOWNLOAD_SPACE_MARGIN,
-                        )
-                    resumed = pos > 0
-                    _hf_update(
-                        job_id,
-                        status="downloading",
-                        total_bytes=total or 0,
-                        downloaded_bytes=pos,
-                        progress_pct=_download_progress(pos, total),
-                        path=final_path,
-                        resumed=resumed,
-                    )
-                    start = time.time()
-                    last_save = 0.0
-                    last_bytes = pos
-                    last_t = start
-                    speed = 0.0
-                    with open(part_path, mode) as f:
-                        while True:
-                            if _check_stop():
-                                return
-                            chunk = resp.read(1024 * 1024)
-                            if not chunk:
-                                break
-                            f.write(chunk)
-                            pos += len(chunk)
-                            now = time.time()
-                            dt = now - last_t
-                            if dt >= 0.4:
-                                inst = (pos - last_bytes) / dt
-                                speed = inst if speed == 0 else (speed * 0.7 + inst * 0.3)
-                                last_bytes = pos
-                                last_t = now
-                                eta = (
-                                    int((total - pos) / speed)
-                                    if speed > 1 and total > pos
-                                    else (0 if total and pos >= total else None)
-                                )
-                                _hf_update(
-                                    job_id,
-                                    downloaded_bytes=pos,
-                                    speed_bps=round(speed, 2),
-                                    eta=eta,
-                                    progress_pct=_download_progress(pos, total),
-                                    total_bytes=total or pos,
-                                )
-                                if now - last_save >= 2:
-                                    _hf_save_jobs()
-                                    last_save = now
-                    if total and pos < total:
-                        # connection closed early without an exception
-                        raise ConnectionError(
-                            f"incomplete transfer: {pos}/{total} bytes"
-                        )
-                    if total and pos > total:
-                        raise RuntimeError(
-                            f"size mismatch: wrote {pos} bytes, expected {total}"
-                        )
-                    os.replace(part_path, final_path)
-                    completed = True
-            except Exception as e:
-                if not core.is_retryable_error(e):
-                    raise
-                last_exc = e
-                if attempts >= max_attempts:
-                    raise
-                delay = min(
-                    DOWNLOAD_RETRY_MAX_SEC,
-                    DOWNLOAD_RETRY_BASE_SEC * (2 ** (attempts - 1)),
-                )
-                log_event(
-                    "model",
-                    f"download {job_id} attempt {attempts}/{max_attempts} failed: "
-                    f"{str(e)[:200]}; retry in {delay:.1f}s",
-                    "WARNING",
-                )
+            while attempts < max_attempts and not part_done:
+                if _check_stop():
+                    return
+                attempts += 1
                 _hf_update(
                     job_id,
-                    status="retrying",
-                    error=str(e)[:300],
+                    status="downloading",
+                    attempts=attempts,
                     retries=max(0, attempts - 1),
-                    speed_bps=0,
-                    eta=None,
-                    progress_pct=_download_progress(
-                        os.path.getsize(part_path) if os.path.isfile(part_path) else 0,
-                        int(job.get("total_bytes") or 0),
-                    ),
+                    error=None,
+                    current_part=completed_parts + 1,
+                    part_count=total_parts,
+                    completed_parts=completed_parts,
+                    parts=part_states,
                 )
-                _hf_save_jobs()
-                deadline = time.time() + delay
-                while time.time() < deadline:
-                    if _check_stop():
-                        return
-                    time.sleep(0.2)
-
-        if not completed:
-            raise RuntimeError(
-                f"download failed after {attempts} attempts: {last_exc}"
+                try:
+                    pos = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+                    headers = {"User-Agent": HF_UA, "Accept-Encoding": "identity"}
+                    if pos > 0:
+                        headers["Range"] = f"bytes={pos}-"
+                    req = Request(purl, headers=headers)
+                    resp = None
+                    try:
+                        resp = urlopen(req, timeout=120)
+                    except HTTPError as he:
+                        if he.code == 416 and pos > 0:
+                            cr = (he.headers.get("Content-Range") if he.headers else "") or ""
+                            m = re.search(r"/(\d+)\s*$", cr)
+                            if m and int(m.group(1)) == pos:
+                                total = pos
+                                os.replace(part_path, final_path)
+                                part_done = True
+                            else:
+                                try:
+                                    os.remove(part_path)
+                                except OSError:
+                                    pass
+                                raise ConnectionError(
+                                    "HTTP 416 partial file reset; restarting from 0"
+                                )
+                        else:
+                            raise
+                    if part_done:
+                        break
+                    with resp:
+                        status = resp.status
+                        if status not in (200, 206):
+                            raise RuntimeError(f"HTTP {status}")
+                        clen = int(resp.headers.get("Content-Length") or 0) or 0
+                        crange = resp.headers.get("Content-Range") or ""
+                        total = 0
+                        mode = "ab" if (pos > 0 and status == 206) else "wb"
+                        if status == 206:
+                            m = re.search(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", crange)
+                            if m:
+                                start = int(m.group(1))
+                                if start != pos:
+                                    if start == 0:
+                                        pos = 0
+                                        mode = "wb"
+                                    else:
+                                        raise RuntimeError(
+                                            f"unexpected Content-Range start {start} (local {pos})"
+                                        )
+                                total = int(m.group(3)) if m.group(3) != "*" else pos + clen
+                            else:
+                                total = pos + clen
+                        else:
+                            if pos > 0:
+                                log_event(
+                                    "model",
+                                    f"download {job_id}: server ignored Range (HTTP 200); restarting from 0",
+                                )
+                                pos = 0
+                                mode = "wb"
+                            total = clen
+                        if total:
+                            core.download_space_check(
+                                part_path,
+                                needed_bytes=total,
+                                part_bytes=pos,
+                                margin_bytes=DOWNLOAD_SPACE_MARGIN,
+                            )
+                        resumed = pos > 0
+                        total_now = base_total + (total or part_total_hint or 0)
+                        _hf_update(
+                            job_id,
+                            status="downloading",
+                            total_bytes=total_now,
+                            downloaded_bytes=base_done + pos,
+                            progress_pct=_download_progress(base_done + pos, total_now),
+                            path=first_final_path or final_path,
+                            resumed=resumed,
+                            current_part=completed_parts + 1,
+                            part_count=total_parts,
+                            completed_parts=completed_parts,
+                            parts=part_states,
+                        )
+                        start_t = time.time()
+                        last_save = 0.0
+                        last_bytes = pos
+                        last_t = start_t
+                        speed = 0.0
+                        with open(part_path, mode) as f:
+                            while True:
+                                if _check_stop():
+                                    return
+                                chunk = resp.read(1024 * 1024)
+                                if not chunk:
+                                    break
+                                f.write(chunk)
+                                pos += len(chunk)
+                                now = time.time()
+                                dt = now - last_t
+                                if dt >= 0.4:
+                                    inst = (pos - last_bytes) / dt
+                                    speed = inst if speed == 0 else (speed * 0.7 + inst * 0.3)
+                                    last_bytes = pos
+                                    last_t = now
+                                    total_now = base_total + (total or pos)
+                                    eta = (
+                                        int((total - pos) / speed)
+                                        if speed > 1 and total > pos
+                                        else (0 if total and pos >= total else None)
+                                    )
+                                    _hf_update(
+                                        job_id,
+                                        downloaded_bytes=base_done + pos,
+                                        speed_bps=round(speed, 2),
+                                        eta=eta,
+                                        progress_pct=_download_progress(base_done + pos, total_now),
+                                        total_bytes=total_now,
+                                    )
+                                    if now - last_save >= 2:
+                                        _hf_save_jobs()
+                                        last_save = now
+                        if total and pos < total:
+                            raise ConnectionError(
+                                f"incomplete transfer: {pos}/{total} bytes"
+                            )
+                        if total and pos > total:
+                            raise RuntimeError(
+                                f"size mismatch: wrote {pos} bytes, expected {total}"
+                            )
+                        os.replace(part_path, final_path)
+                        part_done = True
+                except Exception as e:
+                    if not core.is_retryable_error(e):
+                        raise
+                    last_exc = e
+                    if attempts >= max_attempts:
+                        raise
+                    delay = min(
+                        DOWNLOAD_RETRY_MAX_SEC,
+                        DOWNLOAD_RETRY_BASE_SEC * (2 ** (attempts - 1)),
+                    )
+                    log_event(
+                        "model",
+                        f"download {job_id} part {completed_parts + 1}/{total_parts} "
+                        f"attempt {attempts}/{max_attempts} failed: {str(e)[:200]}; retry in {delay:.1f}s",
+                        "WARNING",
+                    )
+                    _hf_update(
+                        job_id,
+                        status="retrying",
+                        error=str(e)[:300],
+                        retries=max(0, attempts - 1),
+                        speed_bps=0,
+                        eta=None,
+                        current_part=completed_parts + 1,
+                        part_count=total_parts,
+                        completed_parts=completed_parts,
+                        parts=part_states,
+                        progress_pct=_download_progress(
+                            base_done + (os.path.getsize(part_path) if os.path.isfile(part_path) else 0),
+                            base_total + part_total_hint,
+                        ),
+                    )
+                    _hf_save_jobs()
+                    deadline = time.time() + delay
+                    while time.time() < deadline:
+                        if _check_stop():
+                            return
+                        time.sleep(0.2)
+            if not part_done:
+                raise RuntimeError(
+                    f"download failed after {attempts} attempts: {last_exc}"
+                )
+            fsize = os.path.getsize(final_path)
+            base_done += fsize
+            base_total += fsize
+            completed_parts += 1
+            state["size"] = fsize
+            state["downloaded_bytes"] = fsize
+            state["status"] = "completed"
+            state["path"] = final_path
+            _hf_update(
+                job_id,
+                completed_parts=completed_parts,
+                part_count=total_parts,
+                parts=part_states,
+                path=first_final_path or final_path,
+                progress_pct=100.0 if completed_parts >= total_parts else _download_progress(base_done, base_total),
             )
-        final_size = os.path.getsize(final_path)
+            _hf_save_jobs()
+
+        final_total = base_done
         _hf_update(
             job_id,
             status="completed",
-            downloaded_bytes=final_size,
-            total_bytes=final_size,
+            downloaded_bytes=final_total,
+            total_bytes=final_total,
             progress_pct=100.0,
             speed_bps=0,
             eta=0,
-            path=final_path,
+            path=first_final_path,
+            current_part=total_parts,
+            part_count=total_parts,
+            completed_parts=total_parts,
+            parts=part_states,
             error=None,
-            attempts=attempts,
-            retries=max(0, attempts - 1),
+            attempts=attempts if total_parts == 1 else int(job.get("attempts") or 0),
+            retries=max(0, (attempts if total_parts == 1 else int(job.get("retries") or 0)) - 1),
             finished_at=time.time(),
         )
         _hf_save_jobs()
         log_event(
             "model",
-            f"download completed job={job_id} file={file} bytes={final_size} attempts={attempts}",
+            f"download completed job={job_id} file={file} parts={total_parts} bytes={final_total}",
         )
-        if (job.get("kind") or "model") == "model" and str(final_path).lower().endswith(".gguf"):
+        if (job.get("kind") or "model") == "model" and has_model_file:
             threading.Thread(
                 target=_resync_after_download,
                 daemon=True,
@@ -4016,6 +4435,138 @@ def _hf_is_paused(job_id: str) -> bool:
         return bool(job and job.get("status") in ("paused", "canceled"))
 
 
+def _hf_part_url(repo: str, file: str) -> str:
+    return (
+        f"{HF_HOST}/{quote(repo, safe='/')}/resolve/main/"
+        f"{quote(file, safe='/')}?download=true"
+    )
+
+
+def _hf_job_parts_for(repo: str, file: str, kind: str) -> tuple[list[dict], bool]:
+    if kind == "model" and parse_shard_name(file) and str(file).lower().endswith(".gguf"):
+        discovered = _hf_discover_shard_files(repo, file)
+        parts = [
+            {
+                "file": str(item.get("path") or ""),
+                "url": _hf_part_url(repo, str(item.get("path") or "")),
+                "size": int(item.get("size") or 0),
+            }
+            for item in discovered
+            if item.get("path")
+        ]
+        return (parts or [{"file": file, "url": _hf_part_url(repo, file), "size": 0}]), True
+    return [{"file": file, "url": _hf_part_url(repo, file), "size": 0}], False
+
+
+def _prep_job_parts(kind: str, repo: str, parts: list[dict]) -> tuple[list[dict], int, int, bool]:
+    states = []
+    total = 0
+    downloaded = 0
+    resumed = False
+    for p in parts:
+        fname = str(p.get("file") or "")
+        url = str(p.get("url") or "")
+        size_hint = int(p.get("size") or 0)
+        _dest_dir, final_path, _root_real = _job_dest(kind, repo, fname)
+        state = {
+            "file": fname,
+            "url": url,
+            "size": size_hint,
+            "downloaded_bytes": 0,
+            "status": "pending",
+            "path": None,
+        }
+        if os.path.isfile(final_path) and os.path.getsize(final_path) > 0:
+            fsize = os.path.getsize(final_path)
+            state.update(
+                {
+                    "size": fsize,
+                    "downloaded_bytes": fsize,
+                    "status": "completed",
+                    "path": final_path,
+                }
+            )
+            downloaded += fsize
+            total += fsize
+        else:
+            part_path = final_path + ".part"
+            if os.path.isfile(part_path):
+                psize = os.path.getsize(part_path)
+                state["downloaded_bytes"] = psize
+                downloaded += psize
+                resumed = True
+            total += size_hint
+        states.append(state)
+    return states, total, downloaded, resumed
+
+
+def _job_files_present(kind: str, repo: str, job: dict) -> bool:
+    parts = job.get("parts")
+    if isinstance(parts, list) and parts:
+        names = [str(p.get("file") or "") for p in parts if isinstance(p, dict)]
+    else:
+        names = [str(job.get("file") or "")]
+    if not names:
+        return False
+    for fname in names:
+        _dest_dir, final_path, _root_real = _job_dest(kind, repo, fname)
+        if not (os.path.isfile(final_path) and os.path.getsize(final_path) > 0):
+            return False
+    return True
+
+
+def _same_hf_shard_job(j: dict, repo: str, file: str, kind: str) -> bool:
+    if j.get("repo") != repo or (j.get("kind") or "model") != kind:
+        return False
+    if j.get("file") == file:
+        return True
+    a = parse_shard_name(str(j.get("file") or ""))
+    b = parse_shard_name(file)
+    if not a or not b:
+        return False
+    return (
+        a["prefix"] == b["prefix"]
+        and a["count"] == b["count"]
+        and a["ext"].lower() == b["ext"].lower()
+        and os.path.dirname(str(j.get("file") or "")) == os.path.dirname(file)
+    )
+
+
+def _reset_job_for_restart(job: dict) -> None:
+    job["status"] = "queued"
+    job["downloaded_bytes"] = 0
+    job["total_bytes"] = 0
+    job["speed_bps"] = 0
+    job["eta"] = None
+    job["error"] = None
+    job["path"] = None
+    job["finished_at"] = None
+    job["progress_pct"] = 0.0
+    job["attempts"] = 0
+    job["retries"] = 0
+    job["resumed"] = False
+    job["current_part"] = 0
+    job["completed_parts"] = 0
+    if isinstance(job.get("parts"), list):
+        for p in job["parts"]:
+            if isinstance(p, dict):
+                p["downloaded_bytes"] = 0
+                p["status"] = "pending"
+                p["path"] = None
+    job["updated_at"] = time.time()
+
+
+def _start_hf_job_worker(job_id: str, repo: str, file: str):
+    _hf_cancel[job_id] = threading.Event()
+    gen = _hf_gen[job_id] = _hf_gen.get(job_id, 0) + 1
+    _hf_save_jobs()
+    threading.Thread(
+        target=_hf_download_worker,
+        args=(job_id, repo, file, gen),
+        daemon=True,
+    ).start()
+
+
 def hf_start_download(repo: str, file: str, kind: str = "model"):
     kind = (kind or "model").strip().lower()
     if kind not in COMPONENT_KINDS and kind != "model":
@@ -4037,18 +4588,14 @@ def hf_start_download(repo: str, file: str, kind: str = "model"):
             raise ValueError("ไฟล์แบบแบ่งส่วน (sharded) ยังไม่รองรับ — เลือกไฟล์เดียว")
         file = name
     else:
-        if not file.lower().endswith(".gguf"):
-            raise ValueError("ต้องเป็นไฟล์ .gguf และ path ปลอดภัย")
-        if re.search(r"-\d{5}-of-\d{5}\.gguf$", file, re.I):
-            raise ValueError("ไฟล์แบบแบ่งส่วน (split GGUF) ยังไม่รองรับ — เลือกไฟล์เดียว")
+        if not file.lower().endswith(MODEL_DOWNLOAD_EXTS):
+            raise ValueError("ต้องเป็นไฟล์ .gguf หรือ .strata และ path ปลอดภัย")
+    parts, sharded = _hf_job_parts_for(repo, file, kind)
+    part_states, total_bytes, downloaded_bytes, resumed = _prep_job_parts(kind, repo, parts)
     existing = None
     with _hf_jobs_lock:
         for j in _hf_jobs.values():
-            if (
-                j.get("repo") == repo
-                and j.get("file") == file
-                and (j.get("kind") or "model") == kind
-            ):
+            if _same_hf_shard_job(j, repo, file, kind):
                 existing = j
                 break
     if existing is not None:
@@ -4056,7 +4603,6 @@ def hf_start_download(repo: str, file: str, kind: str = "model"):
         if status in ("queued", "downloading", "retrying"):
             return existing
         if status == "paused":
-            # resume: restart the worker with a fresh cancel event
             job_id = existing["job_id"]
             existing["status"] = "queued"
             existing["error"] = None
@@ -4064,43 +4610,15 @@ def hf_start_download(repo: str, file: str, kind: str = "model"):
             existing["eta"] = None
             existing["updated_at"] = time.time()
             item = dict(existing)
-            _hf_cancel[job_id] = threading.Event()
-            gen = _hf_gen[job_id] = _hf_gen.get(job_id, 0) + 1
-            _hf_save_jobs()
-            threading.Thread(
-                target=_hf_download_worker,
-                args=(job_id, repo, file, gen),
-                daemon=True,
-            ).start()
+            _start_hf_job_worker(job_id, repo, existing.get("file") or file)
             return item
         if status == "completed":
-            path = existing.get("path")
-            if path and os.path.isfile(path):
+            if _job_files_present(kind, repo, existing):
                 return existing
-            # file was deleted/moved — restart this job from scratch
             job_id = existing["job_id"]
-            existing["status"] = "queued"
-            existing["downloaded_bytes"] = 0
-            existing["total_bytes"] = 0
-            existing["speed_bps"] = 0
-            existing["eta"] = None
-            existing["error"] = None
-            existing["path"] = None
-            existing["finished_at"] = None
-            existing["progress_pct"] = 0.0
-            existing["attempts"] = 0
-            existing["retries"] = 0
-            existing["resumed"] = False
-            existing["updated_at"] = time.time()
+            _reset_job_for_restart(existing)
             item = dict(existing)
-            _hf_cancel[job_id] = threading.Event()
-            gen = _hf_gen[job_id] = _hf_gen.get(job_id, 0) + 1
-            _hf_save_jobs()
-            threading.Thread(
-                target=_hf_download_worker,
-                args=(job_id, repo, file, gen),
-                daemon=True,
-            ).start()
+            _start_hf_job_worker(job_id, repo, existing.get("file") or file)
             return item
         # failed/canceled -> fall through and restart as a new job below
     job_id = "hf_" + secrets.token_hex(6)
@@ -4110,41 +4628,144 @@ def hf_start_download(repo: str, file: str, kind: str = "model"):
         "file": file,
         "kind": kind,
         "status": "queued",
-        "downloaded_bytes": 0,
-        "total_bytes": 0,
+        "downloaded_bytes": downloaded_bytes,
+        "total_bytes": total_bytes,
         "speed_bps": 0,
         "eta": None,
         "error": None,
         "started_at": time.time(),
         "updated_at": time.time(),
         "path": None,
-        "progress_pct": 0.0,
+        "progress_pct": _download_progress(downloaded_bytes, total_bytes),
         "attempts": 0,
         "retries": 0,
-        "resumed": False,
+        "resumed": resumed,
+        "parts": part_states,
+        "part_count": len(part_states),
+        "completed_parts": sum(1 for p in part_states if p.get("status") == "completed"),
+        "current_part": 1,
+        "sharded": sharded,
     }
-    # resume size
-    _, dest, _ = _job_dest(kind, repo, file)
-    part = dest + ".part"
-    if os.path.isfile(part):
-        job["downloaded_bytes"] = os.path.getsize(part)
-        job["resumed"] = True
     with _hf_jobs_lock:
         _hf_jobs[job_id] = job
-    _hf_cancel[job_id] = threading.Event()
-    gen = _hf_gen[job_id] = _hf_gen.get(job_id, 0) + 1
-    _hf_save_jobs()
-    t = threading.Thread(
-        target=_hf_download_worker,
-        args=(job_id, repo, file, gen),
-        daemon=True,
-    )
-    t.start()
+    _start_hf_job_worker(job_id, repo, file)
     return job
 
 
+def _probe_url(url: str) -> tuple[bool | None, int]:
+    """Probe a sibling URL: (exists, size). None means unknown/network error."""
+    for method, extra_headers in (
+        ("HEAD", {}),
+        ("GET", {"Range": "bytes=0-0"}),
+    ):
+        try:
+            headers = {"User-Agent": HF_UA, "Accept-Encoding": "identity"}
+            headers.update(extra_headers)
+            req = Request(url, method=method, headers=headers)
+            with urlopen(req, timeout=8) as r:
+                if r.status not in (200, 206):
+                    return None, 0
+                size = int(r.headers.get("Content-Length") or 0) or 0
+                if method == "GET":
+                    cr = r.headers.get("Content-Range") or ""
+                    m = re.search(r"/(\d+)", cr)
+                    if m:
+                        size = int(m.group(1))
+                    elif size <= 1:
+                        size = 0
+                return True, size
+        except HTTPError as he:
+            if he.code in (404, 410):
+                return False, 0
+            if he.code in (403, 405) and method == "HEAD":
+                continue
+            return None, 0
+        except Exception:
+            if method == "HEAD":
+                continue
+            return None, 0
+    return None, 0
+
+
+def _url_shard_parts(url: str) -> tuple[list[dict], bool]:
+    parsed = urlparse(url)
+    raw_name = os.path.basename(unquote(parsed.path))
+    info = parse_shard_name(raw_name)
+    if not info or info["ext"].lower() != ".gguf":
+        return [{"file": raw_name.replace("/", "_"), "url": url, "size": 0}], False
+    host = (parsed.hostname or "").lower().replace("www.", "")
+    segments = [unquote(x) for x in parsed.path.split("/") if x]
+    dir_path = parsed.path.rsplit("/", 1)[0] if "/" in parsed.path else ""
+    hf_repo = ""
+    hf_file = ""
+    if host in ("huggingface.co", "hf.co") and len(segments) >= 5 and segments[2] in ("resolve", "blob"):
+        hf_repo = f"{segments[0]}/{segments[1]}"
+        hf_file = "/".join(segments[4:])
+    if hf_repo and hf_file:
+        discovered = _hf_discover_shard_files(hf_repo, hf_file)
+        parts = []
+        for item in discovered:
+            pfile = str(item.get("path") or "")
+            if not pfile:
+                continue
+            pname = pfile.rsplit("/", 1)[-1]
+            sibling_path = f"{dir_path}/{quote(pname)}" if dir_path else f"/{quote(pname)}"
+            sibling_url = urlunparse(parsed._replace(path=sibling_path))
+            parts.append(
+                {
+                    "file": pname.replace("/", "_"),
+                    "url": sibling_url,
+                    "size": int(item.get("size") or 0),
+                }
+            )
+        if parts:
+            return parts, True
+    # Generic HTTP: probe deterministic sibling names.
+    parts = []
+    count = int(info["count"])
+    for idx in range(1, count + 1):
+        name = shard_part_path(raw_name, idx, count, info)
+        sibling_path = f"{dir_path}/{quote(name)}" if dir_path else f"/{quote(name)}"
+        sibling_url = urlunparse(parsed._replace(path=sibling_path))
+        exists, size = _probe_url(sibling_url)
+        if exists is False:
+            continue
+        if idx == info["part"] and exists is None:
+            parts.append({"file": name, "url": sibling_url, "size": size})
+        elif exists is True:
+            parts.append({"file": name, "url": sibling_url, "size": size})
+    if not parts:
+        parts = [
+            {
+                "file": raw_name.replace("/", "_"),
+                "url": url,
+                "size": 0,
+            }
+        ]
+    return parts, True
+
+
+def _same_url_job(j: dict, url: str, kind: str) -> bool:
+    if (j.get("kind") or "model") != kind:
+        return False
+    if j.get("url") == url:
+        return True
+    a = urlparse(str(j.get("url") or ""))
+    b = urlparse(url)
+    an = parse_shard_name(os.path.basename(unquote(a.path)))
+    bn = parse_shard_name(os.path.basename(unquote(b.path)))
+    if not an or not bn:
+        return False
+    return (
+        (a.hostname or "") == (b.hostname or "")
+        and os.path.dirname(a.path) == os.path.dirname(b.path)
+        and an["prefix"] == bn["prefix"]
+        and an["count"] == bn["count"]
+    )
+
+
 def url_start_download(url: str, kind: str = "checkpoint"):
-    url = (url or "").strip()
+    url = normalize_download_url(url)
     kind = (kind or "").strip().lower()
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -4154,15 +4775,20 @@ def url_start_download(url: str, kind: str = "checkpoint"):
     raw_name = os.path.basename(unquote(parsed.path))
     if not raw_name:
         raise ValueError("URL ต้องชี้ไปที่ไฟล์โดยตรง (ลงท้ายด้วยชื่อไฟล์)")
-    exts = _comp_exts(kind) if kind in COMPONENT_KINDS else (".gguf",)
+    exts = _comp_exts(kind) if kind in COMPONENT_KINDS else MODEL_DOWNLOAD_EXTS
     if not raw_name.lower().endswith(exts):
         raise ValueError("ไฟล์ต้องลงท้ายด้วย %s" % " / ".join(exts))
-    if re.search(r"-\d{5}-of-\d{5}\.", raw_name, re.I):
+    if kind in COMPONENT_KINDS and re.search(r"-\d{5}-of-\d{5}\.", raw_name, re.I):
         raise ValueError("ไฟล์แบบแบ่งส่วน (sharded) ยังไม่รองรับ — เลือกไฟล์เดียว")
     file = raw_name.replace("/", "_")
+    if kind == "model":
+        parts, sharded = _url_shard_parts(url)
+    else:
+        parts, sharded = [{"file": file, "url": url, "size": 0}], False
+    part_states, total_bytes, downloaded_bytes, resumed = _prep_job_parts(kind, "", parts)
     with _hf_jobs_lock:
         for j in _hf_jobs.values():
-            if j.get("url") == url and (j.get("kind") or "model") == kind:
+            if _same_url_job(j, url, kind):
                 if j.get("status") in ("queued", "downloading", "retrying"):
                     return j
                 if j.get("status") == "paused":
@@ -4172,19 +4798,10 @@ def url_start_download(url: str, kind: str = "checkpoint"):
                     j["speed_bps"] = 0
                     j["updated_at"] = time.time()
                     item = dict(j)
-                    _hf_cancel[job_id] = threading.Event()
-                    gen = _hf_gen[job_id] = _hf_gen.get(job_id, 0) + 1
-                    _hf_save_jobs()
-                    threading.Thread(
-                        target=_hf_download_worker,
-                        args=(job_id, j.get("repo") or "", j.get("file") or file, gen),
-                        daemon=True,
-                    ).start()
+                    _start_hf_job_worker(job_id, j.get("repo") or "", j.get("file") or file)
                     return item
-                if (
-                    j.get("status") == "completed"
-                    and j.get("path")
-                    and os.path.isfile(j["path"])
+                if j.get("status") == "completed" and _job_files_present(
+                    kind, j.get("repo") or "", j
                 ):
                     return j
                 break
@@ -4196,38 +4813,28 @@ def url_start_download(url: str, kind: str = "checkpoint"):
         "kind": kind,
         "url": url,
         "status": "queued",
-        "downloaded_bytes": 0,
-        "total_bytes": 0,
+        "downloaded_bytes": downloaded_bytes,
+        "total_bytes": total_bytes,
         "speed_bps": 0,
         "eta": None,
         "error": None,
         "started_at": time.time(),
         "updated_at": time.time(),
         "path": None,
-        "progress_pct": 0.0,
+        "progress_pct": _download_progress(downloaded_bytes, total_bytes),
         "attempts": 0,
         "retries": 0,
-        "resumed": False,
+        "resumed": resumed,
+        "parts": part_states,
+        "part_count": len(part_states),
+        "completed_parts": sum(1 for p in part_states if p.get("status") == "completed"),
+        "current_part": 1,
+        "sharded": sharded,
     }
-    _, dest, _ = _job_dest(kind, "", file)
-    part = dest + ".part"
-    if os.path.isfile(part):
-        job["downloaded_bytes"] = os.path.getsize(part)
-        job["resumed"] = True
     with _hf_jobs_lock:
         _hf_jobs[job_id] = job
-    _hf_cancel[job_id] = threading.Event()
-    gen = _hf_gen[job_id] = _hf_gen.get(job_id, 0) + 1
-    _hf_save_jobs()
-    threading.Thread(
-        target=_hf_download_worker,
-        args=(job_id, "", file, gen),
-        daemon=True,
-    ).start()
+    _start_hf_job_worker(job_id, "", file)
     return job
-
-
-
 
 
 MODEL_CONFIG_DIR = os.path.join(STATE_DIR, "model-configs")
@@ -4593,6 +5200,81 @@ def write_model_load_config(model: str, fields: dict) -> str:
     existing["load"] = load
     write_json(cfg_path, existing)
     return cfg_path
+
+
+AUX_KINDS = ("ple", "mtp")
+
+
+def _clean_model_aux_payload(aux: dict) -> dict:
+    """Validate per-model PLE/MTP selection payload.
+
+    A kind set to None removes the override (fall back to auto pairing).
+    Otherwise value is {path, enabled}; path may be "" when disabled.
+    """
+    if not isinstance(aux, dict):
+        raise ValueError("aux must be an object")
+    cleaned = {}
+    for raw_kind, value in aux.items():
+        kind = str(raw_kind).strip().lower()
+        if kind not in AUX_KINDS:
+            raise ValueError(f"ไม่รองรับชนิด auxiliary: {raw_kind}")
+        if value is None:
+            cleaned[kind] = None
+            continue
+        if isinstance(value, str):
+            value = {"path": value, "enabled": True}
+        if not isinstance(value, dict):
+            raise ValueError(f"aux.{kind} ต้องเป็น object หรือ null")
+        path = str(value.get("path") or value.get("file") or "").strip()
+        enabled = bool(value.get("enabled", True))
+        if len(path) > 2000 or re.search(r"[\x00-\x1f\x7f]", path):
+            raise ValueError(f"aux.{kind}.path ไม่ถูกต้อง")
+        if path and not path.lower().endswith(".gguf"):
+            raise ValueError("ไฟล์ PLE/MTP ต้องเป็น .gguf")
+        cleaned[kind] = {"path": path, "enabled": enabled}
+    return cleaned
+
+
+def write_model_aux_config(model: str, aux: dict) -> str:
+    """Merge/delete per-model PLE/MTP companion selections."""
+    cleaned = _clean_model_aux_payload(aux or {})
+    existing, cfg_path = read_model_config(model)
+    current = existing.get("aux") if isinstance(existing.get("aux"), dict) else {}
+    merged = dict(current)
+    for kind, value in cleaned.items():
+        if value is None:
+            merged.pop(kind, None)
+        else:
+            merged[kind] = value
+    if merged:
+        existing["aux"] = merged
+    else:
+        existing.pop("aux", None)
+    write_json(cfg_path, existing)
+    return cfg_path
+
+
+def _aux_response_fields(model: str, reg_m: dict | None = None) -> dict:
+    entry = reg_m if isinstance(reg_m, dict) else (registry_model(model) or {})
+    try:
+        cfg, _cfg_path = read_model_config(model)
+    except Exception:
+        cfg = {}
+    return {
+        "auxiliary": entry.get("auxiliary")
+        if isinstance(entry.get("auxiliary"), dict)
+        else {"ple": [], "mtp": []},
+        "aux_selected": entry.get("aux_selected")
+        if isinstance(entry.get("aux_selected"), dict)
+        else {},
+        "aux_supported": entry.get("aux_supported")
+        if isinstance(entry.get("aux_supported"), dict)
+        else {},
+        "aux_flags_applied": entry.get("aux_flags_applied")
+        if isinstance(entry.get("aux_flags_applied"), dict)
+        else {},
+        "aux_config": cfg.get("aux") if isinstance(cfg.get("aux"), dict) else {},
+    }
 
 
 def _url_port(url: str, default: int) -> int:
@@ -15592,10 +16274,23 @@ class Handler(BaseHTTPRequestHandler):
                         "strata_assets": backend_info.get("strata_assets"),
                         "backend_capabilities": backend_info,
                         "strata_provision": prov,
+                        **_aux_response_fields(model, reg_m),
                     },
                 )
             except Exception as e:
                 self.send_json(500, {"ok": False, "error": str(e)})
+        elif path == "/api/auxiliary":
+            reg = load_registry()
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "auxiliary": [
+                        a for a in (reg.get("auxiliary") or []) if isinstance(a, dict)
+                    ],
+                    "supported": _registry_aux_supported(reg),
+                },
+            )
         elif path == "/api/images/models":
             models = list_image_models()
             code, _ = http_json("GET", COMFY + "/system_stats", timeout=3)
@@ -16035,8 +16730,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, unload_all_models())
         elif path == "/api/abort":
             self.send_json(200, {"ok": True, "aborted": abort_all_streams()})
+        elif path == "/api/auxiliary/delete":
+            if body.get("confirm") is not True:
+                self.send_json(400, {"ok": False, "error": "confirm=true is required"})
+                return
+            try:
+                self.send_json(200, delete_auxiliary_file(body))
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
         elif path == "/api/models/delete":
-            model_key = (body.get("model") or "").strip()
+            model_key = ((body.get("model") or body.get("key") or "")).strip()
             if not model_key:
                 self.send_json(400, {"ok": False, "error": "model is required"})
                 return
@@ -16514,6 +17219,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             operation = body.get("operation")
             load = body.get("load")
+            aux = body.get("aux")
+            has_aux = "aux" in body
             backend = body.get("backend")
             strata_port = body.get("strata_port")
             has_profile = "strata_profile" in body
@@ -16531,18 +17238,27 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("operation must be an object")
             if load is not None and not isinstance(load, dict):
                 raise ValueError("load must be an object")
+            if has_aux and aux is not None and not isinstance(aux, dict):
+                raise ValueError("aux must be an object")
             if (
                 body.get("reset_operation") is not True
                 and operation is None
                 and load is None
+                and not has_aux
                 and not has_backend
             ):
                 raise ValueError(
-                    "operation, load, backend, strata_port or strata_profile is required"
+                    "operation, load, aux, backend, strata_port or strata_profile is required"
                 )
             if operation is not None:
                 write_model_operation_config(model, operation)
             resync_result = None
+            if has_aux:
+                write_model_aux_config(model, aux or {})
+                if body.get("resync", True) is not False:
+                    resync_result = resync_llama_swap(
+                        reason=f"model-settings-aux:{model}"
+                    )
             if load is not None:
                 cleaned_load = validate_load_fields(load)
                 write_model_load_config(model, cleaned_load)
@@ -16597,6 +17313,7 @@ class Handler(BaseHTTPRequestHandler):
                 "strata_assets": backend_info.get("strata_assets"),
                 "backend_capabilities": backend_info,
                 "strata_provision": prov,
+                **_aux_response_fields(model, reg_m),
             }
             if resync_result is not None:
                 resp["resync"] = resync_result
@@ -16633,6 +17350,27 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": False,
                     "model": model,
                     "error": "ไม่พบโมเดลนี้ใน registry ของ llama-swap — กด Resync หรือตรวจสอบชื่อโมเดล",
+                },
+            )
+            return
+        if reg_m.get("sharded") and not reg_m.get("shard_complete", True):
+            missing = reg_m.get("shard_missing") or []
+            self.send_json(
+                409,
+                {
+                    "ok": False,
+                    "model": model,
+                    "backend": "llama-swap",
+                    "method": "llama-swap-auto-load",
+                    "error": (
+                        f"ชุดไฟล์ GGUF แบบแบ่งส่วนยังไม่ครบ (ขาด {len(missing)} ส่วน: "
+                        + ", ".join(str(x) for x in missing)
+                        + ") — ดาวน์โหลดส่วนที่ขาดให้ครบก่อนโหลด"
+                    ),
+                    "sharded": True,
+                    "shard_count": reg_m.get("shard_count"),
+                    "shard_missing": missing,
+                    "shard_complete": False,
                 },
             )
             return

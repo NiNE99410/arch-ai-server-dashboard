@@ -2198,3 +2198,14 @@ body.chat-active #tab-chat.active {
 #strataInstallLatest { margin: 2px 0 6px; overflow-wrap: anywhere; }
 #strataInstallLog { max-height: 180px; }
 .confirm-card .confirm-detail { white-space: pre-line; }
+
+/* ---------- sharded GGUF / PLE-MTP companion controls ---------- */
+.aux-controls { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.aux-control { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.aux-kind { font-family: var(--mono); font-size: 10px; font-weight: 700; color: var(--accent); min-width: 30px; }
+.aux-select { max-width: 260px; padding: 3px 7px; font-size: 11px; min-height: 26px; height: auto; }
+.aux-toggle { font-size: 10.5px; gap: 4px; white-space: nowrap; }
+.aux-warn { flex-basis: 100%; color: var(--warn); font-size: 10.5px; line-height: 1.35; }
+.aux-list { display: grid; gap: 7px; }
+.aux-list .hf-file { align-items: center; }
+#auxPanel, #strataFilesPanel { margin-top: 14px; }

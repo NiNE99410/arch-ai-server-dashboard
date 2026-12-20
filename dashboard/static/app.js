@@ -10,6 +10,9 @@
   const state = {
     status: null,
     models: [],
+    auxiliary: [],
+    auxSupported: {},
+    strataFiles: [],
     activeTab: "overview",
     downloadTab: "hf",
     presets: [],
@@ -1395,6 +1398,9 @@
     try {
       const data = await api(`/api/models${rescan ? "?refresh=1" : ""}`);
       state.models = data.models || [];
+      state.auxiliary = data.auxiliary || [];
+      state.auxSupported = data.aux_supported || {};
+      state.strataFiles = data.strata_files || [];
       renderModels();
       renderModelSelects();
       applyPendingChatModel();
@@ -1431,10 +1437,280 @@
     });
   }
 
+  function auxKindLabel(kind) {
+    return String(kind || "").toUpperCase();
+  }
+
+  function auxChoicesFor(m, kind) {
+    const aux = (m && m.auxiliary) || {};
+    const arr = aux[kind];
+    return Array.isArray(arr) ? arr.filter((a) => a && (a.path || a.link_path)) : [];
+  }
+
+  async function saveModelAux(m, auxPayload) {
+    try {
+      const res = await api("/api/model-settings", {
+        method: "POST",
+        body: JSON.stringify({ model: m.key || m.id, aux: auxPayload }),
+      });
+      const r = res && res.resync;
+      if (r && r.ok === false) {
+        const detail = r.error || (r.output ? String(r.output).slice(-180) : "") || "unknown";
+        toast(`บันทึก PLE/MTP แล้ว แต่ resync llama-swap ไม่สำเร็จ: ${detail}`, true);
+      } else {
+        toast("บันทึกการจับคู่ PLE/MTP แล้ว — llama-swap resync config ใหม่");
+      }
+      await refreshModels();
+    } catch (e) {
+      toast(`บันทึก PLE/MTP ไม่สำเร็จ: ${e.message}`, true);
+      await refreshModels();
+    }
+  }
+
+  function renderModelAuxControls(m) {
+    const box = document.createElement("div");
+    box.className = "aux-controls";
+    const selectedMap = (m && m.aux_selected) || {};
+    const appliedMap = (m && m.aux_flags_applied) || {};
+    const supportedMap = (m && m.aux_supported) || {};
+    for (const kind of ["ple", "mtp"]) {
+      const choices = auxChoicesFor(m, kind);
+      const sel = selectedMap[kind] || null;
+      const selPath = String((sel && sel.path) || "");
+      if (!choices.length && !selPath) continue;
+      const row = document.createElement("div");
+      row.className = "aux-control";
+      const label = document.createElement("span");
+      label.className = "aux-kind";
+      label.textContent = auxKindLabel(kind);
+      const select = document.createElement("select");
+      select.className = "input aux-select";
+      select.title = `เลือกไฟล์ ${auxKindLabel(kind)} ที่จะส่งให้ llama-server`;
+      const addOpt = (value, text) => {
+        const o = document.createElement("option");
+        o.value = value;
+        o.textContent = text;
+        select.appendChild(o);
+      };
+      const autoFirst = choices[0];
+      addOpt("__auto__", `อัตโนมัติ${autoFirst ? ` (${autoFirst.filename || baseName(autoFirst.path)})` : ""}`);
+      addOpt("__off__", "ปิด");
+      for (const a of choices) {
+        const p = String(a.path || a.link_path || "");
+        addOpt(`file:${p}`, a.filename || baseName(p));
+      }
+      if (selPath && !choices.some((a) => String(a.path || a.link_path || "") === selPath)) {
+        addOpt(`file:${selPath}`, `${sel.filename || baseName(selPath)} (ไม่พบไฟล์)`);
+      }
+      let val = "__auto__";
+      if (sel && sel.auto === false) {
+        val = sel.enabled ? `file:${selPath}` : "__off__";
+      }
+      select.value = val;
+      if (![...select.options].some((o) => o.value === val)) select.value = "__auto__";
+      const toggle = document.createElement("label");
+      toggle.className = "check aux-toggle";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = sel ? !!sel.enabled : true;
+      const cbText = document.createElement("span");
+      cbText.textContent = "เปิดใช้";
+      toggle.append(cb, cbText);
+      select.addEventListener("change", () => {
+        const v = select.value;
+        let payload;
+        if (v === "__auto__") {
+          payload = { [kind]: null };
+        } else if (v === "__off__") {
+          payload = { [kind]: { path: "", enabled: false } };
+        } else {
+          payload = { [kind]: { path: v.slice(5), enabled: true } };
+        }
+        saveModelAux(m, payload);
+      });
+      cb.addEventListener("change", () => {
+        const checked = cb.checked;
+        let path = "";
+        if (select.value.startsWith("file:")) path = select.value.slice(5);
+        else if (selPath) path = selPath;
+        else if (autoFirst) path = String(autoFirst.path || autoFirst.link_path || "");
+        if (checked && !path) {
+          cb.checked = false;
+          toast(`ไม่พบไฟล์ ${auxKindLabel(kind)} สำหรับเปิดใช้`, true);
+          return;
+        }
+        saveModelAux(m, { [kind]: { path, enabled: checked } });
+      });
+      row.append(label, select, toggle);
+      const applied = appliedMap[kind];
+      const warnBits = [];
+      if (sel && sel.enabled) {
+        if (applied && applied.applied === false) {
+          if (applied.reason === "flag_unsupported" || !supportedMap[kind]) {
+            warnBits.push(`llama-server ไม่รองรับ flag ${auxKindLabel(kind)} — จะไม่ถูกส่ง`);
+          } else if (applied.reason === "missing_file" || sel.missing) {
+            warnBits.push("ไม่พบไฟล์ที่เลือก");
+          } else {
+            warnBits.push(applied.reason || "ไม่ได้ส่ง flag");
+          }
+        } else if (sel.missing) {
+          warnBits.push("ไม่พบไฟล์ที่เลือก");
+        }
+      }
+      if (warnBits.length) {
+        const warn = document.createElement("div");
+        warn.className = "aux-warn";
+        warn.textContent = `⚠ ${warnBits.join(" · ")}`;
+        row.appendChild(warn);
+      }
+      box.appendChild(row);
+    }
+    return box;
+  }
+
+  function baseName(p) {
+    return String(p || "").replace(/\\/g, "/").split("/").pop() || "";
+  }
+
+  async function deleteAuxFile(a) {
+    if (!a) return;
+    const label = a.filename || baseName(a.path);
+    if (!confirm(`ลบไฟล์ ${auxKindLabel(a.type)} “${label}” ออกจากดิสก์ถาวร?\n\nไม่สามารถกู้คืนได้`)) return;
+    try {
+      const res = await api("/api/auxiliary/delete", {
+        method: "POST",
+        body: JSON.stringify({ path: a.path, type: a.type, confirm: true }),
+      });
+      toast(`ลบ ${label} แล้ว · คืนพื้นที่ ${fmtBytes(res.freed_bytes || 0)}`);
+      await refreshModels();
+    } catch (e) {
+      toast(`ลบไฟล์ PLE/MTP ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function deleteStrataFile(f) {
+    if (!f) return;
+    const label = f.filename || f.display_name || f.key;
+    if (!confirm(`ลบไฟล์ .strata “${label}” ออกจากดิสก์ถาวร?\n\nไม่สามารถกู้คืนได้`)) return;
+    try {
+      const res = await api("/api/models/delete", {
+        method: "POST",
+        body: JSON.stringify({ model: f.key || f.id, confirm: true }),
+      });
+      toast(`ลบ ${label} แล้ว · คืนพื้นที่ ${fmtBytes(res.freed_bytes || 0)}`);
+      await refreshModels();
+    } catch (e) {
+      toast(`ลบไฟล์ .strata ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  function renderAuxiliaryPanels() {
+    const auxBox = $("auxList");
+    if (auxBox) {
+      const aux = state.auxiliary || [];
+      if ($("auxCount")) $("auxCount").textContent = String(aux.length);
+      const sup = state.auxSupported || {};
+      const supBits = ["ple", "mtp"].map((k) => {
+        const flag = sup[k];
+        return `${auxKindLabel(k)}: ${flag || "ไม่รองรับ"}`;
+      });
+      if ($("auxSupported")) $("auxSupported").textContent = supBits.join(" · ");
+      auxBox.textContent = "";
+      if (!aux.length) {
+        auxBox.innerHTML = `<p class="muted">ยังไม่พบไฟล์ PLE/MTP</p>`;
+      } else {
+        for (const a of aux) {
+          const row = document.createElement("div");
+          row.className = "hf-file";
+          const left = document.createElement("div");
+          const name = document.createElement("div");
+          name.className = "hf-name";
+          name.textContent = a.filename || baseName(a.path);
+          const sub = document.createElement("div");
+          sub.className = "hf-sub";
+          const matched = Array.isArray(a.model_ids) && a.model_ids.length
+            ? `จับคู่: ${a.model_ids.join(", ")}`
+            : "ยังไม่จับคู่กับโมเดลใด";
+          sub.textContent = [
+            auxKindLabel(a.type),
+            fmtBytes(a.size_bytes),
+            a.family_key ? `family ${a.family_key}` : null,
+            matched,
+          ].filter(Boolean).join(" · ");
+          left.append(name, sub);
+          if (a.rel_path) {
+            const rel = document.createElement("div");
+            rel.className = "hf-sub mono";
+            rel.textContent = a.rel_path;
+            left.appendChild(rel);
+          }
+          const right = document.createElement("div");
+          right.className = "hf-right";
+          if (a.selected) {
+            const pill = document.createElement("span");
+            pill.className = "pill good";
+            pill.textContent = "กำลังใช้";
+            pill.title = (a.selected_for || []).join(", ");
+            right.appendChild(pill);
+          }
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "btn danger-ghost small";
+          del.textContent = "ลบไฟล์";
+          del.addEventListener("click", () => deleteAuxFile(a));
+          right.appendChild(del);
+          row.append(left, right);
+          auxBox.appendChild(row);
+        }
+      }
+    }
+    const sfBox = $("strataFilesList");
+    if (sfBox) {
+      const files = state.strataFiles || [];
+      if ($("strataFilesCount")) $("strataFilesCount").textContent = String(files.length);
+      sfBox.textContent = "";
+      if (!files.length) {
+        sfBox.innerHTML = `<p class="muted">ยังไม่มีไฟล์ .strata</p>`;
+      } else {
+        for (const f of files) {
+          const row = document.createElement("div");
+          row.className = "hf-file";
+          const left = document.createElement("div");
+          const name = document.createElement("div");
+          name.className = "hf-name";
+          name.textContent = f.filename || f.display_name || f.key;
+          const sub = document.createElement("div");
+          sub.className = "hf-sub";
+          sub.textContent = [
+            "STRATA",
+            fmtBytes(f.size_bytes),
+            f.rel_path || f.path || null,
+            f.loadable === false ? "ไม่โหลดผ่าน llama-swap โดยตรง" : null,
+          ].filter(Boolean).join(" · ");
+          left.append(name, sub);
+          const right = document.createElement("div");
+          right.className = "hf-right";
+          const pill = document.createElement("span");
+          pill.className = "pill embedding";
+          pill.textContent = "strata file";
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "btn danger-ghost small";
+          del.textContent = "ลบไฟล์";
+          del.addEventListener("click", () => deleteStrataFile(f));
+          right.append(pill, del);
+          row.append(left, right);
+          sfBox.appendChild(row);
+        }
+      }
+    }
+  }
+
   function renderModels() {
     const body = $("modelsBody");
     if (!body) return;
     body.textContent = "";
+    renderAuxiliaryPanels();
     const rows = filteredModels();
     renderModelsLoaded(collectLoadedInstances());
     $("modelsCount").textContent = `${rows.length} / ${state.models.length}`;
@@ -1458,6 +1734,8 @@
       sub.className = "model-sub";
       const subBits = [m.key];
       if (m.strata_native) subBits.push("strata native");
+      if (m.sharded) subBits.push(`sharded ${m.shard_count || (m.shard_parts || []).length} parts`);
+      if (m.sharded && m.shard_complete === false) subBits.push("incomplete");
       if (m.backend === "strata") {
         subBits.push("Strata backend");
         subBits.push(`port ${m.strata_effective_port ?? m.strata_port ?? "—"}`);
@@ -1468,6 +1746,16 @@
       }
       sub.textContent = subBits.join(" · ");
       tdName.append(nm, sub);
+      if (m.sharded && m.shard_complete === false) {
+        const missing = (m.shard_missing || []).map((x) => baseName(x)).filter(Boolean);
+        const warn = document.createElement("div");
+        warn.className = "ctx error-text";
+        warn.textContent = `⚠ ชุดไฟล์ไม่ครบ — ขาด ${missing.length || "?"} ส่วน${missing.length ? `: ${missing.join(", ")}` : ""}`;
+        warn.title = (m.shard_missing || []).join("\n");
+        tdName.appendChild(warn);
+      }
+      const auxControls = renderModelAuxControls(m);
+      if (auxControls.childElementCount) tdName.appendChild(auxControls);
 
       const tdType = document.createElement("td");
       const tp = document.createElement("span");
@@ -1489,6 +1777,14 @@
         tdSize.title = `Strata live resource (${liveRes.processes?.length || 0} processes) · RAM ${fmtNum(liveRes.ram_bytes)} B · VRAM ${fmtNum(liveRes.vram_bytes)} B`;
       } else {
         tdSize.textContent = fmtBytes(m.size_bytes);
+      }
+      if (m.sharded) {
+        const shardInfo = document.createElement("div");
+        shardInfo.className = "ctx";
+        shardInfo.textContent = `${m.shard_count || 1} ส่วน · ${m.shard_complete === false ? "ยังไม่ครบ" : "ครบ"}`;
+        const parts = (m.shard_parts || []).map((p) => (p && (p.name || p.path)) || "").filter(Boolean);
+        if (parts.length) shardInfo.title = parts.join("\n");
+        tdSize.appendChild(shardInfo);
       }
 
       const tdCtx = document.createElement("td");
@@ -1581,6 +1877,11 @@
         b.className = "btn small";
         b.type = "button";
         b.textContent = "Load";
+        if (m.sharded && m.shard_complete === false) {
+          b.disabled = true;
+          const missing = (m.shard_missing || []).map((x) => baseName(x)).filter(Boolean);
+          b.title = `ชุดไฟล์ GGUF ยังไม่ครบ — ขาด: ${missing.join(", ") || "?"}`;
+        }
         b.addEventListener("click", () => openLoadModal(m));
         actions.appendChild(b);
       }
@@ -5571,13 +5872,13 @@
     $("hfSearchTitle").textContent = cp ? "ค้นหาโมเดลภาพจาก Hugging Face" : "ค้นหาโมเดล LLM จาก Hugging Face";
     $("hfSearchHint").textContent = cp
       ? "กรองเฉพาะไฟล์ .safetensors ระดับบนสุด • ดาวน์โหลดลง ComfyUI/models/checkpoints • SDXL fp16 ~7 GB"
-      : "กรองเฉพาะไฟล์ .gguf • แสดงขนาดและความเข้ากันได้กับ VRAM 12 GB • แนะนำ Q4_K_M";
+      : "กรองไฟล์ .gguf / .strata • แสดงขนาดรวมและความเข้ากันได้กับ VRAM 12 GB • รองรับ GGUF แบบแบ่งส่วน";
     $("hfQuery").placeholder = cp
       ? "ค้นหา เช่น sdxl, pony, illustrious, juggernaut…"
       : "ค้นหา เช่น gemma, qwen, llama, deepseek…";
     $("hfManualUrl").placeholder = cp
       ? "https://huggingface.co/user/repo/resolve/main/model.safetensors"
-      : "https://huggingface.co/user/repo/resolve/main/model-Q4_K_M.gguf";
+      : "https://huggingface.co/user/repo/resolve/main/model-Q4_K_M.gguf หรือ .strata";
     state.hf.results = [];
     state.hf.repo = null;
     state.hf.files = [];
@@ -5585,7 +5886,7 @@
     $("hfRepoTitle").textContent = cp ? "ไฟล์โมเดลภาพ" : "ไฟล์โมเดล";
     $("hfRepoHint").textContent = cp
       ? "เลือก repo เพื่อดูไฟล์ .safetensors ที่ใช้ได้"
-      : "เลือก repo จากผลค้นหาเพื่อดูไฟล์ .gguf";
+      : "เลือก repo จากผลค้นหาเพื่อดูไฟล์ .gguf / .strata";
     $("hfFiles").innerHTML = `<p class="muted">ยังไม่ได้เลือก repo</p>`;
     $("hfRepoLink").classList.add("hidden");
     $("hfRepoPanel")?.classList.add("hidden");
@@ -5663,7 +5964,7 @@
       const view = document.createElement("button");
       view.type = "button";
       view.className = "btn small";
-      view.textContent = "ดูไฟล์ .gguf";
+      view.textContent = "ดูไฟล์ .gguf / .strata";
       view.addEventListener("click", () => openHfRepo(it.id));
       const open = document.createElement("a");
       open.className = "btn ghost small";
@@ -5694,7 +5995,7 @@
       $("hfRepoTitle").textContent = repo;
       $("hfRepoHint").textContent = cp
         ? `${state.hf.files.length} ไฟล์ .safetensors (ใช้ได้กับ ComfyUI) · เทียบ VRAM ${res.gpu_total_gib || 12} GB`
-        : `${state.hf.files.length} ไฟล์ .gguf · เทียบ VRAM ${res.gpu_total_gib || 12} GB`;
+        : `${state.hf.files.length} รายการ .gguf / .strata (รวมชุดแบ่งส่วน) · เทียบ VRAM ${res.gpu_total_gib || 12} GB`;
       const link = $("hfRepoLink");
       link.href = res.url || `https://huggingface.co/${repo}`;
       link.classList.remove("hidden");
@@ -5718,7 +6019,7 @@
     box.textContent = "";
     const files = state.hf.files || [];
     if (!files.length) {
-      box.innerHTML = `<p class="muted">ไม่พบไฟล์ .gguf ใน repo นี้</p>`;
+      box.innerHTML = `<p class="muted">ไม่พบไฟล์ .gguf / .strata ใน repo นี้</p>`;
       return;
     }
     for (const f of files) {
@@ -5728,13 +6029,20 @@
       const name = document.createElement("div");
       name.className = "hf-name";
       name.textContent = f.path || f.name;
+      const split = !!f.split || Number(f.shard_count || 1) > 1;
       const sub = document.createElement("div");
       sub.className = "hf-sub";
       sub.textContent = [
         f.quant || "gguf",
-        f.split ? "split (หลายไฟล์)" : null,
+        split ? `sharded · ${f.shard_count || (f.shard_parts || []).length} ส่วน (ขนาดรวม)` : null,
       ].filter(Boolean).join(" · ");
       left.append(name, sub);
+      if (split && Array.isArray(f.shard_missing) && f.shard_missing.length) {
+        const warn = document.createElement("div");
+        warn.className = "hf-sub error-text";
+        warn.textContent = `⚠ repo ขาดส่วน: ${f.shard_missing.map((x) => baseName(x)).join(", ")}`;
+        left.appendChild(warn);
+      }
       if (f.recommended) {
         const star = document.createElement("span");
         star.className = "pill good";
@@ -5757,8 +6065,9 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "btn small";
-      btn.textContent = f.split ? "split — ไม่รองรับ" : "ดาวน์โหลด";
-      btn.disabled = !!f.split;
+      btn.textContent = split ? `ดาวน์โหลดทั้งชุด (${f.shard_count || (f.shard_parts || []).length} ส่วน)` : "ดาวน์โหลด";
+      btn.disabled = split && Array.isArray(f.shard_missing) && f.shard_missing.length > 0;
+      if (btn.disabled) btn.title = "repo ขาดไฟล์บางส่วน — ไม่สามารถดาวน์โหลดครบชุดได้";
       btn.addEventListener("click", () => downloadHf(state.hf.repo, f.path));
       right.appendChild(btn);
       row.append(left, right);
@@ -5785,7 +6094,8 @@
       });
       const job = res.job || {};
       const dest = HF_DEST_LABELS[k] || "~/.lmstudio/models";
-      toast(`เริ่มดาวน์โหลด ${file.split("/").pop()} → ${dest}`);
+      const partsBit = job.part_count > 1 ? ` (${job.part_count} ส่วน)` : "";
+      toast(`เริ่มดาวน์โหลด ${file.split("/").pop()}${partsBit} → ${dest}`);
       if (job.job_id) {
         state.hf.hidden.delete(job.job_id);
         saveHfHidden();
@@ -5877,10 +6187,10 @@
     if (parsed.file) {
       const okExt = cp
         ? /\.(safetensors|ckpt|pt|pth)$/i.test(parsed.file)
-        : /\.gguf$/i.test(parsed.file);
+        : /\.(gguf|strata)$/i.test(parsed.file);
       if (!okExt) {
         toast(
-          `โหมด ${hfKindLabel()} ต้องการไฟล์ ${cp ? ".safetensors / .ckpt" : ".gguf"} — สลับโหมดหรือแก้ URL`,
+          `โหมด ${hfKindLabel()} ต้องการไฟล์ ${cp ? ".safetensors / .ckpt" : ".gguf / .strata"} — สลับโหมดหรือแก้ URL`,
           true
         );
         return;
@@ -5889,7 +6199,7 @@
       return;
     }
     await openHfRepo(parsed.repo);
-    toast("ไม่มีชื่อไฟล์ใน URL — เลือกไฟล์ .gguf จากรายการ");
+    toast("ไม่มีชื่อไฟล์ใน URL — เลือกไฟล์ .gguf / .strata จากรายการ");
   }
 
   let lastCompletedCheckpoints = "";
@@ -5969,7 +6279,9 @@
       pill.textContent = label;
       const kindPill = document.createElement("span");
       kindPill.className = `pill ${j.kind === "model" ? "loaded" : "embedding"}`;
-      kindPill.textContent = { checkpoint: "ภาพ", unet: "UNET", text_encoder: "TextEnc", vae: "VAE", lora: "LoRA" }[j.kind] || "LLM";
+      const partCount = Number(j.part_count || (Array.isArray(j.parts) ? j.parts.length : 1)) || 1;
+      kindPill.textContent = ({ checkpoint: "ภาพ", unet: "UNET", text_encoder: "TextEnc", vae: "VAE", lora: "LoRA" }[j.kind] || "LLM")
+        + (partCount > 1 ? ` · ${partCount} ส่วน` : "");
       head.append(name, kindPill, pill);
 
       const meta = document.createElement("div");
@@ -5978,8 +6290,13 @@
       const done = Number(j.downloaded_bytes || 0);
       const pct = total ? clamp((done / total) * 100, 0, 100) : 0;
       const speed = Number(j.speed_bps || 0);
+      const partDone = Number(j.completed_parts || 0);
+      const partInfo = partCount > 1
+        ? `ส่วน ${partDone}/${partCount}${status === "downloading" && j.current_part ? ` · กำลังโหลดส่วน ${j.current_part}` : ""}`
+        : null;
       meta.textContent = [
         j.repo,
+        partInfo,
         `${fmtBytes(done)}${total ? ` / ${fmtBytes(total)}` : ""}`,
         speed > 0 ? `${(speed / (1024 * 1024)).toFixed(2)} MB/s` : null,
         status === "downloading" && j.eta != null ? `ETA ${fmtEta(j.eta)}` : null,

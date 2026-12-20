@@ -16,6 +16,7 @@ import json
 import os
 import re
 import struct
+import subprocess
 import sys
 import time
 
@@ -531,6 +532,168 @@ def parse_context(meta: dict) -> int:
     return 0
 
 
+SHARD_NAME_RE = re.compile(
+    r"^(?P<prefix>.+)-(?P<part>\d{5})-of-(?P<count>\d{5})(?P<ext>\.[A-Za-z0-9._-]+)$",
+    re.I,
+)
+AUX_TOKEN_RE = re.compile(r"(?:^|[-_.])(ple|mtp)(?=[-_.]|$)", re.I)
+QUANT_SUFFIX_STRIP_RE = re.compile(
+    r"[-_.](?:IQ[0-9][A-Z0-9_]*(?:[-_][A-Z0-9]+)*|Q[0-9](?:[_-][A-Z0-9]+)*|"
+    r"MXFP4|NVFP4|BF16|F16|FP16|F32|Q8_0|TERNARY)$",
+    re.I,
+)
+AUX_FLAG_CANDIDATES = {
+    "ple": (
+        "--ple-gguf",
+        "--ple-model",
+        "--ple-file",
+        "--ple-path",
+        "--ple",
+        "--model-ple",
+        "--ple-model-path",
+    ),
+    "mtp": (
+        "--mtp-gguf",
+        "--mtp-model",
+        "--mtp-file",
+        "--mtp-path",
+        "--mtp",
+        "--model-mtp",
+        "--mtp-model-path",
+    ),
+}
+_AUX_FLAG_CACHE: dict[tuple[str, float | None], dict] = {}
+
+
+def parse_shard_name(filename: str):
+    m = SHARD_NAME_RE.match(os.path.basename(str(filename or "")))
+    if not m:
+        return None
+    try:
+        part = int(m.group("part"))
+        count = int(m.group("count"))
+    except ValueError:
+        return None
+    if count < 2 or part < 1 or part > count:
+        return None
+    return {
+        "prefix": m.group("prefix"),
+        "part": part,
+        "count": count,
+        "ext": m.group("ext"),
+    }
+
+
+def strip_shard_suffix(filename: str) -> str:
+    info = parse_shard_name(filename)
+    if not info:
+        return filename
+    return info["prefix"] + info["ext"]
+
+
+def aux_kind(filename: str):
+    stem = os.path.splitext(os.path.basename(str(filename or "")))[0]
+    m = AUX_TOKEN_RE.search(stem)
+    return m.group(1).lower() if m else None
+
+
+def _strip_quant_suffix(stem: str) -> str:
+    out = str(stem or "")
+    for _ in range(4):
+        new = QUANT_SUFFIX_STRIP_RE.sub("", out)
+        if new == out:
+            break
+        out = new
+    return out
+
+
+def model_family_key(filename: str) -> str:
+    name = strip_shard_suffix(os.path.basename(str(filename or "")))
+    stem = os.path.splitext(name)[0]
+    stem = _strip_quant_suffix(stem)
+    return slugify(stem)
+
+
+def aux_family_key(filename: str) -> str:
+    name = strip_shard_suffix(os.path.basename(str(filename or "")))
+    stem = os.path.splitext(name)[0]
+    m = AUX_TOKEN_RE.search(stem)
+    if m:
+        stem = stem[: m.start()]
+    stem = _strip_quant_suffix(stem)
+    return slugify(stem)
+
+
+def detect_aux_flags(runtime: str) -> dict:
+    """Return which PLE/MTP flags the installed llama-server actually supports."""
+    if not runtime:
+        return {}
+    try:
+        key = (os.path.realpath(runtime), os.path.getmtime(runtime))
+    except OSError:
+        key = (str(runtime), None)
+    cached = _AUX_FLAG_CACHE.get(key)
+    if cached is not None:
+        return dict(cached)
+    text = ""
+    try:
+        p = subprocess.run(
+            [runtime, "--help"],
+            capture_output=True,
+            text=True,
+            timeout=12,
+            env=os.environ.copy(),
+            stdin=subprocess.DEVNULL,
+        )
+        text = (p.stdout or "") + "\n" + (p.stderr or "")
+    except Exception:
+        text = ""
+    supported: dict[str, str] = {}
+    for kind, candidates in AUX_FLAG_CANDIDATES.items():
+        for flag in candidates:
+            if re.search(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])", text):
+                supported[kind] = flag
+                break
+    _AUX_FLAG_CACHE[key] = dict(supported)
+    return supported
+
+
+def read_aux_config(model_id: str, overrides_dir: str | None) -> dict:
+    if not overrides_dir:
+        return {}
+    path = os.path.join(
+        os.path.abspath(os.path.expanduser(overrides_dir)), f"{model_id}.json"
+    )
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    aux = data.get("aux")
+    if not isinstance(aux, dict):
+        return {}
+    out = {}
+    for kind in ("ple", "mtp"):
+        if kind not in aux:
+            continue
+        val = aux[kind]
+        if isinstance(val, dict):
+            ref = val.get("path") or val.get("file") or ""
+            enabled = val.get("enabled", True)
+        elif isinstance(val, str):
+            ref = val
+            enabled = True
+        else:
+            continue
+        out[kind] = {
+            "path": str(ref or "").strip(),
+            "enabled": bool(enabled),
+        }
+    return out
+
+
 def build_id(rel: str, filename: str, arch_dir: str) -> str:
     """Create a short, readable, deterministic slug for each GGUF file."""
     parts = rel.replace("\\", "/").split("/")
@@ -582,10 +745,13 @@ def yaml_quote(value: str) -> str:
 
 
 def scan_models(
-    models_root: str, runtime: str, overrides_dir: str | None = None
-) -> tuple[list[dict], list[dict]]:
+    models_root: str,
+    runtime: str,
+    overrides_dir: str | None = None,
+    return_extra: bool = False,
+):
     root = os.path.abspath(os.path.expanduser(models_root))
-    found: list[tuple[str, str, os.path.stat_result]] = []
+    found = []
     seen_real: set[str] = set()
     for dirpath, _dirnames, filenames in os.walk(root):
         for filename in sorted(filenames):
@@ -604,42 +770,185 @@ def scan_models(
                 st = os.stat(real)
             except OSError:
                 continue
-            found.append((link_path, real, st))
+            found.append((link_path, real, st, filename))
 
-    # collect valid LLM entries
-    raw_entries = []
+    found.sort(key=lambda x: os.path.relpath(x[0], root).lower())
     skipped = []
-    for link_path, real, st in sorted(found, key=lambda x: os.path.relpath(x[0], root).lower()):
+    aux_entries: list[dict] = []
+    shard_groups: dict[tuple, dict] = {}
+    singles: list[tuple] = []
+
+    for link_path, real, st, filename in found:
         rel_link = os.path.relpath(link_path, root).replace("\\", "/")
-        filename = os.path.basename(link_path)
         low_name = filename.lower()
         if low_name.startswith("ggml-vocab-") and low_name.endswith(".gguf"):
             skipped.append({"path": link_path, "reason": "vocab (ggml-vocab)"})
             continue
-        meta = read_gguf_metadata(real)
         if is_projector(rel_link, filename):
             skipped.append({"path": link_path, "reason": "projector (mmproj)"})
             continue
+        kind = aux_kind(filename)
+        if kind:
+            aux_entries.append(
+                {
+                    "type": kind,
+                    "path": real,
+                    "link_path": link_path,
+                    "rel_path": rel_link,
+                    "filename": filename,
+                    "size_bytes": int(st.st_size),
+                    "is_symlink": os.path.islink(link_path),
+                    "family_key": aux_family_key(filename),
+                    "model_ids": [],
+                    "selected": False,
+                    "selected_for": [],
+                }
+            )
+            continue
+        shard = parse_shard_name(filename)
+        if shard and shard["ext"].lower() == ".gguf":
+            gkey = (
+                os.path.dirname(link_path),
+                shard["prefix"],
+                shard["count"],
+                shard["ext"],
+            )
+            g = shard_groups.setdefault(
+                gkey,
+                {
+                    "dir": os.path.dirname(link_path),
+                    "prefix": shard["prefix"],
+                    "count": shard["count"],
+                    "ext": shard["ext"],
+                    "parts": {},
+                },
+            )
+            g["parts"][shard["part"]] = (link_path, real, st, filename)
+            continue
+        singles.append((link_path, real, st, filename))
+
+    work_items: list[dict] = []
+
+    def _single_item(link_path, real, st, filename):
+        rel_link = os.path.relpath(link_path, root).replace("\\", "/")
+        return {
+            "path": real,
+            "link_path": link_path,
+            "rel_path": rel_link,
+            "rel_link": rel_link,
+            "filename": filename,
+            "filename_for_id": filename,
+            "rel_for_id": rel_link,
+            "size_bytes": int(st.st_size),
+            "is_symlink": os.path.islink(link_path),
+            "sharded": False,
+            "shard_count": 1,
+            "shard_parts": [],
+            "shard_missing": [],
+            "shard_complete": True,
+        }
+
+    for link_path, real, st, filename in singles:
+        work_items.append(_single_item(link_path, real, st, filename))
+
+    for g in shard_groups.values():
+        count = int(g["count"])
+        ext = g["ext"]
+        prefix = g["prefix"]
+        dir_abs = g["dir"]
+        parts_by_idx: dict[int, dict] = {}
+        for idx in range(1, count + 1):
+            name = f"{prefix}-{idx:05d}-of-{count:05d}{ext}"
+            if idx in g["parts"]:
+                lp, rp, st, _fn = g["parts"][idx]
+                parts_by_idx[idx] = {
+                    "part": idx,
+                    "name": name,
+                    "path": rp,
+                    "link_path": lp,
+                    "size_bytes": int(st.st_size),
+                    "exists": True,
+                    "is_symlink": os.path.islink(lp),
+                }
+            else:
+                exp = os.path.join(dir_abs, name)
+                parts_by_idx[idx] = {
+                    "part": idx,
+                    "name": name,
+                    "path": exp,
+                    "link_path": exp,
+                    "size_bytes": 0,
+                    "exists": False,
+                    "is_symlink": False,
+                }
+        shard_parts = [parts_by_idx[i] for i in range(1, count + 1)]
+        missing = [p["name"] for p in shard_parts if not p["exists"]]
+        first = shard_parts[0]
+        meta_part = first if first["exists"] else next(
+            (p for p in shard_parts if p["exists"]), first
+        )
+        synthetic = f"{prefix}{ext}"
+        dir_rel = os.path.relpath(dir_abs, root).replace("\\", "/")
+        rel_for_id = synthetic if dir_rel in ("", ".") else f"{dir_rel}/{synthetic}"
+        rel_path = os.path.relpath(first["link_path"], root).replace("\\", "/")
+        rel_link = rel_path
+        work_items.append(
+            {
+                "path": first["path"],
+                "meta_real": meta_part["path"],
+                "link_path": first["link_path"],
+                "rel_path": rel_path,
+                "rel_link": rel_link,
+                "filename": synthetic,
+                "filename_for_id": synthetic,
+                "rel_for_id": rel_for_id,
+                "size_bytes": sum(p["size_bytes"] for p in shard_parts if p["exists"]),
+                "is_symlink": any(p["is_symlink"] for p in shard_parts if p["exists"]),
+                "sharded": True,
+                "shard_count": count,
+                "shard_parts": shard_parts,
+                "shard_missing": missing,
+                "shard_complete": not missing,
+            }
+        )
+
+    raw_entries = []
+    for item in work_items:
+        rel_link = item["rel_link"]
+        filename = item["filename"]
+        low_name = filename.lower()
+        if low_name.startswith("ggml-vocab-") and low_name.endswith(".gguf"):
+            skipped.append({"path": item["link_path"], "reason": "vocab (ggml-vocab)"})
+            continue
+        meta_real = item.get("meta_real") or item["path"]
+        if not os.path.isfile(meta_real) and item.get("sharded"):
+            meta_real = next(
+                (p["path"] for p in item.get("shard_parts") or [] if p.get("exists")),
+                meta_real,
+            )
+        meta = read_gguf_metadata(meta_real) if os.path.isfile(meta_real) else {"error": "missing"}
+        if is_projector(rel_link, filename):
+            skipped.append({"path": item["link_path"], "reason": "projector (mmproj)"})
+            continue
         if is_image_diffusion(rel_link, filename, meta):
-            skipped.append({"path": link_path, "reason": "image diffusion model"})
+            skipped.append({"path": item["link_path"], "reason": "image diffusion model"})
             continue
         if meta.get("error") == "bad magic":
-            skipped.append({"path": link_path, "reason": "not a GGUF file"})
+            skipped.append({"path": item["link_path"], "reason": "not a GGUF file"})
             continue
-        rel = rel_link
-        parts = rel.split("/")
-        publisher = parts[0] if len(parts) > 1 and parts[0].lower() != "local" else (
-            "local" if parts and parts[0].lower() == "local" else "local"
-        )
+        rel = item["rel_path"]
+        parts = rel_link.split("/")
+        publisher = parts[0] if len(parts) > 1 and parts[0].lower() != "local" else "local"
         if parts and parts[0].lower() == "url":
             publisher = "url"
         arch = str(meta.get("general.architecture") or "")
         folder = parts[-2] if len(parts) >= 2 else ""
-        base_id = build_id(rel, filename, arch)
-        params_b, params_string = parse_params(filename + " " + folder, meta)
+        filename_for_id = item["filename_for_id"]
+        base_id = build_id(item["rel_for_id"], filename_for_id, arch)
+        params_b, params_string = parse_params(filename_for_id + " " + folder, meta)
         if params_string == "?" and publisher == "local":
             params_b, params_string = parse_params(folder, meta)
-        quant = parse_quant(filename, meta)
+        quant = parse_quant(filename_for_id, meta)
         max_ctx = parse_context(meta)
         context = 12288 if params_b > 14.0 else 16384
         if max_ctx and context > max_ctx:
@@ -648,39 +957,54 @@ def scan_models(
         default_load = default_load_settings(size_class, context, params_b)
         default_flags, _eff, _parts = build_load_flags(default_load, {})
         flags = default_flags
-        display_name = pretty_name(folder if publisher == "local" and folder else os.path.splitext(filename)[0])
-        raw_entries.append(
-            {
-                "id": base_id,
-                "display_name": display_name,
-                "publisher": publisher or "local",
-                "path": real,
-                "link_path": link_path,
-                "rel_path": rel,
-                "is_symlink": os.path.islink(link_path),
-                "size_bytes": int(st.st_size),
-                "params_b": params_b,
-                "params_string": params_string,
-                "quant": quant,
-                "quantization": {"name": quant, "level": quant},
-                "max_context_length": max_ctx or context,
-                "context_length": context,
-                "default_context_length": context,
-                "size_class": size_class,
-                "flags": flags,
-                "default_flags": default_flags,
-                "default_load": default_load,
-                "load_overrides": {},
-                "load_customized": False,
-                "architecture": arch or None,
-                "block_count": next((v for k, v in meta.items() if k.endswith(".block_count")), None),
-                "expert_count": next((v for k, v in meta.items() if k.endswith(".expert_count")), None),
-                "expert_used_count": next((v for k, v in meta.items() if k.endswith(".expert_used_count")), None),
-                "general_name": meta.get("general.name"),
-                "file_type": meta.get("general.file_type"),
-                "size_label": meta.get("general.size_label"),
-            }
+        display_name = pretty_name(
+            folder
+            if publisher == "local" and folder
+            else os.path.splitext(filename_for_id)[0]
         )
+        entry = {
+            "id": base_id,
+            "display_name": display_name,
+            "publisher": publisher or "local",
+            "path": item["path"],
+            "link_path": item["link_path"],
+            "rel_path": rel,
+            "is_symlink": item["is_symlink"],
+            "size_bytes": int(item["size_bytes"]),
+            "params_b": params_b,
+            "params_string": params_string,
+            "quant": quant,
+            "quantization": {"name": quant, "level": quant},
+            "max_context_length": max_ctx or context,
+            "context_length": context,
+            "default_context_length": context,
+            "size_class": size_class,
+            "flags": flags,
+            "default_flags": default_flags,
+            "default_load": default_load,
+            "load_overrides": {},
+            "load_customized": False,
+            "architecture": arch or None,
+            "block_count": next(
+                (v for k, v in meta.items() if k.endswith(".block_count")), None
+            ),
+            "expert_count": next(
+                (v for k, v in meta.items() if k.endswith(".expert_count")), None
+            ),
+            "expert_used_count": next(
+                (v for k, v in meta.items() if k.endswith(".expert_used_count")), None
+            ),
+            "general_name": meta.get("general.name"),
+            "file_type": meta.get("general.file_type"),
+            "size_label": meta.get("general.size_label"),
+            "family_key": model_family_key(filename_for_id),
+            "sharded": bool(item["sharded"]),
+            "shard_count": int(item.get("shard_count") or 1),
+            "shard_parts": item.get("shard_parts") or [],
+            "shard_missing": item.get("shard_missing") or [],
+            "shard_complete": bool(item.get("shard_complete", True)),
+        }
+        raw_entries.append(entry)
 
     # de-dupe model IDs deterministically
     used: dict[str, int] = {}
@@ -692,16 +1016,157 @@ def scan_models(
             entry["id"] = f"{base}-{count}"
         entry["key"] = entry["id"]
 
+    # Match hidden PLE/MTP companions to the closest main model family.
+    for entry in raw_entries:
+        efk = str(entry.get("family_key") or "")
+        matched: dict[str, list[dict]] = {"ple": [], "mtp": []}
+        for aux in aux_entries:
+            if aux.get("family_key") == efk and efk:
+                matched[aux["type"]].append(aux)
+        for kind in ("ple", "mtp"):
+            if not matched[kind] and efk:
+                cands = [
+                    a
+                    for a in aux_entries
+                    if a.get("type") == kind
+                    and a.get("family_key")
+                    and len(a["family_key"]) >= 3
+                    and (
+                        efk.startswith(a["family_key"])
+                        or a["family_key"].startswith(efk)
+                    )
+                ]
+                if cands:
+                    best_len = min(len(a["family_key"]) for a in cands)
+                    matched[kind] = [
+                        a for a in cands if len(a["family_key"]) == best_len
+                    ]
+        entry["auxiliary"] = {
+            "ple": [dict(a) for a in matched["ple"]],
+            "mtp": [dict(a) for a in matched["mtp"]],
+        }
+        for kind in ("ple", "mtp"):
+            for a in matched[kind]:
+                if entry["id"] not in a["model_ids"]:
+                    a["model_ids"].append(entry["id"])
+
+    supported_flags = detect_aux_flags(runtime)
     for entry in raw_entries:
         entry["runtime"] = runtime
         entry["key"] = entry["id"]
         ov = read_load_overrides(entry["id"], overrides_dir)
         defaults = entry.get("default_load") or default_load_settings(
             entry.get("size_class") or "small",
-            int(entry.get("default_context_length") or entry.get("context_length") or 8192),
+            int(
+                entry.get("default_context_length")
+                or entry.get("context_length")
+                or 8192
+            ),
             entry.get("params_b"),
         )
         eff_flags, eff_load, _parts = build_load_flags(defaults, ov)
+        aux_cfg = read_aux_config(entry["id"], overrides_dir)
+        aux_selected: dict[str, dict] = {}
+        aux_applied: dict[str, dict] = {}
+        aux_flags: list[str] = []
+        for kind in ("ple", "mtp"):
+            matches = entry["auxiliary"].get(kind) or []
+            cfg_choice = aux_cfg.get(kind)
+            selected = None
+            auto = True
+            enabled = False
+            if cfg_choice is not None:
+                auto = False
+                enabled = bool(cfg_choice.get("enabled", True))
+                ref = str(cfg_choice.get("path") or "").strip()
+                if ref:
+                    ref_base = os.path.basename(ref.replace("\\", "/"))
+                    def _find_aux(cands):
+                        # Exact path/rel references win; bare filenames only
+                        # match when unambiguous.
+                        for a in cands:
+                            if ref in (a.get("path"), a.get("link_path"), a.get("rel_path")):
+                                return a
+                        by_name = [
+                            a for a in cands if ref_base == a.get("filename")
+                        ]
+                        return by_name[0] if len(by_name) == 1 else None
+
+                    selected = _find_aux(matches)
+                    if selected is None:
+                        pool = [
+                            a
+                            for a in aux_entries
+                            if a.get("type") == kind
+                            and os.path.isfile(str(a.get("path") or ""))
+                        ]
+                        selected = _find_aux(pool)
+            elif matches:
+                selected = sorted(matches, key=lambda a: a.get("filename") or "")[0]
+                enabled = True
+            if selected is not None:
+                spath = str(selected.get("path") or "")
+                aux_selected[kind] = {
+                    "path": spath,
+                    "filename": selected.get("filename")
+                    or os.path.basename(spath),
+                    "enabled": bool(enabled),
+                    "auto": bool(auto),
+                }
+                if enabled:
+                    flag = supported_flags.get(kind)
+                    if flag and spath and os.path.isfile(spath):
+                        aux_flags.append(f"{flag} {shlex_quote(spath)}")
+                        aux_applied[kind] = {
+                            "flag": flag,
+                            "path": spath,
+                            "applied": True,
+                            "source": "auto" if auto else "config",
+                        }
+                    else:
+                        aux_applied[kind] = {
+                            "flag": flag or "",
+                            "path": spath,
+                            "applied": False,
+                            "reason": "missing_file"
+                            if not (spath and os.path.isfile(spath))
+                            else "flag_unsupported",
+                        }
+            elif cfg_choice is not None and str(cfg_choice.get("path") or "").strip():
+                ref = str(cfg_choice.get("path") or "").strip()
+                aux_selected[kind] = {
+                    "path": ref,
+                    "filename": os.path.basename(ref.replace("\\", "/")),
+                    "enabled": bool(enabled),
+                    "auto": False,
+                    "missing": True,
+                }
+                aux_applied[kind] = {
+                    "flag": supported_flags.get(kind) or "",
+                    "path": ref,
+                    "applied": False,
+                    "reason": "missing_file",
+                }
+            else:
+                aux_selected[kind] = {
+                    "path": "",
+                    "filename": "",
+                    "enabled": False,
+                    "auto": bool(auto),
+                }
+        entry["aux_selected"] = aux_selected
+        entry["aux_supported"] = supported_flags
+        entry["aux_flags_applied"] = aux_applied
+        for kind, sel in aux_selected.items():
+            if sel.get("enabled") and sel.get("path"):
+                for a in aux_entries:
+                    if a.get("path") == sel["path"]:
+                        a["selected"] = True
+                        if entry["id"] not in a["selected_for"]:
+                            a["selected_for"].append(entry["id"])
+        full_flags = eff_flags
+        if aux_flags:
+            full_flags = (full_flags + " " + " ".join(aux_flags)).strip()
         entry["default_context_length"] = int(
             defaults.get("context_length")
             or entry.get("default_context_length")
@@ -712,20 +1177,91 @@ def scan_models(
         entry["default_flags"] = build_load_flags(defaults, {})[0]
         entry["load_overrides"] = ov
         entry["load_customized"] = bool(ov)
-        entry["context_length"] = int(eff_load.get("context_length") or entry["default_context_length"])
-        entry["flags"] = eff_flags
+        entry["context_length"] = int(
+            eff_load.get("context_length") or entry["default_context_length"]
+        )
+        entry["flags"] = full_flags
+    if return_extra:
+        return raw_entries, skipped, aux_entries
     return raw_entries, skipped
 
 
+def scan_strata_files(models_root: str) -> list[dict]:
+    """List direct-download .strata files on disk for display/management."""
+    root = os.path.abspath(os.path.expanduser(models_root))
+    found = []
+    seen_real: set[str] = set()
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for filename in sorted(filenames):
+            if not filename.lower().endswith(".strata"):
+                continue
+            link_path = os.path.join(dirpath, filename)
+            if os.path.islink(link_path) and not os.path.exists(link_path):
+                continue
+            real = os.path.realpath(link_path)
+            if not os.path.isfile(real) or real in seen_real:
+                continue
+            seen_real.add(real)
+            try:
+                st = os.stat(real)
+            except OSError:
+                continue
+            rel = os.path.relpath(link_path, root).replace("\\", "/")
+            found.append((link_path, real, st, filename, rel))
+    found.sort(key=lambda x: x[4].lower())
+    out = []
+    used: dict[str, int] = {}
+    for link_path, real, st, filename, rel in found:
+        parts = rel.split("/")
+        publisher = parts[0] if len(parts) > 1 else "local"
+        if parts and parts[0].lower() == "url":
+            publisher = "url"
+        if parts and parts[0].lower() == "local":
+            publisher = "local"
+        stem_rel = os.path.splitext(rel)[0]
+        base = "stratafile-" + slugify(stem_rel.replace("/", "-"))
+        count = used.get(base, 0) + 1
+        used[base] = count
+        mid = base if count == 1 else f"{base}-{count}"
+        out.append(
+            {
+                "id": mid,
+                "key": mid,
+                "display_name": pretty_name(os.path.splitext(filename)[0]),
+                "type": "strata-file",
+                "publisher": publisher or "local",
+                "path": real,
+                "link_path": link_path,
+                "rel_path": rel,
+                "filename": filename,
+                "size_bytes": int(st.st_size),
+                "is_symlink": os.path.islink(link_path),
+                "loadable": False,
+            }
+        )
+    return out
+
+
 def render_yaml(models: list[dict], registry_path: str, models_root: str) -> str:
+    loadable = [
+        m
+        for m in models
+        if not (m.get("sharded") and not m.get("shard_complete", True))
+    ]
     lines = [
         "# Generated by llama-swap-scan.py — do not edit by hand.",
         f"# Source models root: {models_root}",
         f"# Registry: {registry_path}",
-        f"# Models: {len(models)} (one at a time; VRAM is reclaimed on swap/unload)",
+        f"# Models: {len(loadable)} (one at a time; VRAM is reclaimed on swap/unload)",
         "models:",
     ]
     for m in models:
+        if m.get("sharded") and not m.get("shard_complete", True):
+            missing = ", ".join(m.get("shard_missing") or [])
+            lines.append(
+                f"  # skipped incomplete shard set: {m.get('id')} (missing: {missing})"
+            )
+            continue
         cmd_parts = [
             m["runtime"],
             "-m",
@@ -740,7 +1276,7 @@ def render_yaml(models: list[dict], registry_path: str, models_root: str) -> str
         cmd = " ".join(shlex_quote(p) for p in cmd_parts) + " " + m["flags"]
         lines.append(f"  {yaml_quote(m['id'])}:")
         lines.append(f"    cmd: {yaml_quote(cmd)}")
-    if not models:
+    if not loadable:
         lines.append("  {}")
     lines.append("")
     return "\n".join(lines)
@@ -774,7 +1310,10 @@ def main(argv=None) -> int:
     if not os.path.isdir(root):
         print(f"models root not found: {root}", file=sys.stderr)
         return 1
-    models, skipped = scan_models(root, args.runtime, args.overrides_dir)
+    models, skipped, auxiliary = scan_models(
+        root, args.runtime, args.overrides_dir, return_extra=True
+    )
+    strata_files = scan_strata_files(root)
     registry = {
         "generated_at": time.time(),
         "models_root": root,
@@ -783,6 +1322,9 @@ def main(argv=None) -> int:
         "config_path": args.config,
         "models": models,
         "skipped": skipped,
+        "auxiliary": auxiliary,
+        "strata_files": strata_files,
+        "aux_supported": detect_aux_flags(args.runtime),
     }
     yaml_text = render_yaml(models, args.registry, root)
     write_atomic(args.config, yaml_text)

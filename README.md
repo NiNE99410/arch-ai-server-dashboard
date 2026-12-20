@@ -488,7 +488,15 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 ### ดาวน์โหลด (Downloads)
 - ค้นหาโมเดล GGUF จาก Hugging Face พร้อมประเมินว่า fit กับ VRAM
 - ดาวน์โหลด/หยุด/ทำต่อ, เก็บงานไว้ใน `state/hf-jobs.json`
+- **รองรับ `.gguf` และ `.strata`** รวมถึง URL ของ Hugging Face ที่มี `/blob/` (แปลงเป็น `/resolve/` อัตโนมัติก่อนดาวน์โหลด) — งานดาวน์โหลดแสดง progress ต่อส่วนและ resume ได้
+- **รองรับ GGUF แบบแบ่งส่วน (sharded)** เช่น `*-00001-of-00002.gguf`: เลือกไฟล์ส่วนใดส่วนหนึ่งแล้วจะค้นหาและดาวน์โหลดทุกส่วน (sibling) ลงโฟลเดอร์เดียวกัน, แสดงเป็นโมเดลเดียวพร้อมขนาดรวม/จำนวนส่วน, เตือนส่วนที่ขาด และบล็อกการโหลดจนกว่าจะครบ (ส่ง `-m` เฉพาะส่วน `*-00001-of-*.gguf` ให้ `llama-server`)
 - **ตรวจพื้นที่ว่างก่อนดาวน์โหลด** (margin + ขนาดจริงจาก `Content-Length`/`Content-Range`), **resume ด้วย HTTP Range** เมื่อเน็ตหลุด, retry แบบ backoff และรายงาน `progress_pct` / `attempts` / `retries` / `resumed`
+
+### PLE / MTP Companion Files
+- ตรวจชื่อไฟล์ `*-PLE-*`, `*-ple*.gguf`, `*-MTP-*`, `*-mtp*.gguf` แล้วซ่อนจากรายการโมเดลหลัก
+- จับคู่กับโมเดลตระกูลเดียวกันอัตโนมัติ; เลือก/เปิด-ปิดคู่ PLE/MTP ได้จากตัวควบคุมใต้ชื่อโมเดล (บันทึกใน `dashboard/state/model-configs/<model>.json` ฟิลด์ `aux`)
+- ส่ง flag (`--ple-gguf` / `--mtp-*` เป็นต้น) เฉพาะที่ installed `llama-server --help` รองรับจริงเท่านั้น
+- แผง **PLE / MTP Companion Files** ในหน้า Models ใช้จัดการและลบไฟล์ได้ (เช่นเดียวกับแผงไฟล์ `.strata`)
 
 ### API & Usage
 - เปิด/ปิด gateway และการบังคับ API key
@@ -508,6 +516,7 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 ### ตั้งค่า (Settings)
 - ความปลอดภัย: เปลี่ยนรหัส, เปิด/ปิด 2FA, ดู otpauth URI
 - Rescan/Resync โมเดล, Restart llama-swap
+- **Restart Dashboard** (`POST /api/system/restart-dashboard`, ปุ่มในแท็บ Settings) — ตั้งเวลารีสตาร์ตแบบ background หลัง 1 วินาที, มี checkbox restart Dashboard หลัง update/rollback (ค่าเริ่มต้นเปิด) และหน้าเว็บ poll `/api/auth/status` เพื่อรอ PID ใหม่แล้วโหลดใหม่เอง
 - **Power**: Reboot / Shutdown — ต้องพิมพ์ `REBOOT` หรือ `SHUTDOWN` ให้ตรง + ติ๊กยืนยัน แล้วยืนยันซ้ำใน **confirmation modal** (กล่องยืนยันกลางจอ) อีกครั้ง
 - ตั้งค่า idle auto-unload, backup/restore (ไม่รวม secrets)
 - **Config Backup / Restore (.zip)**: รวม presets, ชื่อ API key (ไม่มี hash/token), per-model configs, idle/benchmarks และ gateway switches ในไฟล์ `.zip` เดียว; restore คืนชื่อคีย์ให้คีย์เดิมที่ id ตรงกันโดยไม่แตะ hash/token/scope

@@ -307,7 +307,7 @@
     </div>
     <div class="panel">
       <div class="panel-head wrap">
-        <h2>Models <span id="modelsCount" class="muted mono"></span> <span class="help-tip" title="Load ตั้งค่าการโหลด/ประมาณ VRAM • ปุ่ม sliders แก้ค่าต่อโมเดล • ลบได้เฉพาะไฟล์ GGUF ปกติ">?</span></h2>
+        <h2>Models <span id="modelsCount" class="muted mono"></span> <span class="help-tip" title="Load ตั้งค่าการโหลด/ประมาณ VRAM • ปุ่ม sliders แก้ค่าต่อโมเดล • รองรับ .gguf, .strata และ GGUF แบบแบ่งส่วน (sharded) • PLE/MTP ถูกซ่อนไว้ด้านล่าง">?</span></h2>
         <div class="toolbar">
           <input id="modelSearch" class="input" type="search" placeholder="ค้นหาโมเดล…">
           <select id="modelType" class="input">
@@ -338,6 +338,21 @@
           </tbody>
         </table>
       </div>
+    </div>
+    <div class="panel" id="auxPanel">
+      <div class="panel-head wrap">
+        <h2>PLE / MTP Companion Files <span id="auxCount" class="badge">0</span> <span class="help-tip" title="ไฟล์ PLE/MTP ถูกซ่อนจากรายการโมเดลหลักและจับคู่กับโมเดลตระกูลเดียวกันโดยอัตโนมัติ — เปิด/ปิดหรือเลือกรุ่นได้ใต้ชื่อโมเดล">?</span></h2>
+        <span id="auxSupported" class="muted mono small"></span>
+      </div>
+      <p class="hint">ไฟล์ PLE/MTP ถูกซ่อนจากรายการโมเดลหลัก — Dashboard จับคู่ให้ตามชื่อตระกูลโมเดล และส่งเฉพาะ flag ที่ installed llama-server รองรับ</p>
+      <div id="auxList" class="aux-list"><p class="muted">ยังไม่พบไฟล์ PLE/MTP</p></div>
+    </div>
+    <div class="panel" id="strataFilesPanel">
+      <div class="panel-head wrap">
+        <h2>ไฟล์ .strata <span id="strataFilesCount" class="badge">0</span></h2>
+      </div>
+      <p class="hint">ไฟล์ .strata ที่ดาวน์โหลดไว้ในโฟลเดอร์โมเดล (แสดงสถานะและลบได้)</p>
+      <div id="strataFilesList" class="aux-list"><p class="muted">ยังไม่มีไฟล์ .strata</p></div>
     </div>
   </section>
 
@@ -810,10 +825,10 @@
       <div class="panel-head wrap">
         <div>
           <h2 id="hfSearchTitle">ค้นหาโมเดล LLM จาก Hugging Face</h2>
-          <p class="hint" id="hfSearchHint">เฉพาะไฟล์ .gguf • เช็คขนาดเทียบ VRAM 12 GB</p>
+          <p class="hint" id="hfSearchHint">รองรับไฟล์ .gguf / .strata • เช็คขนาดเทียบ VRAM 12 GB</p>
         </div>
         <div class="seg" id="hfKind">
-          <button class="seg-btn active" data-kind="model" type="button">LLM (.gguf)</button>
+          <button class="seg-btn active" data-kind="model" type="button">LLM (.gguf / .strata)</button>
           <button class="seg-btn" data-kind="checkpoint" type="button">โมเดลภาพ (.safetensors)</button>
         </div>
       </div>
@@ -895,7 +910,7 @@
         </div>
       </div>
       <div class="hf-search">
-        <input id="hfManualUrl" class="input mono" type="text" placeholder="https://huggingface.co/user/repo/resolve/main/model.safetensors">
+        <input id="hfManualUrl" class="input mono" type="text" placeholder="https://huggingface.co/user/repo/resolve/main/model-Q4_K_M.gguf หรือ .strata">
         <select id="hfManualKind" class="input" style="max-width:220px">
           <option value="auto">ตามโหมดค้นหาด้านบน</option>
           <option value="checkpoint">Checkpoint (SDXL)</option>
@@ -903,7 +918,7 @@
           <option value="text_encoder">Text Encoder</option>
           <option value="vae">VAE</option>
           <option value="lora">LoRA</option>
-          <option value="model">LLM (.gguf)</option>
+          <option value="model">LLM (.gguf / .strata)</option>
         </select>
         <button id="hfManualBtn" class="btn" type="button">ดาวน์โหลด</button>
       </div>
