@@ -9,7 +9,7 @@ if [ "${EUID:-$(id -u)}" -ne 0 ]; then
   exit 1
 fi
 
-STATE_DIR="${SUDO_HOME:-$(getent passwd "${SUDO_USER:-$(id -un)}" | cut -d: -f6)}/local-ai-headless"
+STATE_DIR="${XDG_STATE_HOME:-$(getent passwd "${SUDO_USER:-$(id -un)}" | cut -d: -f6)/.local/state}/arch-ai-dashboard"
 PREV_FILE="${STATE_DIR}/previous-default-target.txt"
 PREV="graphical.target"
 if [ -f "$PREV_FILE" ]; then
@@ -23,7 +23,7 @@ Default boot target restored to: $PREV
 
 The AI user services are still installed/enabled. To stop/disable them
 (run as the normal user, NOT with sudo):
-  systemctl --user disable --now lmstudio-headless.service ollama-docker-bridge.service
+  systemctl --user disable --now ollama-docker-bridge.service
 
 To start the desktop right now:
   sudo systemctl start graphical.target

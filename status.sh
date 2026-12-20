@@ -8,11 +8,16 @@ COOKIE_JAR="$(mktemp)"
 trap 'rm -f "$COOKIE_JAR"' EXIT
 # Password moved to state/admin.json (PBKDF2) in v2 — allow an explicit env var
 # for this helper without writing the secret to disk.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${DASHBOARD_ENV_FILE:-}"
-if [ -z "$ENV_FILE" ]; then
-  for cand in "$HOME/arch-ai-server-dashboard/dashboard/.env" "$HOME/local-ai-headless/dashboard/.env"; do
-    if [ -f "$cand" ]; then ENV_FILE="$cand"; break; fi
-  done
+if [ -z "$ENV_FILE" ] && [ -f "$SCRIPT_DIR/dashboard/.env" ]; then
+  ENV_FILE="$SCRIPT_DIR/dashboard/.env"
+fi
+if [ -z "$ENV_FILE" ] && [ -r /etc/llama-swap/install-path ]; then
+  INSTALL_PATH="$(head -n 1 /etc/llama-swap/install-path | tr -d '\r')"
+  if [ -n "$INSTALL_PATH" ] && [ -f "$INSTALL_PATH/dashboard/.env" ]; then
+    ENV_FILE="$INSTALL_PATH/dashboard/.env"
+  fi
 fi
 DASH_PASS="${DASHBOARD_PASSWORD:-$(sed -n 's/^[[:space:]]*DASHBOARD_PASSWORD[[:space:]]*=[[:space:]]*//p' "${ENV_FILE:-/dev/null}" 2>/dev/null | tail -1 | sed -e 's/^"//' -e 's/"$//')}"
 if [ -z "$DASH_PASS" ]; then
@@ -31,7 +36,7 @@ systemctl get-default
 
 echo
 echo "===== user services ====="
-systemctl --user --no-pager --full status arch-ai-dashboard.service llama-swap-user.service comfyui.service ollama-docker-bridge.service 2>&1 | sed -n '1,80p'
+systemctl --user --no-pager --full status arch-ai-dashboard.service comfyui.service 2>&1 | sed -n '1,80p'
 
 echo
 echo "===== system llama-swap.service ====="
@@ -45,7 +50,6 @@ echo
 echo "===== llama-swap ====="
 systemctl is-enabled llama-swap.service 2>/dev/null | sed 's/^/system service enabled: /' || true
 systemctl is-active llama-swap.service 2>/dev/null | sed 's/^/system service active : /' || true
-systemctl --user is-active llama-swap-user.service 2>/dev/null | sed 's/^/user service active   : /' || true
 printf 'health: '
 curl -s --max-time 3 http://127.0.0.1:1234/health 2>/dev/null || true
 echo

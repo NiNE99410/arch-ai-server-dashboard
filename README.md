@@ -96,8 +96,8 @@
 ### ติดตั้ง
 
 ```bash
-git clone git@github.com:NiNE99410/arch-ai-server-dashboard.git ~/local-ai-headless
-cd ~/local-ai-headless
+git clone git@github.com:NiNE99410/arch-ai-server-dashboard.git ~/arch-ai-server-dashboard
+cd ~/arch-ai-server-dashboard
 ./install.sh
 ```
 
@@ -142,7 +142,7 @@ TAILSCALE_AUTHKEY=tskey-...   # ใช้เมื่อ INSTALL_TAILSCALE=1; �
 TAILSCALE_HOSTNAME=ai-box
 DASHBOARD_USER=youruser       # user ที่เป็นเจ้าของ stack
 DASHBOARD_PORT=3001
-INSTALL_DIR=~/local-ai-headless
+INSTALL_DIR=~/arch-ai-server-dashboard
 REPO_URL=git@github.com:NiNE99410/arch-ai-server-dashboard.git
 SKIP_LLAMA_CPP=1
 INSTALL_OPENWEBUI=0           # 1 = ติดตั้ง Open WebUI (optional, default 0)
@@ -172,8 +172,8 @@ repo นี้ตั้งเป็น **private** — ต้องยืนย�
 ```bash
 # บนเครื่องใหม่ (ติดตั้ง gh ก่อน: sudo pacman -S github-cli)
 gh auth login
-gh repo clone NiNE99410/arch-ai-server-dashboard ~/local-ai-headless
-cd ~/local-ai-headless && ./install.sh
+gh repo clone NiNE99410/arch-ai-server-dashboard ~/arch-ai-server-dashboard
+cd ~/arch-ai-server-dashboard && ./install.sh
 ```
 
 ### วิธี B — one-liner (ไม่ clone ก่อน)
@@ -343,7 +343,7 @@ chmod 600 dashboard/.env
 | 02 | `scripts/02_system_deps.sh` | สแกน GPU ก่อนติดตั้งไดรเวอร์, ติดตั้ง base tools (`openssh`), AUR helper (`yay`/`paru`), ไดรเวอร์ตาม vendor (NVIDIA `nvidia-dkms`+`cuda`+`nvidia-container-toolkit`, AMD `mesa`/`vulkan-radeon`, Intel, CPU), ตรวจ/build DKMS ให้ครบทุก kernel ก่อน `mkinitcpio -P`, userspace ของ GPU รองในเครื่อง hybrid, docker — โหลด nvidia module และ `nvidia-ctk` (ข้ามใน mock) |
 | 03 | `scripts/03_ai_backends.sh` | build llama.cpp (`GGML_CUDA`/`HIP`/CPU), ดาวน์โหลด llama-swap release, รัน `install-llama-swap-root.sh`; Open WebUI + ComfyUI + OpenRGB + Strata + Tailscale เป็น **optional** (ข้ามโดย default เว้นแต่สั่ง `--with-openwebui` / `--with-comfyui` / `--with-openrgb` / `--with-strata` / `--with-tailscale`) รองรับ `COMPONENTS_ONLY=1` และ dry-run |
 | 04 | `scripts/04_network_headless.sh` | เปิด `sshd` (รัน `ssh-keygen -A` สร้าง host keys ที่ยังไม่มีก่อน `sshd -t`); ถ้า `--with-tailscale` จะติดตั้ง/เปิด `tailscaled`, ตั้ง operator เป็น user ของ Dashboard, แล้ว `tailscale up` ด้วย `TAILSCALE_AUTHKEY` (ถ้าไม่ตั้ง key จะข้ามไปล็อกอินในแท็บ Tailscale); ปิด display manager, `set-default multi-user.target` (จำค่าเดิม), เปิดพอร์ต firewalld ถ้ามี |
-| 05 | `scripts/05_dashboard_setup.sh` | สร้าง/รวม `.env` + สุ่ม secrets, สร้าง state dir `0700`, เขียน user unit `arch-ai-dashboard.service` (พร้อม migrate จาก `lmstudio-dashboard.service` เดิมอย่างปลอดภัย), `enable --now`, ติดตั้ง sudoers (จำกัดคำสั่ง) + polkit rule, ตรวจ health |
+| 05 | `scripts/05_dashboard_setup.sh` | สร้าง/รวม `.env` + สุ่ม secrets + auto-fill path keys (`DASHBOARD_REPO_DIR`, `MODELS_ROOT`, `INSTALL_DIR`, `DASHBOARD_LOG_DIR`, `TOTP_ISSUER`), สร้าง state/logs/models dirs, เขียน user unit `arch-ai-dashboard.service`, `enable --now`, ติดตั้ง sudoers (`/etc/sudoers.d/arch-ai-dashboard`) + polkit rule, ตรวจ health |
 
 ตัวอย่างรัน stage เดี่ยว:
 
@@ -355,7 +355,7 @@ sudo bash scripts/05_dashboard_setup.sh
 
 ### สิทธิ์ที่ติดตั้งให้ (จำกัดมาก)
 
-`/etc/sudoers.d/local-ai-headless` — NOPASSWD เฉพาะ:
+`/etc/sudoers.d/arch-ai-dashboard` — NOPASSWD เฉพาะ:
 
 ```
 /usr/bin/systemctl reboot
@@ -368,7 +368,7 @@ sudo bash scripts/05_dashboard_setup.sh
 /usr/bin/renice
 ```
 
-`/etc/polkit-1/rules.d/50-local-ai-headless.rules` — อนุญาตเฉพาะ user นี้ให้ reboot/power-off ผ่าน logind (ไม่ต้องกรอกรหัส)
+`/etc/polkit-1/rules.d/50-arch-ai-dashboard.rules` — อนุญาตเฉพาะ user นี้ให้ reboot/power-off ผ่าน logind (ไม่ต้องกรอกรหัส)
 
 ---
 
@@ -679,12 +679,12 @@ curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/tailscale/logout -H 'Con
 ```bash
 # ทดสอบ token ตรง ๆ (เครื่องเดียวกัน)
 curl -s http://127.0.0.1:3001/api/power/summary?period=day \
-  -H "X-MCP-Token: $(cat ~/local-ai-headless/dashboard/state/mcp-token)"
+  -H "X-MCP-Token: $(cat dashboard/state/mcp-token)"
 
 # รัน MCP server (stdio JSON-RPC 2.0) — ตั้งค่าใน MCP client
 MCP_DASHBOARD_URL=http://127.0.0.1:3001 \
-MCP_TOKEN_FILE=~/local-ai-headless/dashboard/state/mcp-token \
-python3 ~/local-ai-headless/dashboard/mcp_server.py
+MCP_TOKEN_FILE=dashboard/state/mcp-token \
+python3 dashboard/mcp_server.py
 ```
 
 ตัวอย่าง config ของ MCP client (stdio):
@@ -694,10 +694,10 @@ python3 ~/local-ai-headless/dashboard/mcp_server.py
   "mcpServers": {
     "arch-ai-dashboard": {
       "command": "python3",
-      "args": ["/home/<user>/local-ai-headless/dashboard/mcp_server.py"],
+      "args": ["<repo>/dashboard/mcp_server.py"],
       "env": {
         "MCP_DASHBOARD_URL": "http://127.0.0.1:3001",
-        "MCP_TOKEN_FILE": "/home/<user>/local-ai-headless/dashboard/state/mcp-token"
+        "MCP_TOKEN_FILE": "<repo>/dashboard/state/mcp-token"
       }
     }
   }
@@ -742,12 +742,8 @@ systemctl --user restart arch-ai-dashboard.service
 systemctl --user status arch-ai-dashboard.service --no-pager -l
 journalctl --user -u arch-ai-dashboard.service -n 50 --no-pager
 
-# ย้ายจาก unit ชื่อเดิม (lmstudio-dashboard.service) — ทำด้วยมือหรือรัน stage 05 ซ้ำ
-# (สคริปต์จะ backup unit เดิม, stop/disable เฉพาะ unit เดิม, เขียน unit ใหม่ และ enable --now)
-systemctl --user disable --now lmstudio-dashboard.service
-mv ~/.config/systemd/user/lmstudio-dashboard.service \
-   ~/.config/systemd/user/lmstudio-dashboard.service.bak
-cp ~/local-ai-headless/arch-ai-dashboard.service ~/.config/systemd/user/arch-ai-dashboard.service
+# เขียน unit ใหม่จาก repo แล้ว reload (stage 05 ทำให้นี้อยู่แล้ว)
+cp arch-ai-dashboard.service ~/.config/systemd/user/arch-ai-dashboard.service
 systemctl --user daemon-reload
 systemctl --user enable --now arch-ai-dashboard.service
 systemctl --user status arch-ai-dashboard.service --no-pager -l
@@ -771,7 +767,7 @@ docker restart open-webui
 systemctl --user restart arch-ai-dashboard.service
 
 # เช็คทั้งหมด
-~/local-ai-headless/status.sh
+./status.sh
 ```
 
 รีบูตเครื่อง (headless — ทุก service กลับมาเอง ยกเว้น ComfyUI):
@@ -836,7 +832,7 @@ curl -s http://127.0.0.1:1234/health; echo
 **บันทึกค่า load แล้วขึ้น error ตัวช่วยเก่า / `resync.ok=false`**
 
 ```bash
-sudo bash ~/local-ai-headless/install-llama-swap-root.sh
+sudo bash "$PWD/install-llama-swap-root.sh"
 systemctl --user restart arch-ai-dashboard.service
 ```
 
@@ -846,10 +842,10 @@ systemctl --user restart arch-ai-dashboard.service
 
 **ปุ่ม Reboot / Shutdown ขึ้นว่าไม่มีสิทธิ์**
 
-- ต้องมี NOPASSWD สำหรับ `/usr/bin/systemctl reboot` และ `/usr/bin/systemctl poweroff` ใน `/etc/sudoers.d/local-ai-headless`
+- ต้องมี NOPASSWD สำหรับ `/usr/bin/systemctl reboot` และ `/usr/bin/systemctl poweroff` ใน `/etc/sudoers.d/arch-ai-dashboard`
 - `shutdown` ใช้ endpoint `POST /api/system/shutdown` (body `{"confirm":true,"phrase":"SHUTDOWN"}`) — ถ้าไม่มีสิทธิ์จะตอบ `403` พร้อมคำแนะนำ ไม่สั่งปิดเครื่อง
 
-- ตรวจ `/etc/sudoers.d/local-ai-headless` (ติดตั้งโดย stage 05 หรือ `install-llama-swap-root.sh`)
+- ตรวจ `/etc/sudoers.d/arch-ai-dashboard` (ติดตั้งโดย stage 05 หรือ `install-llama-swap-root.sh`)
 - **อย่าทดสอบด้วย `sudo -n /usr/bin/systemctl reboot`** เพราะรีบูตจริง — ใช้ `sudo -n -l` ดูสิทธิ์แทน
 
 **ComfyUI ไม่ขึ้น**
@@ -970,22 +966,22 @@ arch-ai-server-dashboard/
 
 ไฟล์ที่ตัวติดตั้งสร้างนอก repo:
 `/usr/local/bin/{llama-swap,llama-swap-scan,llama-swap-sync,llama-server,ai-stack-uninstall}`,
-`/etc/llama-swap/{config.yaml,models.json,install-path}`,
+`/etc/llama-swap/{config.yaml,models.json,install-path,models-root,runtime}`,
 `/etc/systemd/system/llama-swap.service`,
-`/etc/sudoers.d/local-ai-headless`,
-`/etc/polkit-1/rules.d/50-local-ai-headless.rules`,
+`/etc/sudoers.d/arch-ai-dashboard`,
+`/etc/polkit-1/rules.d/50-arch-ai-dashboard.rules`,
+`/etc/modules-load.d/i2c.conf` (i2c-dev + i2c-i801 สำหรับ OpenRGB),
 `~/.config/systemd/user/arch-ai-dashboard.service`
 
 ไม่มีไฟล์โมเดลหรือข้อมูลผู้ใช้เดิมถูกลบ — การติดตั้งเขียนทับเฉพาะไฟล์ที่สคริปต์สร้างเอง
 (และ Open WebUI / ComfyUI / OpenRGB / Strata / Tailscale จะถูกติดตั้ง/เปิดใช้เฉพาะเมื่อสั่ง `--with-openwebui` / `--with-comfyui` / `--with-openrgb` / `--with-strata` / `--with-tailscale`)
 
-### การย้าย service เดิม `lmstudio-dashboard.service` → `arch-ai-dashboard.service`
+### Unit ของ Dashboard
 
-- unit ใหม่ชื่อ `arch-ai-dashboard.service` (ไฟล์ `arch-ai-dashboard.service` ใน repo)
-- `scripts/05_dashboard_setup.sh` ตรวจพบ unit เก่าอัตโนมัติ: สำรอง unit เดิม, หยุด/ปิดใช้งานเฉพาะ `lmstudio-dashboard.service`, เขียน unit ใหม่, `daemon-reload` และ `enable --now arch-ai-dashboard.service` (โหมด `DRY_RUN=1` จะแสดงแผนโดยไม่แก้ไฟล์/ไม่แตะ systemd)
-- ตรวจสถานะและ log ด้วยชื่อใหม่: `systemctl --user status arch-ai-dashboard.service` / `journalctl --user -u arch-ai-dashboard.service`
-- หลังย้ายแล้ว ลบ backup unit เดิมได้เมื่อตรวจสอบว่าใช้งานได้: `rm ~/.config/systemd/user/lmstudio-dashboard.service.bak`
-- rollback กลับ unit เดิม (ถ้าจำเป็น): `systemctl --user disable --now arch-ai-dashboard.service && mv ~/.config/systemd/user/lmstudio-dashboard.service.bak ~/.config/systemd/user/lmstudio-dashboard.service && systemctl --user daemon-reload && systemctl --user enable --now lmstudio-dashboard.service`
+- unit ชื่อ `arch-ai-dashboard.service` (ไฟล์ `arch-ai-dashboard.service` ใน repo)
+- `scripts/05_dashboard_setup.sh` เขียน unit ใหม่และ `enable --now` ให้อัตโนมัติ (โหมด `DRY_RUN=1` แสดงแผนโดยไม่แก้ไฟล์/ไม่แตะ systemd)
+- unit เก่าของเครื่องเดิมถูกล้างโดย `scripts/uninstall_ai_stack.sh`
+- ตรวจสถานะและ log: `systemctl --user status arch-ai-dashboard.service` / `journalctl --user -u arch-ai-dashboard.service`
 
 ---
 

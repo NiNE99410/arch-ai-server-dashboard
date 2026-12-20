@@ -12,12 +12,11 @@
 #      any previous generated config to config.yaml.bak.
 #   4. Installs + enables llama-swap.service on 0.0.0.0:1234 (User=$SUDO_USER,
 #      -watch-config=true, one model at a time so VRAM is reclaimed on swap).
-#   5. Installs /etc/sudoers.d/local-ai-headless with NOPASSWD ONLY for:
-#        /usr/bin/systemctl reboot
-#        /usr/bin/systemctl restart llama-swap.service
+#   5. Installs /etc/sudoers.d/arch-ai-dashboard with NOPASSWD ONLY for:
+#        /usr/bin/systemctl reboot|poweroff|restart|start|stop llama-swap.service
 #        /usr/local/bin/llama-swap-sync
-#   6. Disables the old lmstudio-headless (llmster) and temporary llama-swap-user
-#      user services so port 1234 is owned by the system service.
+#        /usr/bin/openrgb
+#   6. Enables + starts the llama-swap system service on port 1234.
 #
 # This script never deletes model, OS, user-data, or desktop files.
 set -euo pipefail
@@ -90,6 +89,7 @@ SYSTEMCTL="${SYSTEMCTL:-/usr/bin/systemctl}"
 [ -x "$BASE/llama-swap-scan.py" ] || { echo "ไม่พบ $BASE/llama-swap-scan.py" >&2; exit 1; }
 [ -f "$BASE/llama-swap-sync.sh" ] || { echo "ไม่พบ $BASE/llama-swap-sync.sh" >&2; exit 1; }
 [ -x "$RUNTIME" ] || { echo "ไม่พบ llama-server runtime: $RUNTIME" >&2; exit 1; }
+install -d -o "$TARGET_USER" -g "$(id -gn "$TARGET_USER")" -m 755 "$MODELS_ROOT"
 [ -d "$MODELS_ROOT" ] || { echo "ไม่พบโฟลเดอร์โมเดล: $MODELS_ROOT" >&2; exit 1; }
 [ -x "$SYSTEMCTL" ] || { echo "ไม่พบ systemctl: $SYSTEMCTL" >&2; exit 1; }
 
@@ -109,24 +109,7 @@ if [ -f "$BASE/scripts/uninstall_ai_stack.sh" ]; then
 fi
 /usr/local/bin/llama-swap -version || true
 
-echo "== 2) ปิดบริการเดิมที่ใช้พอร์ต 1234 =="
-"$SYSTEMCTL" disable --now lmstudio-headless.service 2>/dev/null || true
-"$SYSTEMCTL" disable --now llama-swap-user.service 2>/dev/null || true
-# Disable the user-level units for TARGET_USER (requires a running user manager;
-# ignore failures if there is no active session).
-run_user_systemctl() {
-  runuser -u "$TARGET_USER" -- env \
-    HOME="$TARGET_HOME" \
-    XDG_RUNTIME_DIR="/run/user/$TARGET_UID" \
-    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$TARGET_UID/bus" \
-    "$SYSTEMCTL" --user "$@"
-}
-if [ -d "/run/user/$TARGET_UID" ]; then
-  run_user_systemctl disable --now lmstudio-headless.service 2>/dev/null || true
-  run_user_systemctl disable --now llama-swap-user.service 2>/dev/null || true
-fi
-
-echo "== 3) สร้าง config/registry จากไฟล์ GGUF (scan + validate) =="
+echo "== 2) สร้าง config/registry จากไฟล์ GGUF (scan + validate) =="
 install -d -m 755 /etc/llama-swap
 LLAMA_SWAP_MODELS_ROOT="$MODELS_ROOT" LLAMA_SWAP_RUNTIME="$RUNTIME" \
   LLAMA_SWAP_CONFIG=/etc/llama-swap/config.yaml \
@@ -134,13 +117,12 @@ LLAMA_SWAP_MODELS_ROOT="$MODELS_ROOT" LLAMA_SWAP_RUNTIME="$RUNTIME" \
   /usr/local/bin/llama-swap-sync
 /usr/local/bin/llama-swap -config /etc/llama-swap/config.yaml -validate
 
-echo "== 4) เขียน systemd unit: llama-swap.service =="
+echo "== 3) เขียน systemd unit: llama-swap.service =="
 cat > /etc/systemd/system/llama-swap.service <<EOF
 [Unit]
 Description=llama-swap OpenAI-compatible LLM router (llama.cpp CUDA)
 After=network-online.target
 Wants=network-online.target
-Conflicts=lmstudio-headless.service
 
 [Service]
 Type=simple
@@ -161,24 +143,31 @@ WantedBy=multi-user.target
 EOF
 chmod 644 /etc/systemd/system/llama-swap.service
 
-echo "== 5) sudoers แบบจำกัดคำสั่ง ($TARGET_USER) =="
-cat > /etc/sudoers.d/local-ai-headless <<EOF
-# Local AI Headless Dashboard — limited root actions only (no general sudo)
-$TARGET_USER ALL=(root) NOPASSWD: $SYSTEMCTL reboot
-$TARGET_USER ALL=(root) NOPASSWD: $SYSTEMCTL poweroff
-$TARGET_USER ALL=(root) NOPASSWD: $SYSTEMCTL restart llama-swap.service
+echo "== 4) sudoers แบบจำกัดคำสั่ง ($TARGET_USER) =="
+SUDOERS_FILE=/etc/sudoers.d/arch-ai-dashboard
+sudoers_tmp="$(mktemp)"
+cat > "$sudoers_tmp" <<EOF
+# Arch AI Dashboard — limited root actions only (no general sudo)
+$TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl reboot
+$TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff
+$TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl restart llama-swap.service
+$TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl start llama-swap.service
+$TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl stop llama-swap.service
 $TARGET_USER ALL=(root) NOPASSWD: /usr/local/bin/llama-swap-sync
 $TARGET_USER ALL=(root) NOPASSWD: /usr/local/bin/ai-stack-uninstall
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/nvidia-smi
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/cpupower
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/renice
+$TARGET_USER ALL=(root) NOPASSWD: /usr/bin/openrgb
 EOF
-chmod 440 /etc/sudoers.d/local-ai-headless
 if [ -x /usr/bin/visudo ]; then
-  /usr/bin/visudo -cf /etc/sudoers.d/local-ai-headless
+  /usr/bin/visudo -cf "$sudoers_tmp" >/dev/null
 fi
+install -d -m 755 /etc/sudoers.d
+install -m 440 -o root -g root "$sudoers_tmp" "$SUDOERS_FILE"
+rm -f "$sudoers_tmp"
 
-echo "== 6) เปิดใช้งาน llama-swap.service =="
+echo "== 5) เปิดใช้งาน llama-swap.service =="
 "$SYSTEMCTL" daemon-reload
 "$SYSTEMCTL" enable llama-swap.service
 "$SYSTEMCTL" restart llama-swap.service
@@ -198,7 +187,7 @@ if [ "$ok" -ne 1 ]; then
   exit 1
 fi
 
-echo "== 7) ตรวจสอบผล =="
+echo "== 6) ตรวจสอบผล =="
 echo "default: $("$SYSTEMCTL" get-default)"
 printf "%-26s enabled=%s active=%s\n" "llama-swap.service" \
   "$("$SYSTEMCTL" is-enabled llama-swap.service 2>/dev/null || echo -)" \
@@ -207,6 +196,6 @@ echo "health: $(curl -fsS -m 3 http://127.0.0.1:1234/health || true)"
 echo "version: $(curl -fsS -m 3 http://127.0.0.1:1234/api/version || true)"
 echo "config: /etc/llama-swap/config.yaml"
 echo "registry: /etc/llama-swap/models.json ($(python3 -c 'import json; print(len(json.load(open("/etc/llama-swap/models.json")).get("models", [])))' 2>/dev/null || echo '?') model(s))"
-echo "sudoers: /etc/sudoers.d/local-ai-headless"
+echo "sudoers: $SUDOERS_FILE"
 echo "DONE — ไม่มีการลบไฟล์โมเดล/ข้อมูลผู้ใช้ใดๆ"
 echo "หมายเหตุ: ต้องรีสตาร์ตแดชบอร์ดผู้ใช้ด้วย: systemctl --user restart arch-ai-dashboard"

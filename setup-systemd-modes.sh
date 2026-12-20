@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ตั้งค่าระบบ 2 โหมด: AI Server แบบไม่มีจอ (multi-user) + Desktop KDE (graphical)
-# รันด้วย: sudo bash ~/local-ai-headless/setup-systemd-modes.sh
+# รันด้วย: sudo bash <repo>/setup-systemd-modes.sh
 # สคริปต์นี้ไม่ลบไฟล์ข้อมูล/โมเดลใดๆ ทั้งสิ้น
 set -euo pipefail
 
@@ -9,7 +9,7 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-echo "== 1) ปิด Ollama ไม่ให้รันซ้อนกับ LM Studio (llmster) =="
+echo "== 1) ปิด Ollama ไม่ให้รันซ้อนกับ llama-swap =="
 systemctl disable --now ollama.service || true
 
 echo "== 2) bluetooth / avahi เฉพาะโหมด Desktop (graphical.target) =="

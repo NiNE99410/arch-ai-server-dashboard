@@ -9,7 +9,7 @@
 #       started manually with: sudo systemctl start graphical.target)
 #   2. makes sure sshd, tailscaled, docker and ollama are enabled at boot
 #   3. makes sure user lingering is enabled for the target user, so user
-#      services (LM Studio + Ollama Docker bridge) start without a login
+#      services (dashboard + local AI helpers) start without a login
 set -euo pipefail
 
 if [ "${EUID:-$(id -u)}" -ne 0 ]; then
@@ -19,7 +19,8 @@ fi
 
 USER_NAME="${SUDO_USER:-$(id -un)}"
 USER_HOME="$(getent passwd "$USER_NAME" | cut -d: -f6)"
-STATE_DIR="${USER_HOME}/local-ai-headless"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STATE_DIR="${XDG_STATE_HOME:-${USER_HOME}/.local/state}/arch-ai-dashboard"
 PREV_FILE="${STATE_DIR}/previous-default-target.txt"
 
 echo "== 1/4 save current default target =="
@@ -63,7 +64,7 @@ The desktop is NOT removed. To use it again:
   - or start it once now: sudo systemctl start graphical.target
 
 Check the stack (as ${USER_NAME}, not root):
-  ${STATE_DIR}/status.sh
+  ${REPO_DIR}/status.sh
 
 Then reboot to test the real headless boot:
   sudo reboot

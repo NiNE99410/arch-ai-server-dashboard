@@ -4,7 +4,7 @@ Documentation=https://github.com/NiNE99410/arch-ai-server-dashboard
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 %h/local-ai-headless/dashboard/server.py
+ExecStart=/bin/sh -c 'BASE="$(cat /etc/llama-swap/install-path 2>/dev/null)"; [ -n "$BASE" ] || { for d in "$HOME"/*; do [ -f "$d/dashboard/server.py" ] && BASE="$d" && break; done; }; [ -n "$BASE" ] || exit 1; exec /usr/bin/python3 "$BASE/dashboard/server.py"'
 Restart=always
 RestartSec=5
 TimeoutStopSec=10

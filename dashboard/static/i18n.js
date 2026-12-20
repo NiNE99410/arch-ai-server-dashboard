@@ -146,8 +146,8 @@
     /* --- API --- */
     "เรียก llama.cpp (llama-swap) ผ่านแดชบอร์ดเพื่อวัด token, ความเร็ว, TTFT และเวลาโหลดโมเดลแบบเดียวกับ cloud provider":
       "Calls llama.cpp (llama-swap) through the dashboard to measure tokens, speed, TTFT and load time like a cloud provider",
-    "llama-swap ฟังที่พอร์ต 1234 (OpenAI-compatible) และแดชบอร์ดใช้เป็น backend — ระบบจะนับ usage ก็ต่อเมื่อ client เรียกผ่าน URL ด้านบนนี้เท่านั้น (native LM Studio API เดิมถูกยกเลิกแล้ว)":
-      "llama-swap listens on port 1234 (OpenAI-compatible) and the dashboard uses it as the backend — usage is only counted when clients call the URL above (the old native LM Studio API was retired)",
+    "llama-swap ฟังที่พอร์ต 1234 (OpenAI-compatible) และแดชบอร์ดใช้เป็น backend — ระบบจะนับ usage ก็ต่อเมื่อ client เรียกผ่าน URL ด้านบนนี้เท่านั้น (native API เดิมถูกยกเลิกแล้ว)":
+      "llama-swap listens on port 1234 (OpenAI-compatible) and the dashboard uses it as the backend — usage is only counted when clients call the URL above (the old native API was retired)",
     "full (ผู้ดูแล — legacy admin)": "full (owner — legacy admin)",
     "คัดลอกคีย์นี้ตอนนี้": "Copy this key now",
     "— ระบบจะไม่แสดงอีก": "— it will not be shown again",
@@ -167,7 +167,7 @@
     "Daily requests (30 days) · ทุก API / key": "Daily requests (30 days) · all APIs / keys",
     "llama-swap โหลดโมเดลอัตโนมัติเมื่อเรียก": "llama-swap loads the model automatically when called",
     "• ถ้าเปิด Require API key ให้ใส่": "• if Require API key is on, include it",
-    "• endpoint แบบ native ของ LM Studio เดิมถูกยกเลิกแล้ว (คืน 410)": "• the old native LM Studio endpoint was retired (returns 410)",
+    "• endpoint แบบ native เดิมถูกยกเลิกแล้ว (คืน 410)": "• the old native endpoint was retired (returns 410)",
     "เลือกกราฟ/สถิติแบบรวมทุกคีย์ หรือเฉพาะคีย์เดียว": "Show combined stats for all keys or a single key",
     "ชื่อคีย์ เช่น laptop / bot": "Key name, e.g. laptop / bot",
     "auto (0 = ไม่ offload)": "auto (0 = no offload)",
@@ -528,14 +528,14 @@
       "Estimated from the GGUF file size + KV cache for the cache/context type",
     "แก้ไขจากค่าเริ่มต้น (ยังไม่บันทึก)": "Edited from default (not saved)",
     "2FA ยังไม่ได้เปิด": "2FA is not enabled",
-    "LM Studio model download API ถูกยกเลิก — ใช้ Downloads (Hugging Face/URL) แทน":
-      "The LM Studio model download API was retired — use Downloads (Hugging Face/URL) instead",
-    "LM Studio model download API ถูกยกเลิกแล้ว — ใช้ Downloads (Hugging Face/URL) หรือวางไฟล์ .gguf ใน ~/.lmstudio/models แล้วกด Resync":
-      "The LM Studio model download API was retired — use Downloads (Hugging Face/URL) or place a .gguf in ~/.lmstudio/models and press Resync",
-    "LM Studio native /api/v1/chat ถูกยกเลิกแล้ว — ใช้ POST /v1/chat/completions (OpenAI-compatible) แทน":
-      "The LM Studio native /api/v1/chat was retired — use POST /v1/chat/completions (OpenAI-compatible) instead",
-    "LM Studio native model API ถูกยกเลิกแล้ว — llama-swap โหลด/unload โมเดลอัตโนมัติผ่าน /v1/chat/completions":
-      "The LM Studio native model API was retired — llama-swap loads/unloads models automatically through /v1/chat/completions",
+    "API ดาวน์โหลดโมเดลเดิมถูกยกเลิกแล้ว — ใช้ Downloads (Hugging Face/URL) แทน":
+      "The legacy model download API was retired — use Downloads (Hugging Face/URL) instead",
+    "API ดาวน์โหลดโมเดลเดิมถูกยกเลิกแล้ว — ใช้ Downloads (Hugging Face/URL) หรือวางไฟล์ .gguf ใน ~/.lmstudio/models แล้วกด Resync":
+      "The legacy model download API was retired — use Downloads (Hugging Face/URL) or place a .gguf in ~/.lmstudio/models and press Resync",
+    "API แชท /api/v1/chat แบบเดิมถูกยกเลิกแล้ว — ใช้ POST /v1/chat/completions (OpenAI-compatible) แทน":
+      "The legacy /api/v1/chat endpoint was retired — use POST /v1/chat/completions (OpenAI-compatible) instead",
+    "API โมเดลแบบเดิมถูกยกเลิกแล้ว — llama-swap โหลด/unload โมเดลอัตโนมัติผ่าน /v1/chat/completions":
+      "The legacy model API was retired — llama-swap loads/unloads models automatically through /v1/chat/completions",
     "Origin ไม่ตรงกับ Host": "Origin does not match Host",
     "extra_flags ไม่ถูกต้อง": "Invalid extra_flags",
     "kind ไม่ถูกต้อง": "Invalid kind",
@@ -1016,7 +1016,7 @@
     "ไม่พบรูปนี้ในแกลเลอรี": "Image not found in the gallery",
     "ต้องสิทธิ์ root สำหรับติดตั้งจริง — กรุณากรอกรหัส sudo หรือใช้โหมด dry-run": "Root privileges are required for a real install — enter the sudo password or use dry-run mode",
     "เปิด Terminal ได้สูงสุด 3 เซสชันพร้อมกัน": "Up to 3 Terminal sessions can be open at once",
-    "ไม่สามารถรีสตาร์ต llama-swap ได้ — รัน sudo bash ~/local-ai-headless/install-llama-swap-root.sh เพื่อติดตั้ง system service + sudoers": "Cannot restart llama-swap — run sudo bash ~/local-ai-headless/install-llama-swap-root.sh to install the system service + sudoers",
+    "ไม่สามารถรีสตาร์ต llama-swap ได้ — รัน sudo bash <repo>/install-llama-swap-root.sh เพื่อติดตั้ง system service + sudoers": "Cannot restart llama-swap — run sudo bash <repo>/install-llama-swap-root.sh to install the system service + sudoers",
     "เก็บ QR/secret นี้ให้ดี ระบบจะไม่แสดงซ้ำ": "Keep this QR/secret safe — it will not be shown again",
     "ไม่พบรูปต้นฉบับที่อัปโหลด — แนบรูปใหม่อีกครั้ง": "Uploaded source image not found — attach the image again",
     "มีโมเดลแชตโหลดอยู่ — ส่ง auto_unload=true เพื่อสลับโหลด (unload) ก่อนสร้างรูป": "A chat model is loaded — send auto_unload=true to unload it before generating images",
@@ -1025,8 +1025,8 @@
     "โมเดลนี้ใช้ Strata backend — ไม่แตะ llama-swap; หยุด Strata ผ่าน CLI ของ Strata (strata runtime stop)": "This model uses the Strata backend — llama-swap is untouched; stop Strata via its CLI (strata runtime stop)",
     "ต้องยืนยันการอัปเดตด้วย confirm: true และพิมพ์ UPDATE": "Confirm the update with confirm: true and type UPDATE",
     "ต้องยืนยันการ rollback ด้วย confirm: true และพิมพ์ ROLLBACK": "Confirm the rollback with confirm: true and type ROLLBACK",
-    "ยังไม่มีสิทธิ์สั่งรีบูตแบบไม่ต้องรหัสผ่าน — รัน sudo bash ~/local-ai-headless/install-llama-swap-root.sh เพื่อติดตั้ง /etc/sudoers.d/local-ai-headless (อนุญาตเฉพาะ /usr/bin/systemctl reboot, restart llama-swap.service, llama-swap-sync)": "No passwordless reboot permission yet — run sudo bash ~/local-ai-headless/install-llama-swap-root.sh to install /etc/sudoers.d/local-ai-headless (allows only /usr/bin/systemctl reboot, restart llama-swap.service, llama-swap-sync)",
-    "ยังไม่มีสิทธิ์สั่งปิดเครื่องแบบไม่ต้องรหัสผ่าน — รัน installer (stage 05) หรือเพิ่ม /usr/bin/systemctl poweroff ใน /etc/sudoers.d/local-ai-headless": "No passwordless power-off permission yet — run the installer (stage 05) or add /usr/bin/systemctl poweroff to /etc/sudoers.d/local-ai-headless",
+    "ยังไม่มีสิทธิ์สั่งรีบูตแบบไม่ต้องรหัสผ่าน — รัน sudo bash <repo>/install-llama-swap-root.sh เพื่อติดตั้ง /etc/sudoers.d/arch-ai-dashboard (อนุญาตเฉพาะ /usr/bin/systemctl reboot, restart llama-swap.service, llama-swap-sync)": "No passwordless reboot permission yet — run sudo bash <repo>/install-llama-swap-root.sh to install /etc/sudoers.d/arch-ai-dashboard (allows only /usr/bin/systemctl reboot, restart llama-swap.service, llama-swap-sync)",
+    "ยังไม่มีสิทธิ์สั่งปิดเครื่องแบบไม่ต้องรหัสผ่าน — รัน installer (stage 05) หรือเพิ่ม /usr/bin/systemctl poweroff ใน /etc/sudoers.d/arch-ai-dashboard": "No passwordless power-off permission yet — run the installer (stage 05) or add /usr/bin/systemctl poweroff to /etc/sudoers.d/arch-ai-dashboard",
     "size ต้องอยู่ในรูปแบบ 1024x1024": "size must look like 1024x1024",
 
     /* --- Strata managed runtime / Part 6 --- */
@@ -1153,8 +1153,8 @@
     "โมเดลที่โหลดอยู่ใน llama-swap ขณะนี้ — ระบบคืน VRAM อัตโนมัติเมื่อสลับโมเดล":
       "Model currently loaded in llama-swap — VRAM is reclaimed automatically when switching models",
     "ทางลัดแชท": "Chat shortcuts",
-    "เรียก llama.cpp (llama-swap) ผ่านแดชบอร์ดเพื่อวัด token, ความเร็ว, TTFT และเวลาโหลดโมเดลแบบเดียวกับ cloud provider — llama-swap ฟังที่พอร์ต 1234 (OpenAI-compatible) และแดชบอร์ดใช้เป็น backend; ระบบจะนับ usage ก็ต่อเมื่อ client เรียกผ่าน URL ด้านบนนี้เท่านั้น (native LM Studio API เดิมถูกยกเลิกแล้ว)":
-      "Calls llama.cpp (llama-swap) through the dashboard to measure tokens, speed, TTFT and model load time like a cloud provider — llama-swap listens on port 1234 (OpenAI-compatible) and the dashboard uses it as the backend; usage is only counted when clients call the URL above (the old native LM Studio API was retired)",
+    "เรียก llama.cpp (llama-swap) ผ่านแดชบอร์ดเพื่อวัด token, ความเร็ว, TTFT และเวลาโหลดโมเดลแบบเดียวกับ cloud provider — llama-swap ฟังที่พอร์ต 1234 (OpenAI-compatible) และแดชบอร์ดใช้เป็น backend; ระบบจะนับ usage ก็ต่อเมื่อ client เรียกผ่าน URL ด้านบนนี้เท่านั้น (native API เดิมถูกยกเลิกแล้ว)":
+      "Calls llama.cpp (llama-swap) through the dashboard to measure tokens, speed, TTFT and model load time like a cloud provider — llama-swap listens on port 1234 (OpenAI-compatible) and the dashboard uses it as the backend; usage is only counted when clients call the URL above (the old native API was retired)",
 
     /* --- Strata model catalog / downloads --- */
     "กำลังโหลดแคตตาล็อกโมเดล Strata…": "Loading the Strata model catalog…",

@@ -44,6 +44,7 @@ if [ -n "${STRATA_BIN:-}" ]; then env_set STRATA_BIN "$STRATA_BIN"; fi
 if [ -n "${STRATA_URL:-}" ]; then env_set STRATA_URL "$STRATA_URL"; fi
 # Keep the dashboard, downloader and llama-swap scanner on one models root.
 # Preserve an existing .env value (or explicit env override) across re-runs.
+REPO_DIR_REAL="$(cd "$INSTALL_DIR" && pwd -P)"
 EXISTING_MODELS_ROOT="$(env_get MODELS_ROOT "$ENV_FILE" 2>/dev/null || true)"
 MODELS_ROOT="${MODELS_ROOT:-${EXISTING_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}}"
 case "$MODELS_ROOT" in
@@ -52,6 +53,24 @@ case "$MODELS_ROOT" in
 esac
 MODELS_ROOT="${MODELS_ROOT%/}"
 env_set MODELS_ROOT "$MODELS_ROOT"
+# Auto-fill path/identity keys when missing or left empty in .env.
+env_ensure_value DASHBOARD_REPO_DIR "$REPO_DIR_REAL"
+env_ensure_value INSTALL_DIR "$REPO_DIR_REAL"
+env_ensure_value TOTP_ISSUER "Arch Local AI Dashboard"
+DASHBOARD_LOG_DIR_VALUE="${DASHBOARD_LOG_DIR:-$(env_get DASHBOARD_LOG_DIR "$ENV_FILE" 2>/dev/null || true)}"
+DASHBOARD_LOG_DIR_VALUE="${DASHBOARD_LOG_DIR_VALUE:-$REPO_DIR_REAL/dashboard/logs}"
+case "$DASHBOARD_LOG_DIR_VALUE" in
+  "~") DASHBOARD_LOG_DIR_VALUE="$TARGET_HOME" ;;
+  "~/"*) DASHBOARD_LOG_DIR_VALUE="$TARGET_HOME/${DASHBOARD_LOG_DIR_VALUE#\~/}" ;;
+esac
+env_ensure_value DASHBOARD_LOG_DIR "$DASHBOARD_LOG_DIR_VALUE"
+DASHBOARD_STATE_VALUE="${DASHBOARD_STATE:-$(env_get DASHBOARD_STATE "$ENV_FILE" 2>/dev/null || true)}"
+DASHBOARD_STATE_VALUE="${DASHBOARD_STATE_VALUE:-$REPO_DIR_REAL/dashboard/state}"
+case "$DASHBOARD_STATE_VALUE" in
+  "~") DASHBOARD_STATE_VALUE="$TARGET_HOME" ;;
+  "~/"*) DASHBOARD_STATE_VALUE="$TARGET_HOME/${DASHBOARD_STATE_VALUE#\~/}" ;;
+esac
+env_ensure_value DASHBOARD_STATE "$DASHBOARD_STATE_VALUE"
 # Secrets — generated once, preserved on re-runs.
 env_ensure DASHBOARD_SESSION_SECRET random
 env_ensure JWT_SECRET random
@@ -67,24 +86,27 @@ else
     install -m 755 -o root -g root "$INSTALL_DIR/scripts/uninstall_ai_stack.sh" /usr/local/bin/ai-stack-uninstall
   fi
   install -d -m 755 /etc/llama-swap
-  printf '%s\n' "$INSTALL_DIR" > /etc/llama-swap/install-path
+  printf '%s\n' "$REPO_DIR_REAL" > /etc/llama-swap/install-path
   printf '%s\n' "$MODELS_ROOT" > /etc/llama-swap/models-root
   chmod 644 /etc/llama-swap/install-path /etc/llama-swap/models-root
 fi
 
-STATE_DIR="${DASHBOARD_STATE:-$INSTALL_DIR/dashboard/state}"
-if ! is_dry; then
-  install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 700 "$STATE_DIR"
-fi
+STATE_DIR="$DASHBOARD_STATE_VALUE"
 info "state dir: $STATE_DIR (0700)"
+ensure_target_dir "$STATE_DIR" 700
+ensure_target_dir "$STATE_DIR/backups" 700
+ensure_target_dir "$STATE_DIR/model-configs" 700
+ensure_target_dir "$MODELS_ROOT" 755
+ensure_target_dir "$DASHBOARD_LOG_DIR_VALUE" 750
+info "backups  : $STATE_DIR/backups (0700)"
+info "logs     : $DASHBOARD_LOG_DIR_VALUE (0750)"
+info "models   : $MODELS_ROOT (0755)"
 info "secrets  : DASHBOARD_SESSION_SECRET, JWT_SECRET generated in $ENV_FILE"
 
 # --- user systemd service -------------------------------------------------
 section "user service"
 UNIT_DIR="$TARGET_HOME/.config/systemd/user"
-OLD_UNIT_NAME="lmstudio-dashboard.service"
 NEW_UNIT_NAME="arch-ai-dashboard.service"
-OLD_UNIT_FILE="$UNIT_DIR/$OLD_UNIT_NAME"
 UNIT_FILE="$UNIT_DIR/$NEW_UNIT_NAME"
 
 as_user() {
@@ -94,55 +116,6 @@ as_user() {
     DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$TARGET_UID/bus" \
     "$@"
 }
-
-as_user_query() {
-  runuser -u "$TARGET_USER" -- env \
-    HOME="$TARGET_HOME" \
-    XDG_RUNTIME_DIR="/run/user/$TARGET_UID" \
-    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$TARGET_UID/bus" \
-    "$@" >/dev/null 2>&1
-}
-
-# Detect the legacy dashboard unit and migrate it safely. In dry-run only
-# inspect the filesystem and print the plan (no systemd/file mutations).
-OLD_PRESENT=0
-OLD_ACTIVE=0
-OLD_ENABLED=0
-[ -f "$OLD_UNIT_FILE" ] && OLD_PRESENT=1
-if [ "$DRY_RUN" != "1" ]; then
-  if as_user_query systemctl --user is-active --quiet "$OLD_UNIT_NAME"; then OLD_ACTIVE=1; fi
-  if as_user_query systemctl --user is-enabled --quiet "$OLD_UNIT_NAME"; then OLD_ENABLED=1; fi
-else
-  for link in "$UNIT_DIR"/*.wants/"$OLD_UNIT_NAME"; do
-    if [ -L "$link" ]; then OLD_ENABLED=1; break; fi
-  done
-fi
-
-if [ "$OLD_PRESENT" = "1" ] || [ "$OLD_ACTIVE" = "1" ] || [ "$OLD_ENABLED" = "1" ]; then
-  BACKUP_FILE="$OLD_UNIT_FILE.bak"
-  if [ -e "$BACKUP_FILE" ]; then
-    BACKUP_FILE="$OLD_UNIT_FILE.bak.$(date +%Y%m%d-%H%M%S)"
-  fi
-  if is_dry; then
-    info "[dry-run] legacy unit detected: $OLD_UNIT_NAME (file=$OLD_PRESENT active=$OLD_ACTIVE enabled=$OLD_ENABLED)"
-    info "[dry-run] would stop/disable $OLD_UNIT_NAME, back up unit to $BACKUP_FILE, remove old unit, write $UNIT_FILE, daemon-reload and enable --now $NEW_UNIT_NAME"
-  else
-    log "migrating legacy $OLD_UNIT_NAME -> $NEW_UNIT_NAME"
-    if [ "$OLD_ACTIVE" = "1" ] || [ "$OLD_ENABLED" = "1" ]; then
-      run as_user systemctl --user disable --now "$OLD_UNIT_NAME" || warn "could not stop/disable $OLD_UNIT_NAME"
-    elif [ "$OLD_PRESENT" = "1" ]; then
-      run as_user systemctl --user stop "$OLD_UNIT_NAME" || true
-    fi
-    if [ "$OLD_PRESENT" = "1" ]; then
-      run cp -a "$OLD_UNIT_FILE" "$BACKUP_FILE"
-      run rm -f "$OLD_UNIT_FILE"
-    fi
-    for link in "$UNIT_DIR"/*.wants/"$OLD_UNIT_NAME"; do
-      if [ -L "$link" ]; then run rm -f "$link"; fi
-    done
-    info "legacy unit backup: $BACKUP_FILE"
-  fi
-fi
 
 if is_dry; then
   info "[dry-run] would write $UNIT_FILE"
@@ -156,8 +129,8 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 $INSTALL_DIR/dashboard/server.py
-WorkingDirectory=$INSTALL_DIR/dashboard
+ExecStart=/usr/bin/python3 $REPO_DIR_REAL/dashboard/server.py
+WorkingDirectory=$REPO_DIR_REAL/dashboard
 Restart=always
 RestartSec=5
 TimeoutStopSec=10
@@ -181,18 +154,21 @@ run loginctl enable-linger "$TARGET_USER" || warn "enable-linger failed"
 
 # --- sudoers (limited, no general sudo) -----------------------------------
 section "sudoers (limited root actions)"
-SUDOERS=/etc/sudoers.d/local-ai-headless
+SUDOERS=/etc/sudoers.d/arch-ai-dashboard
 sudoers_tmp="$(mktemp)"
 cat > "$sudoers_tmp" <<EOF
-# Local AI Dashboard — limited root actions only (no general sudo)
+# Arch AI Dashboard — limited root actions only (no general sudo)
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl reboot
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl restart llama-swap.service
+$TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl start llama-swap.service
+$TARGET_USER ALL=(root) NOPASSWD: /usr/bin/systemctl stop llama-swap.service
 $TARGET_USER ALL=(root) NOPASSWD: /usr/local/bin/llama-swap-sync
 $TARGET_USER ALL=(root) NOPASSWD: /usr/local/bin/ai-stack-uninstall
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/nvidia-smi
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/cpupower
 $TARGET_USER ALL=(root) NOPASSWD: /usr/bin/renice
+$TARGET_USER ALL=(root) NOPASSWD: /usr/bin/openrgb
 EOF
 
 if ! visudo -c -f "$sudoers_tmp" >/dev/null 2>&1; then
@@ -202,14 +178,14 @@ fi
 
 if is_dry; then
   rm -f "$sudoers_tmp"
-  info "[dry-run] would install $SUDOERS (mode 0440, root:root) with NOPASSWD reboot/poweroff"
+  info "[dry-run] would install $SUDOERS (mode 0440, root:root) with limited systemctl/sync/openrgb rules"
 elif [ -f "$SUDOERS" ] && cmp -s "$sudoers_tmp" "$SUDOERS" \
      && [ "$(stat -c '%a %U:%G' "$SUDOERS")" = "440 root:root" ]; then
   rm -f "$sudoers_tmp"
   ok "sudoers already up to date: $SUDOERS"
 else
-  if [ -f "$SUDOERS" ] && [ ! -e "${SUDOERS}.bak.local-ai" ]; then
-    cp -a "$SUDOERS" "${SUDOERS}.bak.local-ai"
+  if [ -f "$SUDOERS" ] && [ ! -e "${SUDOERS}.bak" ]; then
+    cp -a "$SUDOERS" "${SUDOERS}.bak"
   fi
   # Stage next to the destination (dot-suffixed names are ignored by sudo)
   # then rename atomically so sudo never sees a partially written file.
@@ -217,7 +193,7 @@ else
   if install -m 0440 -o root -g root "$sudoers_tmp" "$sudoers_stage" \
      && mv -f "$sudoers_stage" "$SUDOERS"; then
     rm -f "$sudoers_tmp" "$sudoers_stage"
-    ok "sudoers updated: $SUDOERS (NOPASSWD reboot/poweroff)"
+    ok "sudoers updated: $SUDOERS (limited NOPASSWD commands)"
   else
     rm -f "$sudoers_tmp" "$sudoers_stage"
     die "failed to install validated sudoers to $SUDOERS"
@@ -225,13 +201,13 @@ else
 fi
 
 # --- polkit (reboot/power-off from the web UI without a prompt) -----------
-if [ -d /etc/polkit-1/rules.d ]; then
-  POLKIT=/etc/polkit-1/rules.d/50-local-ai-headless.rules
-  if [ "$DRY_RUN" = "1" ]; then
-    info "[dry-run] would write $POLKIT"
-  else
-    cat > "$POLKIT" <<EOF
-// Local AI Dashboard — allow $TARGET_USER to reboot/power-off.
+POLKIT=/etc/polkit-1/rules.d/50-arch-ai-dashboard.rules
+if [ "$DRY_RUN" = "1" ]; then
+  info "[dry-run] would write $POLKIT"
+else
+  install -d -m 755 /etc/polkit-1/rules.d
+  cat > "$POLKIT" <<EOF
+// Arch AI Dashboard — allow $TARGET_USER to reboot/power-off.
 polkit.addRule(function(action, subject) {
     if ((action.id == "org.freedesktop.login1.reboot" ||
          action.id == "org.freedesktop.login1.reboot-multiple-sessions" ||
@@ -242,10 +218,8 @@ polkit.addRule(function(action, subject) {
     }
 });
 EOF
-    chmod 644 "$POLKIT"
-  fi
-else
-  info "polkit not installed — skipping rule"
+  chmod 644 "$POLKIT"
+  ok "polkit rule: $POLKIT"
 fi
 
 # --- start ----------------------------------------------------------------

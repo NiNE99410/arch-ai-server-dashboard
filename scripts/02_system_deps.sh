@@ -12,7 +12,7 @@ section "02 · system dependencies (gpu=$GPU_VENDOR)"
 log "base packages"
 run pacman -Sy --needed --noconfirm archlinux-keyring
 pac_install \
-  base-devel cmake ninja git curl wget jq openssl rsync unzip zip p7zip \
+  base-devel cmake ninja git curl wget jq openssl rsync unzip zip p7zip pkgconf \
   python python-pip nodejs npm \
   qrencode lsof htop btop lm_sensors cpupower pciutils \
   iproute2 iputils bind
@@ -423,6 +423,11 @@ elif [ "$GPU_VENDOR" = "INTEL" ]; then
 else
   warn "no supported GPU detected — CPU-only stack"
 fi
+
+# i2c access for OpenRGB (Intel SMBus/RGB controllers). Also adds the target
+# user to the i2c group so the dashboard can control RGB without Permission denied.
+section "i2c module (OpenRGB)"
+ensure_i2c_openrgb_ready
 
 # Hybrid / multi-GPU systems (e.g. Intel iGPU + NVIDIA dGPU): install userspace
 # for every other GPU vendor present so switching/display keeps working.

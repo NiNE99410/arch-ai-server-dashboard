@@ -54,12 +54,10 @@ LLAMA_SWAP_BIN="$INSTALL_DIR/bin/llama-swap"
 section "03 · ai backends (gpu=$GPU_VENDOR)"
 
 # --- models dir -----------------------------------------------------------
-if ! is_dry && [ "$UNINSTALL_ANY" != "1" ] && [ ! -d "$MODELS_ROOT" ]; then
-  if [ "$(id -u)" -eq 0 ]; then
-    install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 "$MODELS_ROOT"
-  else
-    info "models root missing ($MODELS_ROOT) — skipped creating without root"
-  fi
+if [ "$UNINSTALL_ANY" != "1" ]; then
+  ensure_target_dir "$MODELS_ROOT" 755
+  ensure_target_dir "$INSTALL_DIR/dashboard/state" 700
+  ensure_target_dir "$INSTALL_DIR/dashboard/state/model-configs" 700
 fi
 info "models root: $MODELS_ROOT"
 
@@ -139,7 +137,7 @@ install_llama_swap_bin() {
   fi
   log "downloading llama-swap release"
   if is_dry; then info "[dry-run] would download llama-swap linux_amd64"; return 0; fi
-  mkdir -p "$INSTALL_DIR/bin"
+  ensure_target_dir "$INSTALL_DIR/bin" 755
   local api url tmp
   api="https://api.github.com/repos/mostlygeek/llama-swap/releases/latest"
   url="$(curl -fsSL "$api" 2>/dev/null | jq -r '.assets[]? | select(.name|test("linux_(amd64|x86_64)")) | .browser_download_url' | head -1)"
@@ -336,14 +334,26 @@ fi
 
 # --- ComfyUI (optional) -----------------------------------------------------
 section "comfyui (optional)"
+COMFYUI_DIR="${COMFYUI_DIR:-$TARGET_HOME/model local ai/ComfyUI}"
+case "$COMFYUI_DIR" in
+  "~") COMFYUI_DIR="$TARGET_HOME" ;;
+  "~/"*) COMFYUI_DIR="$TARGET_HOME/${COMFYUI_DIR#\~/}" ;;
+esac
+ensure_comfyui_dirs() {
+  local sub
+  for sub in models models/checkpoints models/diffusion_models models/unet \
+             models/text_encoders models/clip models/vae models/loras \
+             input output temp custom_nodes; do
+    ensure_target_dir "$COMFYUI_DIR/$sub" 755
+  done
+}
 if [ "$INSTALL_COMFYUI" != "1" ]; then
-  if [ -f "${COMFYUI_DIR:-$TARGET_HOME/model local ai/ComfyUI}/main.py" ]; then
+  if [ -f "${COMFYUI_DIR}/main.py" ]; then
     ok "ComfyUI already present — kept (optional, skipped)"
   else
     info "ComfyUI skipped (optional) — enable with --with-comfyui / INSTALL_COMFYUI=1"
   fi
 else
-  COMFYUI_DIR="${COMFYUI_DIR:-$TARGET_HOME/model local ai/ComfyUI}"
   COMFYUI_PARENT="$(dirname "$COMFYUI_DIR")"
   UNIT_DIR="$TARGET_HOME/.config/systemd/user"
   UNIT_FILE="$UNIT_DIR/comfyui.service"
@@ -380,11 +390,9 @@ else
       venv/bin/pip install -r requirements.txt &&
       (venv/bin/python -c "import torch" 2>/dev/null || venv/bin/pip install torch torchvision torchaudio)
     '
-    for sub in checkpoints diffusion_models unet text_encoders clip vae loras; do
-      install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 "$COMFYUI_DIR/models/$sub"
-    done
     ok "ComfyUI installed: $COMFYUI_DIR"
   fi
+  ensure_comfyui_dirs
   if is_dry; then
     info "[dry-run] would install user unit $UNIT_FILE (not enabled)"
   else
@@ -449,6 +457,7 @@ else
       warn "OpenRGB not installed — RGB card will stay hidden in the dashboard"
     fi
   fi
+  ensure_i2c_openrgb_ready
   RGB_UNIT_DIR="$TARGET_HOME/.config/systemd/user"
   RGB_UNIT_FILE="$RGB_UNIT_DIR/rgb-off.service"
   RGB_OFF_SCRIPT="$INSTALL_DIR/rgb-off.sh"

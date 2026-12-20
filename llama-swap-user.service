@@ -4,7 +4,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=%h/local-ai-headless/bin/llama-swap -listen 0.0.0.0:1234 -config %h/local-ai-headless/llama-swap-config.yaml -watch-config=true
+ExecStart=/bin/sh -c 'BASE="$(cat /etc/llama-swap/install-path 2>/dev/null)"; [ -n "$BASE" ] || { for d in "$HOME"/*; do [ -f "$d/llama-swap-config.yaml" ] && BASE="$d" && break; done; }; [ -n "$BASE" ] || exit 1; exec "$BASE/bin/llama-swap" -listen 0.0.0.0:1234 -config "$BASE/llama-swap-config.yaml" -watch-config=true'
 Restart=always
 RestartSec=3
 TimeoutStopSec=25

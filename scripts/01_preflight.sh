@@ -97,7 +97,7 @@ section "ai runtimes / services (current state)"
 for bin in llama-swap llama-server docker tailscale sshd qrencode openssl python3 node npm jq git curl; do
   if have "$bin"; then info "bin $bin: $(command -v "$bin")"; else info "bin $bin: MISSING"; fi
 done
-for unit in llama-swap.service sshd.service tailscaled.service docker.service lmstudio-headless.service; do
+for unit in llama-swap.service sshd.service tailscaled.service docker.service; do
   printf '    unit %-28s enabled=%-9s active=%s\n' "$unit" \
     "$(systemctl is-enabled "$unit" 2>/dev/null || echo -)" \
     "$(systemctl is-active "$unit" 2>/dev/null || echo -)"

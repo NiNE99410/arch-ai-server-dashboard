@@ -1797,7 +1797,7 @@ class SystemOps:
             },
             "removes": [
                 "llama-swap.service (stop + disable + unit + /etc/llama-swap config/registry)",
-                "limited sudoers (/etc/sudoers.d/local-ai-headless) + polkit rule",
+                "limited sudoers (/etc/sudoers.d/arch-ai-dashboard) + polkit rule",
                 "/usr/local/bin/llama-swap, llama-swap-scan, llama-swap-sync, ai-stack-uninstall",
                 "llama.cpp build directory",
                 "dashboard user service + dashboard state (keys, presets, power DB, logs)",

@@ -1,11 +1,13 @@
 [Unit]
-Description=Turn off RAM RGB lighting at boot
+Description=Turn off RGB lighting at boot (OpenRGB)
 After=network.target
 
 [Service]
 Type=oneshot
-ExecStart=%h/local-ai-headless/rgb-off.sh
+ExecStart=/bin/sh -c 'BASE="$(cat /etc/llama-swap/install-path 2>/dev/null)"; [ -n "$BASE" ] || { for d in "$HOME"/*; do [ -f "$d/rgb-off.sh" ] && BASE="$d" && break; done; }; [ -n "$BASE" ] || exit 1; exec "$BASE/rgb-off.sh"'
 RemainAfterExit=yes
+Environment=HOME=%h
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
 
 [Install]
 WantedBy=default.target

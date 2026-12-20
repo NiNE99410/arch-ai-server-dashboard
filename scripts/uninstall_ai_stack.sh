@@ -109,7 +109,7 @@ run_user() {
   fi
 }
 say "stopping user services"
-for u in lmstudio-headless llama-swap-user ollama-docker-bridge rgb-off; do
+for u in lmstudio-headless lmstudio-dashboard llama-swap-user ollama-docker-bridge rgb-off; do
   run_user "$SYSTEMCTL" --user disable --now "$u.service" >/dev/null 2>&1 || true
 done
 if [ "$KEEP_DASHBOARD" = "1" ]; then
@@ -120,6 +120,7 @@ else
 fi
 UNIT_DIR="$TARGET_HOME/.config/systemd/user"
 rm -f "$UNIT_DIR/lmstudio-headless.service" \
+      "$UNIT_DIR/lmstudio-dashboard.service" \
       "$UNIT_DIR/llama-swap-user.service" \
       "$UNIT_DIR/ollama-docker-bridge.service" \
       "$UNIT_DIR/rgb-off.service" \
@@ -173,8 +174,10 @@ rm -rf /etc/llama-swap 2>/dev/null || true
 
 # --- 5. remove limited sudoers + polkit rules --------------------------------
 # Remove sudoers last among root configs so the rest of this script can finish.
-rm -f /etc/polkit-1/rules.d/50-local-ai-headless.rules 2>/dev/null || true
-rm -f /etc/sudoers.d/local-ai-headless 2>/dev/null || true
+rm -f /etc/polkit-1/rules.d/50-local-ai-headless.rules \
+      /etc/polkit-1/rules.d/50-arch-ai-dashboard.rules 2>/dev/null || true
+rm -f /etc/sudoers.d/local-ai-headless \
+      /etc/sudoers.d/arch-ai-dashboard 2>/dev/null || true
 
 # --- 6. optional repository purge -------------------------------------------
 if [ "$PURGE_REPO" = "1" ]; then

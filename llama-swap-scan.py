@@ -39,11 +39,59 @@ def _install_base() -> str:
 
 
 _BASE = _install_base()
-DEFAULT_ROOT = (
-    os.environ.get("LLAMA_SWAP_MODELS_ROOT")
-    or os.environ.get("MODELS_ROOT")
-    or os.path.expanduser("~/.lmstudio/models")
-)
+
+
+def _read_env_key(path: str, key: str) -> str:
+    """Read a single KEY=value from a dashboard .env-style file."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                if k.startswith("export "):
+                    k = k[len("export "):].strip()
+                if k != key:
+                    continue
+                v = v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
+                return v
+    except OSError:
+        pass
+    return ""
+
+
+def _default_models_root() -> str:
+    """Resolve models root: explicit env > dashboard/.env > installer record > default."""
+    explicit = os.environ.get("LLAMA_SWAP_MODELS_ROOT") or os.environ.get("MODELS_ROOT")
+    if explicit:
+        return os.path.abspath(os.path.expanduser(explicit))
+    for base in (_BASE, _SCRIPT_DIR, os.path.dirname(_SCRIPT_DIR)):
+        env_file = os.path.join(base, "dashboard", ".env")
+        value = _read_env_key(env_file, "MODELS_ROOT")
+        if value:
+            return os.path.abspath(os.path.expanduser(value))
+    try:
+        with open("/etc/llama-swap/models-root", "r", encoding="utf-8") as f:
+            value = f.readline().strip()
+        if value:
+            return os.path.abspath(os.path.expanduser(value))
+    except OSError:
+        pass
+    home = os.path.expanduser("~")
+    if os.geteuid() == 0 and os.environ.get("SUDO_USER"):
+        try:
+            import pwd
+            home = pwd.getpwnam(os.environ["SUDO_USER"]).pw_dir
+        except Exception:
+            pass
+    return os.path.join(home, ".lmstudio", "models")
+
+
+DEFAULT_ROOT = _default_models_root()
 # Resolution order: explicit env > repo checkout next to this script > install
 # root recorded by install-llama-swap-root.sh > system bin.
 DEFAULT_RUNTIME = (
@@ -519,6 +567,10 @@ def scan_models(
     for link_path, real, st in sorted(found, key=lambda x: os.path.relpath(x[0], root).lower()):
         rel_link = os.path.relpath(link_path, root).replace("\\", "/")
         filename = os.path.basename(link_path)
+        low_name = filename.lower()
+        if low_name.startswith("ggml-vocab-") and low_name.endswith(".gguf"):
+            skipped.append({"path": link_path, "reason": "vocab (ggml-vocab)"})
+            continue
         meta = read_gguf_metadata(real)
         if is_projector(rel_link, filename):
             skipped.append({"path": link_path, "reason": "projector (mmproj)"})

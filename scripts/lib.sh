@@ -170,6 +170,62 @@ env_ensure() {
   ok "$key generated"
 }
 
+# env_ensure_value <KEY> <value> [file] — only fills the key when it is empty/missing.
+env_ensure_value() {
+  local key="$1" val="$2" file="${3:-$ENV_FILE}" cur=""
+  cur="$(env_get "$key" "$file" 2>/dev/null || true)"
+  if [ -n "$cur" ]; then
+    info "$key already set: $cur"
+    return 0
+  fi
+  env_set "$key" "$val" "$file"
+  ok "$key set to $val"
+}
+
+# ensure_target_dir <path> [mode] — create/chown a runtime directory to TARGET_USER.
+ensure_target_dir() {
+  local path="$1" mode="${2:-755}"
+  [ -n "$path" ] || return 0
+  if is_dry; then
+    info "[dry-run] would create dir $path (mode $mode, owner $TARGET_USER:$TARGET_GROUP)"
+    return 0
+  fi
+  install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m "$mode" "$path"
+}
+
+# i2c + udev access needed for OpenRGB on Intel/RGB hardware. Safe to call on
+# any vendor (modules that do not exist just fail silently) and idempotent.
+ensure_i2c_openrgb_ready() {
+  local conf=/etc/modules-load.d/i2c.conf
+  if is_dry; then
+    info "[dry-run] would write $conf (i2c-dev, i2c-i801) and add $TARGET_USER to i2c group"
+    return 0
+  fi
+  install -d -m 755 /etc/modules-load.d
+  local tmp; tmp="$(mktemp)"
+  [ -f "$conf" ] && cat "$conf" > "$tmp"
+  local mod
+  for mod in i2c-dev i2c-i801; do
+    grep -Fqx -- "$mod" "$tmp" 2>/dev/null || printf '%s\n' "$mod" >> "$tmp"
+  done
+  install -m 0644 -o root -g root "$tmp" "$conf"
+  rm -f "$tmp"
+  modprobe i2c-dev 2>/dev/null || true
+  modprobe i2c-i801 2>/dev/null || true
+  if ! getent group i2c >/dev/null 2>&1; then
+    groupadd --system i2c 2>/dev/null || true
+  fi
+  if getent group i2c >/dev/null 2>&1 && ! id -nG "$TARGET_USER" 2>/dev/null | grep -qw i2c; then
+    usermod -aG i2c "$TARGET_USER"
+    ok "added $TARGET_USER to i2c group (OpenRGB access)"
+  fi
+  if have udevadm; then
+    udevadm control --reload-rules 2>/dev/null || true
+    udevadm trigger --subsystem-match=i2c 2>/dev/null || true
+  fi
+  ok "i2c ready for OpenRGB: $conf"
+}
+
 rand_hex() { local n="${1:-32}"; openssl rand -hex "$n"; }
 
 # ---------------------------------------------------------------------------

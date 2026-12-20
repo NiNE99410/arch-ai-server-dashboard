@@ -9,45 +9,76 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 TARGET_USER="${LLAMA_SWAP_USER:-${SUDO_USER:-$(id -un)}}"
 TARGET_HOME="${LLAMA_SWAP_TARGET_HOME:-$(getent passwd "$TARGET_USER" | cut -d: -f6 2>/dev/null || echo "$HOME")}"
+if [ -z "$TARGET_HOME" ]; then TARGET_HOME="$HOME"; fi
+
+expand_home_path() {
+  local p="$1"
+  case "$p" in
+    "~") printf '%s\n' "$TARGET_HOME" ;;
+    "~/"*) printf '%s\n' "$TARGET_HOME/${p#\~/}" ;;
+    *) printf '%s\n' "$p" ;;
+  esac
+}
 
 # Resolve the repository/install root without assuming a fixed directory name.
-#  - repo checkout: this script sits next to llama-swap-scan.py
-#  - installed copy (/usr/local/bin): the root installer records the path
-if [ -n "${LLAMA_SWAP_BASE_DIR:-}" ]; then
-  BASE="$LLAMA_SWAP_BASE_DIR"
-elif [ -f "$SCRIPT_DIR/llama-swap-scan.py" ]; then
-  BASE="$SCRIPT_DIR"
-elif [ -r /etc/llama-swap/install-path ] && [ -s /etc/llama-swap/install-path ]; then
-  BASE="$(head -n 1 /etc/llama-swap/install-path | tr -d '\r')"
-else
+#  - explicit env LLAMA_SWAP_BASE_DIR
+#  - repo checkout: this script sits next to llama-swap-scan.py + dashboard/
+#  - installed copy (/usr/local/bin): /etc/llama-swap/install-path record
+#  - fallback: auto-detect a repo checkout under the target user's home
+resolve_base() {
+  local cand=""
+  if [ -n "${LLAMA_SWAP_BASE_DIR:-}" ]; then
+    expand_home_path "$LLAMA_SWAP_BASE_DIR"
+    return 0
+  fi
+  if [ -f "$SCRIPT_DIR/llama-swap-scan.py" ] && [ -f "$SCRIPT_DIR/dashboard/server.py" ]; then
+    printf '%s\n' "$SCRIPT_DIR"
+    return 0
+  fi
+  if [ -r /etc/llama-swap/install-path ] && [ -s /etc/llama-swap/install-path ]; then
+    cand="$(head -n 1 /etc/llama-swap/install-path | tr -d '\r')"
+    cand="$(expand_home_path "$cand")"
+    if [ -n "$cand" ] && [ -f "$cand/dashboard/server.py" ] && [ -f "$cand/llama-swap-scan.py" ]; then
+      printf '%s\n' "${cand%/}"
+      return 0
+    fi
+  fi
+  for cand in "$TARGET_HOME"/*; do
+    if [ -f "$cand/dashboard/server.py" ] && [ -f "$cand/llama-swap-scan.py" ]; then
+      printf '%s\n' "${cand%/}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if ! BASE="$(resolve_base)"; then
   echo "cannot locate install directory (set LLAMA_SWAP_BASE_DIR)" >&2
   exit 1
 fi
 BASE="${BASE%/}"
 
+env_value_from_dashboard_env() {
+  local key="$1"
+  local env_file="$BASE/dashboard/.env"
+  [ -r "$env_file" ] || return 0
+  sed -n "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*//p" "$env_file" \
+    | tail -1 | tr -d '\r' \
+    | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"
+}
+
 # Models root precedence: explicit env > dashboard/.env > root-installer record > default.
-if [ -n "${LLAMA_SWAP_MODELS_ROOT:-}" ]; then
-  MODELS_ROOT="$LLAMA_SWAP_MODELS_ROOT"
-else
-  ENV_MODELS_ROOT=""
-  if [ -r "$BASE/dashboard/.env" ]; then
-    ENV_MODELS_ROOT="$(sed -n 's/^[[:space:]]*MODELS_ROOT[[:space:]]*=[[:space:]]*//p' "$BASE/dashboard/.env" \
-      | tail -1 | tr -d '\r' \
-      | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
-  fi
-  FILE_MODELS_ROOT=""
-  if [ -r /etc/llama-swap/models-root ] && [ -s /etc/llama-swap/models-root ]; then
-    FILE_MODELS_ROOT="$(head -n 1 /etc/llama-swap/models-root | tr -d '\r')"
-  fi
-  MODELS_ROOT="${ENV_MODELS_ROOT:-${FILE_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}}"
+ENV_MODELS_ROOT="$(env_value_from_dashboard_env MODELS_ROOT | head -1)"
+FILE_MODELS_ROOT=""
+if [ -r /etc/llama-swap/models-root ] && [ -s /etc/llama-swap/models-root ]; then
+  FILE_MODELS_ROOT="$(head -n 1 /etc/llama-swap/models-root | tr -d '\r')"
 fi
-case "$MODELS_ROOT" in
-  "~") MODELS_ROOT="$TARGET_HOME" ;;
-  "~/"*) MODELS_ROOT="$TARGET_HOME/${MODELS_ROOT#\~/}" ;;
-esac
+MODELS_ROOT="${LLAMA_SWAP_MODELS_ROOT:-${MODELS_ROOT:-${ENV_MODELS_ROOT:-${FILE_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}}}}"
+MODELS_ROOT="$(expand_home_path "$MODELS_ROOT")"
 MODELS_ROOT="${MODELS_ROOT%/}"
 
-RUNTIME="${LLAMA_SWAP_RUNTIME:-}"
+ENV_RUNTIME="$(env_value_from_dashboard_env LLAMA_SWAP_RUNTIME | head -1)"
+RUNTIME="${LLAMA_SWAP_RUNTIME:-${ENV_RUNTIME:-}}"
 if [ -z "$RUNTIME" ]; then
   if [ -x "$BASE/llama.cpp/llama-server" ]; then
     RUNTIME="$BASE/llama.cpp/llama-server"
@@ -57,6 +88,7 @@ if [ -z "$RUNTIME" ]; then
     RUNTIME="$BASE/llama.cpp/llama-server"
   fi
 fi
+RUNTIME="$(expand_home_path "$RUNTIME")"
 OVERRIDES_DIR="${LLAMA_SWAP_OVERRIDES_DIR:-$BASE/dashboard/state/model-configs}"
 
 if [ "$(id -u)" -eq 0 ]; then

@@ -3,7 +3,7 @@ Description=Ollama bridge for Docker (docker0 -> 127.0.0.1:11434)
 
 [Service]
 Type=simple
-ExecStart=%h/local-ai-headless/ollama-docker-bridge.sh
+ExecStart=/bin/sh -c 'BASE="$(cat /etc/llama-swap/install-path 2>/dev/null)"; [ -n "$BASE" ] || { for d in "$HOME"/*; do [ -f "$d/ollama-docker-bridge.sh" ] && BASE="$d" && break; done; }; [ -n "$BASE" ] || exit 1; exec "$BASE/ollama-docker-bridge.sh"'
 Restart=always
 RestartSec=5
 Environment=HOME=%h
