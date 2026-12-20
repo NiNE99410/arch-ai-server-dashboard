@@ -104,6 +104,15 @@ detect_llama_lib_dir() {
       return 0
     fi
   done
+  # Fallback for non-standard build layouts.
+  local found
+  found="$(find "$BASE/llama.cpp/build" /usr/local/lib /usr/local/lib64 /usr/lib /usr/lib64 \
+    -maxdepth 5 \( -name 'libllama-server-impl.so*' -o -name 'libllama.so*' -o -name 'libggml*.so*' \) \
+    -print -quit 2>/dev/null || true)"
+  if [ -n "$found" ]; then
+    dirname "$found"
+    return 0
+  fi
   return 1
 }
 

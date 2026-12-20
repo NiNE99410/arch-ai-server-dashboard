@@ -138,6 +138,13 @@ build_llama_cpp() {
         break
       fi
     done
+    if [ -z "$libdir" ]; then
+      local found
+      found="$(find "$LLAMA_CPP_DIR/build" /usr/local/lib /usr/local/lib64 /usr/lib /usr/lib64 \
+        -maxdepth 5 \( -name 'libllama-server-impl.so*' -o -name 'libllama.so*' -o -name 'libggml*.so*' \) \
+        -print -quit 2>/dev/null || true)"
+      [ -n "$found" ] && libdir="$(dirname "$found")"
+    fi
     LLAMA_CPP_LIB_DIR="$libdir"
     if [ -n "$libdir" ]; then
       install -d -m 755 /etc/ld.so.conf.d

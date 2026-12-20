@@ -441,9 +441,9 @@ fi
 # summary
 # ---------------------------------------------------------------------------
 say "install finished"
-PORT="$(sed -n 's/^DASHBOARD_PORT=//p' "$ENV_FILE" 2>/dev/null | tail -1)"
+PORT="$(sed -n 's/^DASHBOARD_PORT=//p' "$ENV_FILE" 2>/dev/null | tail -1 || true)"
 PORT="${PORT:-3001}"
-LAN_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}' | head -1)"
+LAN_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}' | head -1 || true)"
 TS_IP="$(tailscale ip -4 2>/dev/null | head -1 || true)"
 
 if [ "$INSTALL_OPENWEBUI" = "1" ]; then
