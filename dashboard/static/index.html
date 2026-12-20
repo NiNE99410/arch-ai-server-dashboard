@@ -298,6 +298,13 @@
 
   <!-- ================= MODELS ================= -->
   <section id="tab-models" class="tab-panel">
+    <div class="panel" id="modelsLoadedPanel">
+      <div class="panel-head wrap">
+        <h2>Loaded models <span id="modelsLoadedCount" class="badge">0</span></h2>
+        <button class="btn ghost small" id="modelsLoadedRefresh" type="button">Refresh</button>
+      </div>
+      <div id="modelsLoadedList" class="loaded-list"><p class="muted">No models loaded.</p></div>
+    </div>
     <div class="panel">
       <div class="panel-head wrap">
         <h2>Models <span id="modelsCount" class="muted mono"></span> <span class="help-tip" title="Load ตั้งค่าการโหลด/ประมาณ VRAM • ปุ่ม sliders แก้ค่าต่อโมเดล • ลบได้เฉพาะไฟล์ GGUF ปกติ">?</span></h2>

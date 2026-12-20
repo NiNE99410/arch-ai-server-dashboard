@@ -434,7 +434,12 @@ select.input { cursor: pointer; }
   padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px;
   background: rgba(0,0,0,.18);
 }
-.loaded-item .meta { color: var(--muted); font-size: 11px; font-family: var(--mono); }
+.loaded-item .meta { color: var(--muted); font-size: 11px; font-family: var(--mono); word-break: break-all; }
+.loaded-item > div:first-child { min-width: 0; }
+#tab-models .panel + .panel { margin-top: 14px; }
+.table tbody tr.row-loaded td { background: rgba(52, 211, 153, .055); }
+.table tbody tr.row-loaded:hover td { background: rgba(52, 211, 153, .1); }
+.table tbody tr.row-loaded td:first-child { box-shadow: inset 3px 0 0 var(--good); }
 
 /* ---------- chat ---------- */
 body.chat-active { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }

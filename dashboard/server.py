@@ -908,24 +908,125 @@ def list_llama_models() -> dict:
     if not isinstance(api_models, list):
         api_models = []
     rcode, running, _rraw = llama_running(timeout=5)
+    # Match running instances by id, file path, cmd --alias/-m, case-insensitively
+    # so a loaded model is never hidden by an id mismatch (or an alias).
+    alias_ids = {}
+
+    def _base_name(v):
+        return str(v or "").strip().replace("\\", "/").rsplit("/", 1)[-1]
+
+    def _add_alias(v, mid):
+        if not isinstance(v, str) or not v.strip():
+            return
+        s = v.strip()
+        base = _base_name(s)
+        for cand in (s, s.lower(), base, base.lower()):
+            if cand:
+                alias_ids.setdefault(cand, mid)
+
+    for mid, reg_m in reg["index"].items():
+        _add_alias(mid, mid)
+        for field in ("id", "path", "link_path", "rel_path"):
+            _add_alias(reg_m.get(field), mid)
+    for am in api_models:
+        if isinstance(am, dict) and am.get("id"):
+            _add_alias(str(am["id"]), str(am["id"]))
+
     running_by_id = {}
     for r in running:
-        if isinstance(r, dict):
-            mid = r.get("model") or r.get("id")
-            if mid:
-                running_by_id[str(mid)] = r
+        if not isinstance(r, dict):
+            continue
+        raw_id = str(r.get("model") or r.get("id") or r.get("name") or "").strip()
+        cmd = str(r.get("cmd") or "")
+        cands = [raw_id]
+        for m in re.finditer(r"--alias\s+(\"[^\"]+\"|'[^']+'|\S+)", cmd):
+            cands.append(m.group(1).strip("\"'"))
+        for m in re.finditer(r"(?:^|\s)-m\s+(\"[^\"]+\"|'[^']+'|\S+)", cmd):
+            cands.append(m.group(1).strip("\"'"))
+        matched = None
+        for cand in cands:
+            if not cand:
+                continue
+            base = _base_name(cand)
+            for key in (cand, cand.lower(), base, base.lower()):
+                if key in alias_ids:
+                    matched = alias_ids[key]
+                    break
+            if matched:
+                break
+        mid = str(matched or raw_id or "")
+        if mid:
+            running_by_id.setdefault(mid, []).append(r)
+
     status_by_id = {}
     for am in api_models:
         if isinstance(am, dict) and am.get("id"):
-            status_by_id[str(am["id"])] = am.get("status") or {}
+            raw = str(am["id"])
+            canon = alias_ids.get(raw) or alias_ids.get(raw.lower()) or raw
+            status_by_id[canon] = am.get("status") or {}
     merged = []
     seen = set()
+
+    def _llama_instances(mid, ctx, flags, runs, status, fallback_status):
+        out = []
+        status_val = (
+            str(status.get("value") or "").lower() if isinstance(status, dict) else ""
+        )
+        for run in runs:
+            proxy = run.get("proxy")
+            port = None
+            if proxy:
+                try:
+                    port = urlparse(str(proxy)).port
+                except Exception:
+                    port = None
+            out.append(
+                {
+                    "id": mid,
+                    "config": {
+                        "context_length": ctx,
+                        "parallel": 1,
+                        "flash_attention": True,
+                        "flags": flags,
+                        "state": run.get("state") or status_val or "ready",
+                        "proxy": proxy,
+                        "port": port,
+                        "ttl": run.get("ttl"),
+                        "cmd": run.get("cmd"),
+                    },
+                }
+            )
+        if not out:
+            out.append(
+                {
+                    "id": mid,
+                    "config": {
+                        "context_length": ctx,
+                        "parallel": 1,
+                        "flash_attention": True,
+                        "flags": flags,
+                        "state": fallback_status,
+                        "proxy": None,
+                        "port": None,
+                        "ttl": None,
+                        "cmd": None,
+                    },
+                }
+            )
+        return out
+
     for mid, reg_m in reg["index"].items():
         seen.add(mid)
-        run = running_by_id.get(mid)
+        runs = running_by_id.get(mid) or []
         status = status_by_id.get(mid, {})
-        llama_loaded = bool(run) or (
-            isinstance(status, dict) and status.get("value") == "loaded"
+        status_val = (
+            str(status.get("value") or "").lower() if isinstance(status, dict) else ""
+        )
+        llama_loaded = bool(runs) or status_val in (
+            "loaded",
+            "loading",
+            "starting",
+            "ready",
         )
         ctx = reg_m.get("context_length") or reg_m.get("max_context_length")
         quant = reg_m.get("quantization") or {
@@ -943,20 +1044,15 @@ def list_llama_models() -> dict:
         loaded = bool(llama_loaded or strata_loaded)
         loaded_instances = []
         if llama_loaded:
-            loaded_instances.append(
-                {
-                    "id": mid,
-                    "config": {
-                        "context_length": ctx,
-                        "parallel": 1,
-                        "flash_attention": True,
-                        "flags": reg_m.get("flags"),
-                        "state": (run or {}).get("state"),
-                        "proxy": (run or {}).get("proxy"),
-                        "ttl": (run or {}).get("ttl"),
-                        "cmd": (run or {}).get("cmd"),
-                    },
-                }
+            loaded_instances.extend(
+                _llama_instances(
+                    mid,
+                    ctx,
+                    reg_m.get("flags"),
+                    runs,
+                    status,
+                    status_val or "loaded",
+                )
             )
         if strata_loaded:
             s_ctx = backend_meta.get("strata_context_length") or ctx
@@ -1042,10 +1138,16 @@ def list_llama_models() -> dict:
         if not mid or mid in seen:
             continue
         seen.add(mid)
-        run = running_by_id.get(mid)
+        runs = running_by_id.get(mid) or []
         status = am.get("status") or {}
-        llama_loaded = bool(run) or (
-            isinstance(status, dict) and status.get("value") == "loaded"
+        status_val = (
+            str(status.get("value") or "").lower() if isinstance(status, dict) else ""
+        )
+        llama_loaded = bool(runs) or status_val in (
+            "loaded",
+            "loading",
+            "starting",
+            "ready",
         )
         try:
             cfg_m, _cfg_m_path = read_model_config(mid)
@@ -1083,18 +1185,10 @@ def list_llama_models() -> dict:
         loaded = bool(llama_loaded or strata_loaded)
         loaded_instances = []
         if llama_loaded:
-            loaded_instances.append(
-                {
-                    "id": mid,
-                    "config": {
-                        "context_length": None,
-                        "parallel": 1,
-                        "flash_attention": True,
-                        "state": (run or {}).get("state"),
-                        "proxy": (run or {}).get("proxy"),
-                        "ttl": (run or {}).get("ttl"),
-                    },
-                }
+            loaded_instances.extend(
+                _llama_instances(
+                    mid, None, None, runs, status, status_val or "loaded"
+                )
             )
         if strata_loaded:
             loaded_instances.append(
@@ -1262,9 +1356,54 @@ def list_llama_models() -> dict:
                 "source": "strata-native",
             }
         )
+    # Running instances whose id is not in the registry or /v1/models still
+    # belong on the Models page as loaded entries.
+    for mid, runs in running_by_id.items():
+        if mid in seen:
+            continue
+        seen.add(mid)
+        loaded_instances = _llama_instances(
+            mid, None, None, runs, {}, "loaded"
+        )
+        merged.append(
+            {
+                "key": mid,
+                "id": mid,
+                "display_name": mid,
+                "type": "llm",
+                "publisher": "llama-swap",
+                "quantization": {"name": "GGUF", "level": "GGUF"},
+                "params_string": "?",
+                "size_bytes": None,
+                "max_context_length": None,
+                "context_length": None,
+                "backend": "llama-swap",
+                "state": "loaded",
+                "loaded": True,
+                "status": {},
+                "loaded_instances": loaded_instances,
+                "source": "llama-swap-running",
+            }
+        )
+    loaded_summary = []
+    for m in merged:
+        for inst in m.get("loaded_instances") or []:
+            cfg_i = inst.get("config") or {}
+            is_strata = cfg_i.get("backend") == "strata" or bool(cfg_i.get("strata"))
+            loaded_summary.append(
+                {
+                    "id": m.get("key"),
+                    "model": m.get("key"),
+                    "display_name": m.get("display_name") or m.get("key"),
+                    "backend": "strata" if is_strata else "llama-swap",
+                    "state": cfg_i.get("state") or ("running" if is_strata else "ready"),
+                    "config": cfg_i,
+                }
+            )
     return {
         "ok": server_ok,
         "models": merged,
+        "loaded": loaded_summary,
         "server": {
             "ok": server_ok,
             "url": LLAMA_SWAP,

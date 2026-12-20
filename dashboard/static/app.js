@@ -688,6 +688,20 @@
 
     renderLoaded(activeEntries);
     renderService();
+
+    const loadedSig = JSON.stringify([
+      (lm.running || []).map((x) => x.model || x.id).filter(Boolean).sort(),
+      s.strata?.running ? (s.strata.model || "strata") : "",
+    ]);
+    const prevLoadedSig = state.signatures.statusLoaded;
+    state.signatures.statusLoaded = loadedSig;
+    if (
+      prevLoadedSig !== undefined &&
+      prevLoadedSig !== loadedSig &&
+      ["models", "chat"].includes(state.activeTab)
+    ) {
+      refreshModels();
+    }
   }
 
   function strataActiveResourceFor(m) {
@@ -1291,8 +1305,90 @@
   }
 
   // ------------------------------------------------------------------ models
+  function parseProxyPort(proxy) {
+    if (!proxy) return null;
+    try {
+      const u = new URL(String(proxy), location.origin);
+      return u.port || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function collectLoadedInstances() {
+    const out = [];
+    for (const m of state.models) {
+      for (const inst of m.loaded_instances || []) {
+        const cfg = inst.config || {};
+        out.push({
+          m,
+          inst,
+          cfg,
+          isStrata: cfg.backend === "strata" || !!cfg.strata,
+        });
+      }
+    }
+    return out;
+  }
+
+  function renderModelsLoaded(loadedInstances) {
+    const box = $("modelsLoadedList");
+    const badge = $("modelsLoadedCount");
+    if (badge) badge.textContent = String(loadedInstances.length);
+    if (!box) return;
+    box.textContent = "";
+    if (!loadedInstances.length) {
+      const p = document.createElement("p");
+      p.className = "muted";
+      p.textContent = "No models loaded.";
+      box.appendChild(p);
+      return;
+    }
+    for (const { m, inst, cfg, isStrata } of loadedInstances) {
+      const row = document.createElement("div");
+      row.className = "loaded-item";
+      const left = document.createElement("div");
+      const name = document.createElement("div");
+      name.className = "model-name";
+      name.textContent = m.display_name || m.key;
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      const bits = [];
+      if (isStrata) {
+        bits.push("Strata");
+        const port = cfg.port ?? m.strata_effective_port ?? m.strata_port;
+        if (port != null) bits.push(`port ${port}`);
+        const pid = cfg.pid ?? m.strata_pid;
+        if (pid != null) bits.push(`PID ${pid}`);
+        if (cfg.external ?? m.strata_external) bits.push("external");
+        else if (cfg.managed ?? m.strata_managed) bits.push("managed");
+      } else {
+        bits.push(m.key);
+        const port = cfg.port ?? parseProxyPort(cfg.proxy);
+        if (port) bits.push(`port ${port}`);
+        bits.push(cfg.state ? `state ${cfg.state}` : "llama-swap");
+      }
+      if (cfg.context_length != null) bits.push(`ctx ${fmtNum(cfg.context_length)}`);
+      meta.textContent = bits.filter(Boolean).join(" · ");
+      left.append(name, meta);
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn danger small";
+      b.textContent = "Unload";
+      b.addEventListener("click", () => unloadModel(inst.id || m.key));
+      actions.appendChild(b);
+      row.append(left, actions);
+      box.appendChild(row);
+    }
+  }
+
   async function refreshModels() {
-    if (state.modelsBusy) return;
+    if (state.modelsBusy) {
+      state.modelsPending = true;
+      return;
+    }
     state.modelsBusy = true;
     try {
       const data = await api("/api/models");
@@ -1305,6 +1401,10 @@
       if (body) body.innerHTML = `<tr><td colspan="8" class="muted">Cannot load models: ${esc(e.message)}</td></tr>`;
     } finally {
       state.modelsBusy = false;
+      if (state.modelsPending) {
+        state.modelsPending = false;
+        setTimeout(() => { refreshModels(); }, 120);
+      }
     }
   }
 
@@ -1328,6 +1428,7 @@
     if (!body) return;
     body.textContent = "";
     const rows = filteredModels();
+    renderModelsLoaded(collectLoadedInstances());
     $("modelsCount").textContent = `${rows.length} / ${state.models.length}`;
 
     if (!rows.length) {
@@ -1337,7 +1438,9 @@
 
     for (const m of rows) {
       const tr = document.createElement("tr");
+      tr.dataset.model = m.key || "";
       const loaded = (m.loaded_instances || []).length > 0;
+      if (loaded) tr.classList.add("row-loaded");
 
       const tdName = document.createElement("td");
       const nm = document.createElement("div");
@@ -1411,7 +1514,13 @@
           if (m.loaded_instances.length > 1) parts.push("llama-swap");
           detail.textContent = parts.join(" · ");
         } else {
-          detail.textContent = `ctx ${fmtNum(cfg.context_length)} · ${cfg.flags || "llama-swap"}`;
+          const port = cfg.port ?? parseProxyPort(cfg.proxy);
+          const bits = [`ctx ${fmtNum(cfg.context_length)}`];
+          if (port) bits.push(`port ${port}`);
+          if (cfg.state && cfg.state !== "ready") bits.push(cfg.state);
+          bits.push(cfg.flags || "llama-swap");
+          detail.textContent = bits.join(" · ");
+          detail.title = detail.textContent;
         }
         tdState.append(pill, detail);
       } else {
@@ -9784,6 +9893,7 @@
     $("modelType").addEventListener("change", renderModels);
     $("modelLoadedOnly").addEventListener("change", renderModels);
     $("modelsRefresh").addEventListener("click", refreshModels);
+    $("modelsLoadedRefresh")?.addEventListener("click", refreshModels);
     $("strataCatalogRefresh")?.addEventListener("click", refreshStrataCatalogManual);
     $("strataInstallCancel")?.addEventListener("click", cancelStrataInstallJob);
 
@@ -10266,7 +10376,11 @@
       }
     });
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) { refreshStatus(); redrawSparks(); drawPowerChart(); }
+      if (document.hidden) return;
+      refreshStatus();
+      if (["models", "chat"].includes(state.activeTab)) refreshModels();
+      redrawSparks();
+      drawPowerChart();
     });
   }
 
@@ -10316,7 +10430,7 @@
     setInterval(refreshStatus, 1000);
     setInterval(() => {
       if (!document.hidden && ["models", "chat"].includes(state.activeTab)) refreshModels();
-    }, 15000);
+    }, 5000);
     setInterval(() => {
       if (!document.hidden && state.activeTab === "logs" && $("logAuto").checked) loadLogs();
     }, 2500);
