@@ -1340,7 +1340,7 @@
     if (!loadedInstances.length) {
       const p = document.createElement("p");
       p.className = "muted";
-      p.textContent = "No models loaded.";
+      p.textContent = "ยังไม่มีโมเดลที่โหลดไว้";
       box.appendChild(p);
       return;
     }
@@ -5860,6 +5860,14 @@
   }
 
   let lastCompletedCheckpoints = "";
+  let lastCompletedModels = null;
+  let modelsRefreshRetry = null;
+  function refreshModelsAfterDownload(attempt = 0) {
+    refreshModels();
+    if (attempt >= 5) return;
+    if (modelsRefreshRetry) clearTimeout(modelsRefreshRetry);
+    modelsRefreshRetry = setTimeout(() => refreshModelsAfterDownload(attempt + 1), 2000);
+  }
   async function loadHfJobs() {
     try {
       const res = await api("/api/hf/jobs");
@@ -5873,6 +5881,19 @@
       if (done !== lastCompletedCheckpoints) {
         lastCompletedCheckpoints = done;
         if (state.activeTab === "images") loadImageModels();
+      }
+      // A finished GGUF download triggers an async resync on the server;
+      // retry the Models list briefly so the new model shows up without a reload.
+      const doneModels = state.hf.jobs
+        .filter((j) => (j.kind || "model") === "model" && j.status === "completed")
+        .map((j) => j.job_id || j.path || j.file)
+        .sort()
+        .join(",");
+      if (lastCompletedModels === null) {
+        lastCompletedModels = doneModels;
+      } else if (doneModels !== lastCompletedModels) {
+        lastCompletedModels = doneModels;
+        refreshModelsAfterDownload();
       }
     } catch {
       /* ignore */

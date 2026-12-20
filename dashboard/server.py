@@ -822,6 +822,18 @@ def resync_llama_swap(reason: str = "") -> dict:
         except Exception as e:
             sudo_err = str(e)
     # Fallback used before the root installer is run: user staging config.
+    if os.path.isfile(LLAMA_SWAP_CONFIG_ROOT) or os.path.isfile(
+        LLAMA_SWAP_REGISTRY_ROOT
+    ):
+        # Root config exists and wins over the staging files, so a staging
+        # scan would look successful while the new model never appears.
+        return {
+            "ok": False,
+            "method": "system",
+            "reason": reason,
+            "error": "llama-swap-sync ระดับระบบล้มเหลว — โมเดลใหม่อาจยังไม่ปรากฏใน Models",
+            "sudo_error": sudo_err,
+        }
     scanner = LLAMA_SWAP_SCAN_STAGE
     if not os.path.isfile(scanner):
         return {
@@ -873,6 +885,20 @@ def resync_llama_swap(reason: str = "") -> dict:
             "error": str(e),
             "sudo_error": sudo_err,
         }
+
+
+def _resync_after_download() -> None:
+    """Rescan after a GGUF download and log failures instead of hiding them."""
+    try:
+        res = resync_llama_swap(reason="download")
+        if not res.get("ok"):
+            log_event(
+                "model",
+                f"post-download resync failed: {res.get('error') or res.get('sudo_error') or 'unknown'}"[:400],
+                "ERROR",
+            )
+    except Exception as e:
+        log_event("model", f"post-download resync failed: {str(e)[:300]}", "ERROR")
 
 
 def llama_swap_info() -> dict:
@@ -3693,8 +3719,7 @@ def _hf_download_worker(job_id: str, repo: str, file: str, gen: int = 0):
             _hf_save_jobs()
             if (job.get("kind") or "model") == "model" and str(final_path).lower().endswith(".gguf"):
                 threading.Thread(
-                    target=resync_llama_swap,
-                    kwargs={"reason": "download"},
+                    target=_resync_after_download,
                     daemon=True,
                 ).start()
             return
@@ -3923,8 +3948,7 @@ def _hf_download_worker(job_id: str, repo: str, file: str, gen: int = 0):
         )
         if (job.get("kind") or "model") == "model" and str(final_path).lower().endswith(".gguf"):
             threading.Thread(
-                target=resync_llama_swap,
-                kwargs={"reason": "download"},
+                target=_resync_after_download,
                 daemon=True,
             ).start()
     except Exception as e:

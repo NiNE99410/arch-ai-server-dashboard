@@ -444,6 +444,8 @@
     "เสร็จสิ้น": "Completed",
     "ซ่อน": "Hide",
     "Tab 1 · ไม่ได้เชื่อมต่อ": "Tab 1 · not connected",
+    "โมเดลที่โหลดแล้ว": "Loaded models",
+    "ยังไม่มีโมเดลที่โหลดไว้": "No models loaded.",
     "โหลดแล้ว": "Loaded",
     "— ใช้ค่าเริ่มต้นของ connection —": "— use the connection default —",
 
