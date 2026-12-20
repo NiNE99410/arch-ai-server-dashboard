@@ -2344,6 +2344,34 @@ def normalize_extra_flags_dots(text) -> tuple[str, int]:
     return s.translate(_DOT_LOOKALIKE_TABLE), count
 
 
+# `--n-cpu-moe` requires a number. Legacy saved Extra flags could contain a
+# bare/duplicate token, which produced a cmd ending in `--n-cpu-moe` with no
+# value. Strip every occurrence and keep the last numeric value.
+_N_CPU_MOE_VALUE_RE = re.compile(r"(?<!\S)--n-cpu-moe(?:=|\s+)([+-]?\d+)(?!\S)")
+_N_CPU_MOE_LEFTOVER_RE = re.compile(r"(?<!\S)--n-cpu-moe(?:=\S*)?(?=\s|$)")
+
+
+def strip_n_cpu_moe_flags(text) -> tuple[str, int | None]:
+    """Remove --n-cpu-moe tokens from Extra flags, returning the last value."""
+    s = str(text or "")
+    if not s or "n-cpu-moe" not in s:
+        return s, None
+    last: int | None = None
+
+    def _capture(match):
+        nonlocal last
+        try:
+            last = int(match.group(1))
+        except Exception:
+            pass
+        return " "
+
+    s = _N_CPU_MOE_VALUE_RE.sub(_capture, s)
+    s = _N_CPU_MOE_LEFTOVER_RE.sub(" ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s, last
+
+
 def _split_extra_flags(text: str) -> list[str]:
     text = str(text or "").strip()
     if not text:
@@ -2433,9 +2461,13 @@ def _parse_extra_load_flags(extra_flags: str, gpu_layers: int, n_cpu_moe: int, b
                     out["n_cpu_moe"] = n
                     if n > 0:
                         out["reasons"].append(f"--n-cpu-moe {n}")
+                    i += 2
+                    continue
                 except Exception:
                     pass
-            i += 2
+            # Dangling/duplicate flag with no numeric value: ignore it without
+            # swallowing the following flag (e.g. `--n-cpu-moe --jinja`).
+            i += 1
             continue
         if tok.startswith("--n-cpu-moe="):
             try:
@@ -4451,6 +4483,7 @@ def validate_load_fields(fields: dict) -> dict:
     if not isinstance(fields, dict):
         raise ValueError("load must be an object")
     cleaned = {}
+    extra_n_cpu_moe: int | None = None
     for raw_key, value in fields.items():
         key = str(raw_key).strip()
         if key not in LOAD_ALLOWED_KEYS:
@@ -4488,7 +4521,12 @@ def validate_load_fields(fields: dict) -> dict:
             if len(v) > 2000 or re.search(r"[\x00-\x1f\x7f]", v):
                 raise ValueError("extra_flags ยาวเกินไปหรือมีอักขระควบคุม")
             v, _fixed = normalize_extra_flags_dots(v)
+            v, extra_n_cpu_moe = strip_n_cpu_moe_flags(v)
             cleaned[key] = v
+    # An explicit --n-cpu-moe in Extra flags wins over the form field; the
+    # generated config always contains it exactly once (with a number).
+    if extra_n_cpu_moe is not None:
+        cleaned["n_cpu_moe"] = max(0, min(1024, extra_n_cpu_moe))
     return cleaned
 
 

@@ -10,7 +10,7 @@ RestartSec=3
 TimeoutStopSec=25
 KillMode=mixed
 Environment=HOME=%h
-Environment=LD_LIBRARY_PATH=/opt/cuda/lib64
+Environment=LD_LIBRARY_PATH=/usr/local/lib:/usr/local/lib64:/opt/cuda/lib64:/opt/rocm/lib
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 
 [Install]

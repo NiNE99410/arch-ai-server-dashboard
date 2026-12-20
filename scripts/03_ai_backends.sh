@@ -112,18 +112,44 @@ build_llama_cpp() {
     run chown -R "$TARGET_USER:$TARGET_GROUP" "$LLAMA_CPP_DIR"
   fi
   local cmake_args=(-B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=ON)
+  # The installed binary lives in /usr/local/bin while its shared libs
+  # (libllama-server-impl.so, libllama.so, libggml*.so) go to /usr/local/lib.
+  # Bake a sane install rpath so the binary also works before ldconfig runs.
+  cmake_args+=(-DCMAKE_INSTALL_RPATH=/usr/local/lib -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON)
   case "$GPU_VENDOR" in
     NVIDIA) cmake_args+=(-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=native) ;;
     AMD)    cmake_args+=(-DGGML_HIP=ON) ;;
     *)      cmake_args+=(-DGGML_NATIVE=ON) ;;
   esac
   run runuser -u "$TARGET_USER" -- bash -lc "cd '$LLAMA_CPP_DIR' && cmake ${cmake_args[*]} && cmake --build build --config Release -j\"\$(nproc)\""
-  # Install binaries + shared libs system-wide, then expose the legacy path
-  # that install-llama-swap-root.sh expects.
+  # Install binaries + shared libs system-wide, register the lib directory with
+  # the dynamic loader, then expose the legacy path that
+  # install-llama-swap-root.sh expects.
   if ! is_dry; then
     ( cd "$LLAMA_CPP_DIR" && cmake --install build )
     ln -sfn /usr/local/bin/llama-server "$LLAMA_CPP_DIR/llama-server"
+    local libdir=""
+    local d
+    for d in /usr/local/lib /usr/local/lib64 "$LLAMA_CPP_DIR/build/bin" "$LLAMA_CPP_DIR/build/src" "$LLAMA_CPP_DIR/build/lib"; do
+      if compgen -G "$d/libllama-server-impl.so*" >/dev/null 2>&1 || \
+         compgen -G "$d/libllama.so*" >/dev/null 2>&1 || \
+         compgen -G "$d/libggml*.so*" >/dev/null 2>&1; then
+        libdir="$d"
+        break
+      fi
+    done
+    LLAMA_CPP_LIB_DIR="$libdir"
+    if [ -n "$libdir" ]; then
+      install -d -m 755 /etc/ld.so.conf.d
+      printf '%s\n' "$libdir" > /etc/ld.so.conf.d/llama-cpp.conf
+      chmod 644 /etc/ld.so.conf.d/llama-cpp.conf
+    fi
     ldconfig 2>/dev/null || true
+    local ld_path="${libdir:+$libdir:}/opt/cuda/lib64:/opt/rocm/lib"
+    if ! LD_LIBRARY_PATH="$ld_path" /usr/local/bin/llama-server --version >/dev/null 2>&1; then
+      die "llama-server --version ยังไม่ผ่าน (libllama-server-impl.so?) — lib dir: ${libdir:-<not found>} (แก้แล้วรัน ./install.sh --stages=03 ใหม่)"
+    fi
+    ok "llama-server --version ผ่าน (shared libs: ${libdir:-system})"
   fi
 }
 
@@ -173,6 +199,7 @@ if [ -x "$LLAMA_SWAP_BIN" ] && [ -x "$LLAMA_CPP_DIR/llama-server" ]; then
     LLAMA_SWAP_BASE_DIR="$INSTALL_DIR" \
     LLAMA_SWAP_MODELS_ROOT="$MODELS_ROOT" \
     LLAMA_SWAP_RUNTIME="$LLAMA_CPP_DIR/llama-server" \
+    LLAMA_SWAP_LIB_DIR="${LLAMA_CPP_LIB_DIR:-}" \
       bash "$INSTALL_DIR/install-llama-swap-root.sh"
   fi
 else

@@ -77,18 +77,96 @@ MODELS_ROOT="${LLAMA_SWAP_MODELS_ROOT:-${MODELS_ROOT:-${ENV_MODELS_ROOT:-${FILE_
 MODELS_ROOT="$(expand_home_path "$MODELS_ROOT")"
 MODELS_ROOT="${MODELS_ROOT%/}"
 
+# llama.cpp installs libllama*.so / libggml*.so in e.g. /usr/local/lib, which
+# is not on the default Arch loader path. Export it so every llama-server we
+# validate (and anything spawned from here) can find libllama-server-impl.so.
+detect_llama_lib_dir() {
+  local saved="" d
+  if [ -r /etc/llama-swap/lib-path ]; then
+    saved="$(head -n 1 /etc/llama-swap/lib-path | tr -d '\r')"
+  fi
+  for d in \
+    "${LLAMA_SWAP_LIB_DIR:-}" \
+    "$saved" \
+    /usr/local/lib \
+    /usr/local/lib64 \
+    /usr/lib \
+    /usr/lib64 \
+    "$BASE/llama.cpp/build/bin" \
+    "$BASE/llama.cpp/build/src" \
+    "$BASE/llama.cpp/build/lib" \
+    "$(dirname "${LLAMA_SWAP_RUNTIME:-$BASE/llama.cpp/llama-server}" 2>/dev/null || true)"; do
+    [ -n "$d" ] || continue
+    if compgen -G "$d/libllama-server-impl.so*" >/dev/null 2>&1 || \
+       compgen -G "$d/libllama.so*" >/dev/null 2>&1 || \
+       compgen -G "$d/libggml*.so*" >/dev/null 2>&1; then
+      printf '%s\n' "$d"
+      return 0
+    fi
+  done
+  return 1
+}
+
+LLAMA_LIB_DIR="$(detect_llama_lib_dir || true)"
+LLAMA_LD_PATH="/opt/cuda/lib64:/opt/rocm/lib"
+if [ -n "$LLAMA_LIB_DIR" ]; then
+  LLAMA_LD_PATH="$LLAMA_LIB_DIR:$LLAMA_LD_PATH"
+fi
+export LD_LIBRARY_PATH="$LLAMA_LD_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+runtime_works() {
+  local rt="$1"
+  [ -x "$rt" ] || return 1
+  "$rt" --version >/dev/null 2>&1
+}
+
 ENV_RUNTIME="$(env_value_from_dashboard_env LLAMA_SWAP_RUNTIME | head -1)"
-RUNTIME="${LLAMA_SWAP_RUNTIME:-${ENV_RUNTIME:-}}"
+RUNTIME_CANDIDATES=()
+[ -n "${LLAMA_SWAP_RUNTIME:-}" ] && RUNTIME_CANDIDATES+=("$LLAMA_SWAP_RUNTIME")
+[ -n "$ENV_RUNTIME" ] && RUNTIME_CANDIDATES+=("$ENV_RUNTIME")
+RUNTIME_CANDIDATES+=("$BASE/llama.cpp/llama-server")
+if [ -r /etc/llama-swap/runtime ] && [ -s /etc/llama-swap/runtime ]; then
+  RUNTIME_CANDIDATES+=("$(head -n 1 /etc/llama-swap/runtime | tr -d '\r')")
+fi
+RUNTIME_CANDIDATES+=("/usr/local/bin/llama-server")
+if command -v llama-server >/dev/null 2>&1; then
+  RUNTIME_CANDIDATES+=("$(command -v llama-server)")
+fi
+
+RUNTIME=""
+for cand in "${RUNTIME_CANDIDATES[@]}"; do
+  cand="$(expand_home_path "$cand")"
+  [ -n "$cand" ] || continue
+  if runtime_works "$cand"; then
+    RUNTIME="$cand"
+    break
+  fi
+done
 if [ -z "$RUNTIME" ]; then
-  if [ -x "$BASE/llama.cpp/llama-server" ]; then
-    RUNTIME="$BASE/llama.cpp/llama-server"
-  elif [ -r /etc/llama-swap/runtime ] && [ -s /etc/llama-swap/runtime ]; then
-    RUNTIME="$(head -n 1 /etc/llama-swap/runtime | tr -d '\r')"
-  else
-    RUNTIME="$BASE/llama.cpp/llama-server"
+  echo "llama-server runtime ที่รัน --version ผ่านไม่พบ (อาจหา libllama-server-impl.so ไม่เจอ)" >&2
+  echo "  lib dir : ${LLAMA_LIB_DIR:-<not found>}" >&2
+  echo "  tried   : ${RUNTIME_CANDIDATES[*]}" >&2
+  FIRST_CAND="${RUNTIME_CANDIDATES[0]:-}"
+  if [ -n "$FIRST_CAND" ] && [ -x "$FIRST_CAND" ]; then
+    echo "  error   : $("$FIRST_CAND" --version 2>&1 | head -n 2 || true)" >&2
+  fi
+  echo "  แก้ไข: sudo ./install.sh --stages=03 (build/install llama.cpp ใหม่) หรือตั้ง LLAMA_SWAP_LIB_DIR=<dir ที่มี libllama*.so>" >&2
+  exit 1
+fi
+
+# Persist the working runtime + lib dir for the system service (root mode).
+if [ "$(id -u)" -eq 0 ] && [ -d /etc/llama-swap ]; then
+  printf '%s\n' "$RUNTIME" > /etc/llama-swap/runtime
+  chmod 644 /etc/llama-swap/runtime
+  if [ -n "$LLAMA_LIB_DIR" ]; then
+    printf '%s\n' "$LLAMA_LIB_DIR" > /etc/llama-swap/lib-path
+    chmod 644 /etc/llama-swap/lib-path
+    install -d -m 755 /etc/ld.so.conf.d
+    printf '%s\n' "$LLAMA_LIB_DIR" > /etc/ld.so.conf.d/llama-cpp.conf
+    chmod 644 /etc/ld.so.conf.d/llama-cpp.conf
+    ldconfig 2>/dev/null || true
   fi
 fi
-RUNTIME="$(expand_home_path "$RUNTIME")"
 OVERRIDES_DIR="${LLAMA_SWAP_OVERRIDES_DIR:-$BASE/dashboard/state/model-configs}"
 
 if [ "$(id -u)" -eq 0 ]; then
@@ -105,7 +183,6 @@ fi
 
 [ -x "$BIN" ] || { echo "llama-swap binary not found/executable: $BIN" >&2; exit 1; }
 [ -x "$SCAN" ] || { echo "llama-swap scanner not found/executable: $SCAN" >&2; exit 1; }
-[ -x "$RUNTIME" ] || { echo "llama-server runtime not found/executable: $RUNTIME" >&2; exit 1; }
 [ -d "$MODELS_ROOT" ] || { echo "models root not found: $MODELS_ROOT" >&2; exit 1; }
 
 CFG_DIR="$(dirname "$CFG")"

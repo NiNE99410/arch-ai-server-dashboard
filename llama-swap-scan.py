@@ -139,6 +139,36 @@ def normalize_extra_flags_dots(text) -> str:
     return s.translate(_DOT_LOOKALIKE_TABLE)
 
 
+# `--n-cpu-moe` takes a required number. Older dashboard builds could leave a
+# bare flag in Extra flags, which made the generated cmd end with a duplicate
+# (and value-less) `--n-cpu-moe`. Strip every occurrence and keep the last
+# numeric value so build_load_flags can emit the flag exactly once.
+_N_CPU_MOE_VALUE_RE = re.compile(r"(?<!\S)--n-cpu-moe(?:=|\s+)([+-]?\d+)(?!\S)")
+_N_CPU_MOE_LEFTOVER_RE = re.compile(r"(?<!\S)--n-cpu-moe(?:=\S*)?(?=\s|$)")
+
+
+def strip_n_cpu_moe_flags(text) -> tuple[str, int | None]:
+    """Remove --n-cpu-moe tokens from Extra flags, returning the last value."""
+    s = str(text or "")
+    if not s or "n-cpu-moe" not in s:
+        return s, None
+    last: int | None = None
+
+    def _capture(match):
+        nonlocal last
+        try:
+            last = int(match.group(1))
+        except Exception:
+            pass
+        return " "
+
+    s = _N_CPU_MOE_VALUE_RE.sub(_capture, s)
+    # Drop dangling / malformed tokens such as `--n-cpu-moe` or `--n-cpu-moe=`.
+    s = _N_CPU_MOE_LEFTOVER_RE.sub(" ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s, last
+
+
 def _coerce_int(value, lo, hi):
     if isinstance(value, bool) or value is None or value == "":
         return None
@@ -188,7 +218,14 @@ def sanitize_load_overrides(fields: dict) -> dict:
     if "extra_flags" in fields and fields["extra_flags"] not in (None, ""):
         v = str(fields["extra_flags"]).strip()
         if v and len(v) <= 2000 and not re.search(r"[\x00-\x1f\x7f]", v):
-            clean["extra_flags"] = normalize_extra_flags_dots(v)
+            v = normalize_extra_flags_dots(v)
+            v, extra_moe = strip_n_cpu_moe_flags(v)
+            # An explicit value in Extra flags wins over the form field (the
+            # scanner always emits it exactly once, never duplicated).
+            if extra_moe is not None:
+                clean["n_cpu_moe"] = max(0, min(1024, extra_moe))
+            if v:
+                clean["extra_flags"] = v
     return clean
 
 
@@ -268,14 +305,22 @@ def build_load_flags(defaults: dict, overrides: dict) -> tuple[str, dict, dict]:
         flags.append(f"-tb {int(eff['threads_batch'])}")
     if eff.get("parallel") is not None:
         flags.append(f"-np {int(eff['parallel'])}")
-    if eff.get("n_cpu_moe") is not None:
-        flags.append(f"--n-cpu-moe {int(eff['n_cpu_moe'])}")
+    # Extra flags may carry a (possibly duplicate/dangling) --n-cpu-moe from
+    # older saved model configs. Pull it out first, then emit the effective
+    # value exactly once.
+    extra = str(eff.get("extra_flags") or "").strip()
+    extra, extra_moe = strip_n_cpu_moe_flags(extra)
+    n_cpu_moe = extra_moe if extra_moe is not None else eff.get("n_cpu_moe")
+    if n_cpu_moe is not None and n_cpu_moe != "":
+        try:
+            flags.append(f"--n-cpu-moe {int(n_cpu_moe)}")
+        except Exception:
+            pass
     if eff.get("mlock"):
         flags.append("--mlock")
     if eff.get("no_mmap"):
         flags.append("--no-mmap")
     flags.append("--jinja" if eff.get("jinja", True) else "--no-jinja")
-    extra = str(eff.get("extra_flags") or "").strip()
     if extra:
         flags.append(extra)
     return " ".join(flags), eff, flags

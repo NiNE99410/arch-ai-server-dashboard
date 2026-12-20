@@ -73,25 +73,101 @@ case "$MODELS_ROOT" in
 esac
 MODELS_ROOT="${MODELS_ROOT%/}"
 
-RUNTIME="${LLAMA_SWAP_RUNTIME:-}"
-if [ -z "$RUNTIME" ]; then
-  if [ -x "$BASE/llama.cpp/llama-server" ]; then
-    RUNTIME="$BASE/llama.cpp/llama-server"
-  elif [ -r /etc/llama-swap/runtime ] && [ -s /etc/llama-swap/runtime ]; then
-    RUNTIME="$(head -n 1 /etc/llama-swap/runtime | tr -d '\r')"
-  else
-    RUNTIME="$BASE/llama.cpp/llama-server"
+# llama.cpp installs shared libraries (libllama-server-impl.so, libllama.so,
+# libggml*.so) into /usr/local/lib, which is NOT on the default Arch loader
+# path. Without registering it or exporting LD_LIBRARY_PATH, llama-server dies:
+#   error while loading shared libraries: libllama-server-impl.so: cannot open
+#   shared object file: No such file or directory
+llama_lib_candidates() {
+  local saved="" d
+  if [ -r /etc/llama-swap/lib-path ]; then
+    saved="$(head -n 1 /etc/llama-swap/lib-path | tr -d '\r')"
   fi
+  for d in \
+    "${LLAMA_SWAP_LIB_DIR:-}" \
+    "${LLAMA_CPP_LIB_DIR:-}" \
+    "$saved" \
+    /usr/local/lib \
+    /usr/local/lib64 \
+    /usr/lib \
+    /usr/lib64 \
+    "$BASE/llama.cpp/build/bin" \
+    "$BASE/llama.cpp/build/src" \
+    "$BASE/llama.cpp/build/lib" \
+    "$(dirname "$BASE/llama.cpp/llama-server" 2>/dev/null || true)"; do
+    [ -n "$d" ] || continue
+    if compgen -G "$d/libllama-server-impl.so*" >/dev/null 2>&1 || \
+       compgen -G "$d/libllama.so*" >/dev/null 2>&1 || \
+       compgen -G "$d/libggml*.so*" >/dev/null 2>&1; then
+      printf '%s\n' "$d"
+    fi
+  done
+}
+
+detect_llama_lib_dir() {
+  local d
+  d="$(llama_lib_candidates | head -n 1 || true)"
+  [ -n "$d" ] || return 1
+  printf '%s\n' "$d"
+}
+
+llama_runtime_works() {
+  local rt="$1" ld_path="$2"
+  [ -x "$rt" ] || return 1
+  LD_LIBRARY_PATH="${ld_path}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    "$rt" --version >/dev/null 2>&1
+}
+
+RUNTIME_CANDIDATES=()
+[ -n "${LLAMA_SWAP_RUNTIME:-}" ] && RUNTIME_CANDIDATES+=("$LLAMA_SWAP_RUNTIME")
+RUNTIME_CANDIDATES+=("$BASE/llama.cpp/llama-server")
+if [ -r /etc/llama-swap/runtime ] && [ -s /etc/llama-swap/runtime ]; then
+  RUNTIME_CANDIDATES+=("$(head -n 1 /etc/llama-swap/runtime | tr -d '\r')")
 fi
+RUNTIME_CANDIDATES+=("/usr/local/bin/llama-server")
+if command -v llama-server >/dev/null 2>&1; then
+  RUNTIME_CANDIDATES+=("$(command -v llama-server)")
+fi
+RUNTIME="${RUNTIME_CANDIDATES[0]:-$BASE/llama.cpp/llama-server}"
 SYSTEMCTL="${SYSTEMCTL:-/usr/bin/systemctl}"
 
 [ -x "$BASE/bin/llama-swap" ] || { echo "ไม่พบ $BASE/bin/llama-swap" >&2; exit 1; }
 [ -x "$BASE/llama-swap-scan.py" ] || { echo "ไม่พบ $BASE/llama-swap-scan.py" >&2; exit 1; }
 [ -f "$BASE/llama-swap-sync.sh" ] || { echo "ไม่พบ $BASE/llama-swap-sync.sh" >&2; exit 1; }
-[ -x "$RUNTIME" ] || { echo "ไม่พบ llama-server runtime: $RUNTIME" >&2; exit 1; }
 install -d -o "$TARGET_USER" -g "$(id -gn "$TARGET_USER")" -m 755 "$MODELS_ROOT"
 [ -d "$MODELS_ROOT" ] || { echo "ไม่พบโฟลเดอร์โมเดล: $MODELS_ROOT" >&2; exit 1; }
 [ -x "$SYSTEMCTL" ] || { echo "ไม่พบ systemctl: $SYSTEMCTL" >&2; exit 1; }
+
+LLAMA_LIB_DIR="$(detect_llama_lib_dir || true)"
+LLAMA_LD_PATH="/opt/cuda/lib64:/opt/rocm/lib"
+if [ -n "$LLAMA_LIB_DIR" ]; then
+  LLAMA_LD_PATH="$LLAMA_LIB_DIR:$LLAMA_LD_PATH"
+  # Register the library directory system-wide as well, so llama-server (and
+  # any tool run outside systemd) works without a manual LD_LIBRARY_PATH.
+  install -d -m 755 /etc/ld.so.conf.d
+  printf '%s\n' "$LLAMA_LIB_DIR" > /etc/ld.so.conf.d/llama-cpp.conf
+  chmod 644 /etc/ld.so.conf.d/llama-cpp.conf
+  ldconfig 2>/dev/null || true
+fi
+
+RUNTIME_OK=0
+for cand in "${RUNTIME_CANDIDATES[@]}"; do
+  [ -n "$cand" ] || continue
+  if llama_runtime_works "$cand" "$LLAMA_LD_PATH"; then
+    RUNTIME="$cand"
+    RUNTIME_OK=1
+    break
+  fi
+done
+if [ "$RUNTIME_OK" -ne 1 ]; then
+  RUNTIME_ERR="$(LD_LIBRARY_PATH="$LLAMA_LD_PATH" "$RUNTIME" --version 2>&1 | head -n 3 || true)"
+  echo "llama-server รัน --version ไม่ผ่าน (libllama-server-impl.so / shared library?)" >&2
+  echo "  runtime: $RUNTIME" >&2
+  echo "  lib dir: ${LLAMA_LIB_DIR:-<not found>}" >&2
+  echo "  error  : ${RUNTIME_ERR:-<none>}" >&2
+  echo "  แก้ไข: build/install llama.cpp ใหม่ (sudo ./install.sh --stages=03) หรือตั้ง LLAMA_SWAP_LIB_DIR=<dir ที่มี libllama*.so>" >&2
+  exit 1
+fi
 
 echo "== 1) ติดตั้ง binary + scanner + sync helper =="
 install -m 755 -o root -g root "$BASE/bin/llama-swap" /usr/local/bin/llama-swap
@@ -103,6 +179,10 @@ install -d -m 755 /etc/llama-swap
 printf '%s\n' "$BASE" > /etc/llama-swap/install-path
 printf '%s\n' "$MODELS_ROOT" > /etc/llama-swap/models-root
 printf '%s\n' "$RUNTIME" > /etc/llama-swap/runtime
+if [ -n "$LLAMA_LIB_DIR" ]; then
+  printf '%s\n' "$LLAMA_LIB_DIR" > /etc/llama-swap/lib-path
+  chmod 644 /etc/llama-swap/lib-path
+fi
 chmod 644 /etc/llama-swap/install-path /etc/llama-swap/models-root /etc/llama-swap/runtime
 if [ -f "$BASE/scripts/uninstall_ai_stack.sh" ]; then
   install -m 755 -o root -g root "$BASE/scripts/uninstall_ai_stack.sh" /usr/local/bin/ai-stack-uninstall
@@ -112,6 +192,7 @@ fi
 echo "== 2) สร้าง config/registry จากไฟล์ GGUF (scan + validate) =="
 install -d -m 755 /etc/llama-swap
 LLAMA_SWAP_MODELS_ROOT="$MODELS_ROOT" LLAMA_SWAP_RUNTIME="$RUNTIME" \
+  LLAMA_SWAP_LIB_DIR="$LLAMA_LIB_DIR" \
   LLAMA_SWAP_CONFIG=/etc/llama-swap/config.yaml \
   LLAMA_SWAP_REGISTRY=/etc/llama-swap/models.json \
   /usr/local/bin/llama-swap-sync
@@ -135,7 +216,7 @@ TimeoutStopSec=25
 KillMode=mixed
 LimitNOFILE=1048576
 Environment=HOME=$TARGET_HOME
-Environment=LD_LIBRARY_PATH=/opt/cuda/lib64
+Environment=LD_LIBRARY_PATH=$LLAMA_LD_PATH
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 
 [Install]
