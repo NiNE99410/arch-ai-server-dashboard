@@ -1756,6 +1756,18 @@
           <button class="btn ghost small" id="sysOpsRefresh" type="button">ตรวจอัปเดต (fetch)</button>
         </div>
       </div>
+      <div class="sysops-install-banner hidden" id="sysOpsInstallBanner" role="status">
+        <div class="sysops-install-banner-head">
+          <strong>อัปเดตนี้มีการเปลี่ยนแปลงระดับระบบ แนะนำให้รัน ./install.sh</strong>
+          <span id="sysOpsInstallMeta" class="muted small"></span>
+        </div>
+        <ul id="sysOpsInstallFiles" class="sysops-install-files mono small"></ul>
+        <div class="copyrow">
+          <code class="code mono" id="sysOpsInstallCmd">cd . && ./install.sh</code>
+          <button class="btn ghost small" id="sysOpsInstallCopy" type="button">คัดลอกคำสั่ง</button>
+          <button class="btn small" id="sysOpsInstallMarked" type="button">ทำเครื่องหมายว่าติดตั้งแล้ว</button>
+        </div>
+      </div>
       <div class="stats-grid sysops-stats">
         <div class="stat"><span>Branch</span><b id="sysOpsBranch" class="mono">—</b></div>
         <div class="stat"><span>Commit</span><b id="sysOpsCommit" class="mono">—</b></div>
@@ -1775,13 +1787,16 @@
         <div class="field">
           <span>ตัวเลือก</span>
           <label class="check"><input id="sysOpsRestart" type="checkbox" checked> Restart llama-swap หลังอัปเดต / rollback</label>
+          <label class="check"><input id="sysOpsRestartDashboard" type="checkbox" checked> Restart Dashboard หลังอัปเดต / rollback</label>
           <label class="check"><input id="rollbackRestoreState" type="checkbox" checked> คืน state snapshot ตอน rollback</label>
         </div>
       </div>
       <div class="quick">
         <button class="btn" id="sysOpsUpdateBtn" type="button">อัปเดตโค้ด (git pull --ff-only)</button>
         <button class="btn danger-ghost" id="sysOpsRollbackBtn" type="button">Rollback</button>
+        <button class="btn danger-ghost" id="sysOpsRestartDashboardBtn" type="button">รีสตาร์ตแดชบอร์ด</button>
       </div>
+      <p class="hint warn-text hidden" id="sysOpsRestartDashboardStatus" role="status"></p>
       <h3>Backup tags</h3>
       <div id="sysOpsBackups" class="list-badges"><p class="muted small">—</p></div>
       <h3>ประวัติการอัปเดต / Rollback</h3>

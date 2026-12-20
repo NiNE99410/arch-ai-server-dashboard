@@ -73,7 +73,7 @@
     logs: { category: "all", level: "", q: "", meta: null, last: null },
     power: { period: "day", seq: 0, busy: false, data: null, samples: null, points: [], error: null },
     health: { busy: false, data: null },
-    systemOps: { busy: false, data: null },
+    systemOps: { busy: false, data: null, restarting: false },
     resetAi: { challenge: null, preview: null, busy: false, timer: null },
     deleteAi: { plan: null, busy: false },
     components: { loaded: false, busy: false, data: null, error: null, job: null, poll: null, updates: null, updatesBusy: false, updatesError: null, updatesCheckedAt: 0 },
@@ -9472,6 +9472,145 @@
     return v ? String(v).slice(0, 8) : "—";
   }
 
+  function renderSysOpsInstallBanner(data) {
+    const banner = $("sysOpsInstallBanner");
+    if (!banner) return;
+    const needed = !!(data && data.needs_install);
+    if (!needed) {
+      banner.classList.add("hidden");
+      return;
+    }
+    const info = (data && data.needs_install_info) || null;
+    const files = Array.isArray(info?.files)
+      ? info.files
+      : (Array.isArray(data.needs_install_files) ? data.needs_install_files : []);
+    const cmd = (info && info.install_command)
+      || data.install_command
+      || `cd ${data.repo_dir || "."} && ./install.sh`;
+    const cmdEl = $("sysOpsInstallCmd");
+    if (cmdEl) cmdEl.textContent = cmd;
+    const meta = $("sysOpsInstallMeta");
+    if (meta) {
+      const ref = shortRef((info && info.commit) || data.needs_install_commit);
+      const reason = (info && info.reason) || data.needs_install_reason || "";
+      const parts = [];
+      if (ref !== "—") parts.push(`commit ${ref}`);
+      if (reason) parts.push(reason === "rollback" ? "จาก rollback" : `จาก ${reason}`);
+      meta.textContent = parts.join(" · ");
+    }
+    const list = $("sysOpsInstallFiles");
+    if (list) {
+      list.innerHTML = "";
+      const shown = files.slice(0, 40);
+      shown.forEach((f) => {
+        const li = document.createElement("li");
+        li.textContent = f;
+        list.append(li);
+      });
+      if (files.length > shown.length) {
+        const li = document.createElement("li");
+        li.textContent = `… และอีก ${fmtNum(files.length - shown.length)} ไฟล์`;
+        list.append(li);
+      }
+      if (!files.length) {
+        const li = document.createElement("li");
+        li.textContent = "system / service / scripts changed";
+        list.append(li);
+      }
+    }
+    banner.classList.remove("hidden");
+  }
+
+  function setDashboardRestartStatus(text, bad = false) {
+    const el = $("sysOpsRestartDashboardStatus");
+    if (!el) return;
+    el.textContent = text || "";
+    el.classList.toggle("hidden", !text);
+    el.classList.toggle("bad", !!bad);
+  }
+
+  async function waitForDashboardRestart(oldPid = null) {
+    if (state.systemOps.restarting) return;
+    state.systemOps.restarting = true;
+    setDashboardRestartStatus("กำลังรีสตาร์ตแดชบอร์ด...");
+    const btn = $("sysOpsRestartDashboardBtn");
+    if (btn) btn.disabled = true;
+    const started = Date.now();
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    await sleep(2000);
+    while (Date.now() - started < 10000) {
+      try {
+        const res = await fetch("/api/auth/status", { cache: "no-store", credentials: "same-origin" });
+        if (res && res.ok) {
+          const body = await res.json().catch(() => ({}));
+          const pid = body && body.pid ? Number(body.pid) : null;
+          if (!oldPid || (pid && pid !== Number(oldPid))) {
+            setDashboardRestartStatus("แดชบอร์ดกลับมาแล้ว — กำลังโหลดหน้าใหม่...");
+            location.reload();
+            return;
+          }
+        }
+      } catch {}
+      await sleep(500);
+    }
+    state.systemOps.restarting = false;
+    if (btn) btn.disabled = false;
+    setDashboardRestartStatus("รีสตาร์ตแดชบอร์ดใช้เวลานานกว่าปกติ — กดโหลดหน้าใหม่เมื่อพร้อม", true);
+  }
+
+  async function restartDashboardFromUi() {
+    if (state.systemOps.restarting) { toast("กำลังรีสตาร์ตแดชบอร์ด...", true); return; }
+    const ok = await uiConfirm({
+      title: "รีสตาร์ตแดชบอร์ด?",
+      message: "ระบบจะรีสตาร์ต arch-ai-dashboard.service หลัง 1 วินาที — หน้าเว็บจะตัดชั่วครู่แล้วโหลดใหม่อัตโนมัติ",
+      confirmText: "รีสตาร์ตแดชบอร์ด",
+      danger: true,
+    });
+    if (!ok) return;
+    const btn = $("sysOpsRestartDashboardBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/system/restart-dashboard", {
+        method: "POST",
+        body: JSON.stringify({ confirm: true }),
+      });
+      if (!res || res.scheduled === false) {
+        throw new Error((res && res.error) || "ไม่สามารถตั้งเวลารีสตาร์ตได้");
+      }
+      toast("กำลังรีสตาร์ตแดชบอร์ด...");
+      waitForDashboardRestart(res.server_pid);
+    } catch (e) {
+      toast(`รีสตาร์ตแดชบอร์ดไม่สำเร็จ: ${e.message}`, true);
+      setDashboardRestartStatus(`รีสตาร์ตแดชบอร์ดไม่สำเร็จ: ${e.message}`, true);
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function markInstallAppliedFromUi() {
+    if (state.systemOps.busy) return;
+    const ok = await uiConfirm({
+      title: "ทำเครื่องหมายว่าติดตั้งแล้ว?",
+      message: "ซ่อนแบนเนอร์เตือน ./install.sh จนกว่าจะมีการอัปเดตที่เปลี่ยนไฟล์ระดับระบบครั้งถัดไป",
+      confirmText: "ติดตั้งแล้ว",
+      danger: false,
+    });
+    if (!ok) return;
+    const btn = $("sysOpsInstallMarked");
+    if (btn) btn.disabled = true;
+    try {
+      await api("/api/system/install-required/clear", {
+        method: "POST",
+        body: JSON.stringify({ confirm: true }),
+      });
+      toast("ทำเครื่องหมายว่าติดตั้งแล้ว");
+      await loadSystemOps(false);
+    } catch (e) {
+      toast(`ล้างสถานะไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function loadSystemOps(fetch = false) {
     const seq = (state.systemOps.seq = (state.systemOps.seq || 0) + 1);
     state.systemOps.busy = true;
@@ -9496,6 +9635,7 @@
       setText("sysOpsRemote", data.remote || "—");
       setText("sysOpsRemoteCommit", shortRef(data.remote_commit), data.remote_commit || "");
       setText("sysOpsRestartHook", data.restart_hook ? "พร้อม" : "ปิด");
+      renderSysOpsInstallBanner(data);
       const msg = $("sysOpsMessage");
       const badge = $("sysOpsStatus");
       const setMsg = (text) => {
@@ -9586,10 +9726,11 @@
   async function updateSystemFromUi() {
     if (state.systemOps.busy) { toast("รอการตรวจสอบสถานะเสร็จก่อน", true); return; }
     const restart = !!$("sysOpsRestart")?.checked;
+    const restartDashboard = !!$("sysOpsRestartDashboard")?.checked;
     const ok = await uiConfirm({
       title: "อัปเดตโค้ดจาก upstream?",
       message: "ระบบจะ git fetch แล้ว merge --ff-only เข้า branch ปัจจุบัน พร้อมสร้าง backup tag และ snapshot ก่อนอัปเดต",
-      detail: `ต้องมี repo สะอาดและ upstream เป็น fast-forward\nหลังอัปเดต: ${restart ? "restart llama-swap" : "ไม่ restart"}`,
+      detail: `ต้องมี repo สะอาดและ upstream เป็น fast-forward\nหลังอัปเดต: ${restart ? "restart llama-swap" : "ไม่ restart llama-swap"} · ${restartDashboard ? "restart Dashboard" : "ไม่ restart Dashboard"}`,
       phrase: "UPDATE",
       confirmText: "อัปเดต",
       danger: false,
@@ -9600,13 +9741,23 @@
     try {
       const res = await api("/api/system/update", {
         method: "POST",
-        body: JSON.stringify({ confirm: true, phrase: "UPDATE", restart }),
+        body: JSON.stringify({ confirm: true, phrase: "UPDATE", restart, restart_dashboard: restartDashboard }),
       });
+      const extra = [
+        res.restarted ? "restart llama-swap แล้ว" : "",
+        res.needs_install ? "ต้องรัน ./install.sh" : "",
+      ].filter(Boolean).join(" · ");
       const msg = res.updated
-        ? `อัปเดตแล้ว ${shortRef(res.from)} → ${shortRef(res.to)}${res.restarted ? " · restart llama-swap แล้ว" : ""}`
+        ? `อัปเดตแล้ว ${shortRef(res.from)} → ${shortRef(res.to)}${extra ? ` · ${extra}` : ""}`
         : (res.message || "อัปเดตล่าสุดแล้ว");
-      toast(msg);
-      await loadSystemOps(false);
+      const dashRestart = !!(res.dashboard_restart && res.dashboard_restart.scheduled);
+      if (dashRestart) {
+        toast(`${msg} · กำลังรีสตาร์ตแดชบอร์ด...`);
+        waitForDashboardRestart(res.dashboard_restart.server_pid);
+      } else {
+        toast(msg);
+        await loadSystemOps(false);
+      }
     } catch (e) {
       toast(`อัปเดตไม่สำเร็จ: ${e.message}`, true);
       await loadSystemOps(false);
@@ -9624,11 +9775,12 @@
     if (state.systemOps.busy) { toast("รอการตรวจสอบสถานะเสร็จก่อน", true); return; }
     const target = ($("rollbackTarget")?.value || "").trim();
     const restart = !!$("sysOpsRestart")?.checked;
+    const restartDashboard = !!$("sysOpsRestartDashboard")?.checked;
     const restoreState = !!$("rollbackRestoreState")?.checked;
     const ok = await uiConfirm({
       title: "Rollback โค้ด?",
       message: `จะ git reset --hard ไปยัง ${target || "backup ล่าสุด"} — ระบบจะสร้าง safety backup tag ก่อนย้อนกลับ`,
-      detail: `เป้าหมาย: ${target || "(backup ล่าสุดจากประวัติ)"}\nคืน state snapshot: ${restoreState ? "ใช่" : "ไม่"}\nหลัง rollback: ${restart ? "restart llama-swap" : "ไม่ restart"}`,
+      detail: `เป้าหมาย: ${target || "(backup ล่าสุดจากประวัติ)"}\nคืน state snapshot: ${restoreState ? "ใช่" : "ไม่"}\nหลัง rollback: ${restart ? "restart llama-swap" : "ไม่ restart llama-swap"} · ${restartDashboard ? "restart Dashboard" : "ไม่ restart Dashboard"}`,
       phrase: "ROLLBACK",
       confirmText: "Rollback",
       danger: true,
@@ -9637,12 +9789,22 @@
     const btn = $("sysOpsRollbackBtn");
     if (btn) btn.disabled = true;
     try {
-      const payload = { confirm: true, phrase: "ROLLBACK", restore_state: restoreState, restart };
+      const payload = { confirm: true, phrase: "ROLLBACK", restore_state: restoreState, restart, restart_dashboard: restartDashboard };
       if (target) payload.target = target;
       const res = await api("/api/system/rollback", { method: "POST", body: JSON.stringify(payload) });
-      const msg = `Rollback แล้ว ${shortRef(res.from)} → ${shortRef(res.to)} (${res.target || target || "backup"})${res.restarted ? " · restart llama-swap แล้ว" : ""}`;
-      toast(msg);
-      await loadSystemOps(false);
+      const extra = [
+        res.restarted ? "restart llama-swap แล้ว" : "",
+        res.needs_install ? "ต้องรัน ./install.sh" : "",
+      ].filter(Boolean).join(" · ");
+      const msg = `Rollback แล้ว ${shortRef(res.from)} → ${shortRef(res.to)} (${res.target || target || "backup"})${extra ? ` · ${extra}` : ""}`;
+      const dashRestart = !!(res.dashboard_restart && res.dashboard_restart.scheduled);
+      if (dashRestart) {
+        toast(`${msg} · กำลังรีสตาร์ตแดชบอร์ด...`);
+        waitForDashboardRestart(res.dashboard_restart.server_pid);
+      } else {
+        toast(msg);
+        await loadSystemOps(false);
+      }
     } catch (e) {
       toast(`Rollback ไม่สำเร็จ: ${e.message}`, true);
       await loadSystemOps(false);
@@ -10245,6 +10407,9 @@
     $("sysOpsRefresh")?.addEventListener("click", () => loadSystemOps(true));
     $("sysOpsUpdateBtn")?.addEventListener("click", updateSystemFromUi);
     $("sysOpsRollbackBtn")?.addEventListener("click", rollbackSystemFromUi);
+    $("sysOpsRestartDashboardBtn")?.addEventListener("click", restartDashboardFromUi);
+    $("sysOpsInstallCopy")?.addEventListener("click", () => copyText($("sysOpsInstallCmd")?.textContent || ""));
+    $("sysOpsInstallMarked")?.addEventListener("click", markInstallAppliedFromUi);
     $("resetAiPrepareBtn")?.addEventListener("click", prepareResetAi);
     $("resetAiConfirmBtn")?.addEventListener("click", confirmResetAi);
     $("deleteAiRefresh")?.addEventListener("click", loadDeleteAiPlan);

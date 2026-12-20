@@ -1301,6 +1301,23 @@ textarea.mono, input.mono { font-family: var(--mono); font-size: 12px; }
 }
 
 /* ---------- logs 2.0 / power / health / system ops / danger zone ---------- */
+.sysops-install-banner {
+  margin: 10px 0 12px; padding: 12px 14px;
+  border: 1px solid rgba(251, 191, 36, .38); border-radius: 12px;
+  background: rgba(251, 191, 36, .07);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.sysops-install-banner-head {
+  display: flex; flex-wrap: wrap; gap: 6px 12px;
+  align-items: baseline; justify-content: space-between;
+}
+.sysops-install-banner strong { color: var(--warn); font-size: 13px; }
+.sysops-install-files {
+  margin: 0; padding-left: 18px; max-height: 140px; overflow: auto;
+  color: var(--text); line-height: 1.5;
+}
+.sysops-install-files li { overflow-wrap: anywhere; }
+#sysOpsRestartDashboardStatus.bad { color: var(--bad) !important; }
 .confirm-phrase { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
 .confirm-phrase label { font-size: 11.5px; color: var(--muted); }
 .confirm-phrase .input { font-family: var(--mono); letter-spacing: .04em; }

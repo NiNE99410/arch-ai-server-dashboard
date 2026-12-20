@@ -13425,6 +13425,89 @@ def restart_llama_swap():
     return (200 if (ok and ready) else 500), payload
 
 
+DASHBOARD_SERVICE_NAME = "arch-ai-dashboard.service"
+_DASHBOARD_RESTART_SCRIPT = r"""
+sleep "$1"
+svc="$2"
+if command -v systemctl >/dev/null 2>&1; then
+  # Prefer whichever unit is currently active (user unit in the normal
+  # installer layout, system unit if the dashboard was installed that way).
+  if systemctl --user is-active --quiet "$svc" 2>/dev/null; then
+    systemctl --user --no-block restart "$svc" && exit 0
+  fi
+  if systemctl is-active --quiet "$svc" 2>/dev/null; then
+    if [ "$(id -u)" -eq 0 ]; then
+      systemctl --no-block restart "$svc" && exit 0
+    elif command -v sudo >/dev/null 2>&1 && sudo -n /usr/bin/systemctl --no-block restart "$svc"; then
+      exit 0
+    fi
+  fi
+  if systemctl --user cat "$svc" >/dev/null 2>&1; then
+    systemctl --user --no-block restart "$svc" && exit 0
+  fi
+  if systemctl cat "$svc" >/dev/null 2>&1; then
+    if [ "$(id -u)" -eq 0 ]; then
+      systemctl --no-block restart "$svc" && exit 0
+    elif command -v sudo >/dev/null 2>&1 && sudo -n /usr/bin/systemctl --no-block restart "$svc"; then
+      exit 0
+    fi
+  fi
+fi
+exit 1
+"""
+
+
+def schedule_dashboard_restart(delay: float = 1.0, reason: str = "manual") -> dict:
+    """Schedule a detached, delayed restart of arch-ai-dashboard.service.
+
+    Spawns a new session so the HTTP response can be flushed before systemd
+    stops the current process. The shell helper auto-detects user vs system
+    units and never hardcodes a username.
+    """
+    try:
+        delay = max(0.1, min(10.0, float(delay)))
+    except (TypeError, ValueError):
+        delay = 1.0
+    uid = os.geteuid()
+    env = {
+        **os.environ,
+        "HOME": HOME,
+        "PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
+    }
+    runtime_dir = env.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
+    env["XDG_RUNTIME_DIR"] = runtime_dir
+    bus = env.get("DBUS_SESSION_BUS_ADDRESS") or ""
+    if not bus and os.path.exists(os.path.join(runtime_dir, "bus")):
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={runtime_dir}/bus"
+    base = {
+        "service": DASHBOARD_SERVICE_NAME,
+        "delay_sec": delay,
+        "reason": reason,
+        "server_pid": os.getpid(),
+    }
+    try:
+        proc = subprocess.Popen(
+            [
+                "bash",
+                "-c",
+                _DASHBOARD_RESTART_SCRIPT,
+                "dashboard-restart",
+                f"{delay:.2f}",
+                DASHBOARD_SERVICE_NAME,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+            cwd=HOME,
+            env=env,
+        )
+        return {**base, "ok": True, "scheduled": True, "pid": proc.pid}
+    except Exception as e:
+        return {**base, "ok": False, "scheduled": False, "error": str(e)}
+
+
 def health_check_llama_swap() -> dict:
     """Probe llama-swap; detect dead/hung service via HTTP timeout."""
     started = time.time()
@@ -15308,6 +15391,7 @@ class Handler(BaseHTTPRequestHandler):
                     "remember_days": SESSION_DAYS,
                     "remember_hours": SESSION_HOURS,
                     "cookie_secure": bool(self.cookie_secure()),
+                    "pid": os.getpid(),
                 },
             )
             return
@@ -16132,6 +16216,10 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_system_update(body)
         elif path == "/api/system/rollback":
             self.handle_system_rollback(body)
+        elif path == "/api/system/restart-dashboard":
+            self.handle_system_restart_dashboard(body)
+        elif path == "/api/system/install-required/clear":
+            self.handle_system_install_required_clear(body)
         elif path == "/api/system/reset/confirm":
             self.handle_system_reset_confirm(body)
         elif path == "/api/system/reset":
@@ -17092,8 +17180,29 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
             return
+        restart_dashboard = body.get("restart_dashboard", True) is not False
         try:
             res = SYSTEM_OPS.update(restart=bool(body.get("restart", True)))
+            if res.get("updated"):
+                if restart_dashboard:
+                    res["dashboard_restart"] = schedule_dashboard_restart(
+                        delay=1.0, reason="update"
+                    )
+                else:
+                    res["dashboard_restart"] = {
+                        "ok": True,
+                        "scheduled": False,
+                        "reason": "disabled",
+                        "service": DASHBOARD_SERVICE_NAME,
+                        "server_pid": os.getpid(),
+                    }
+                if res.get("needs_install"):
+                    log_event(
+                        "system",
+                        "system-level files changed; ./install.sh recommended: "
+                        + ", ".join(res.get("needs_install_files") or []),
+                        "WARNING",
+                    )
             self.send_json(200, res)
         except ValueError as e:
             log_event("error", f"system update rejected: {e}", "ERROR")
@@ -17116,18 +17225,59 @@ class Handler(BaseHTTPRequestHandler):
             return
         target = body.get("target") or body.get("tag") or body.get("commit")
         restore_state = body.get("restore_state", True) is not False
+        restart_dashboard = body.get("restart_dashboard", True) is not False
         try:
             res = SYSTEM_OPS.rollback(
                 str(target) if target else None,
                 restart=bool(body.get("restart", True)),
                 restore_state=restore_state,
             )
+            if res.get("rolled_back"):
+                if restart_dashboard:
+                    res["dashboard_restart"] = schedule_dashboard_restart(
+                        delay=1.0, reason="rollback"
+                    )
+                else:
+                    res["dashboard_restart"] = {
+                        "ok": True,
+                        "scheduled": False,
+                        "reason": "disabled",
+                        "service": DASHBOARD_SERVICE_NAME,
+                        "server_pid": os.getpid(),
+                    }
+                if res.get("needs_install"):
+                    log_event(
+                        "system",
+                        "rollback changed system-level files; ./install.sh recommended: "
+                        + ", ".join(res.get("needs_install_files") or []),
+                        "WARNING",
+                    )
             self.send_json(200, res)
         except ValueError as e:
             log_event("error", f"system rollback rejected: {e}", "ERROR")
             self.send_json(400, {"ok": False, "error": str(e)})
         except Exception as e:
             log_event("error", f"system rollback failed: {e}", "ERROR")
+            self.send_json(500, {"ok": False, "error": str(e)})
+
+    def handle_system_restart_dashboard(self, body):
+        info = schedule_dashboard_restart(delay=1.0, reason="manual")
+        log_event(
+            "system",
+            f"dashboard restart requested (manual scheduled={info.get('scheduled')})",
+        )
+        self.send_json(200 if info.get("scheduled") else 500, info)
+
+    def handle_system_install_required_clear(self, body):
+        try:
+            res = SYSTEM_OPS.clear_install_required(by="manual")
+            log_event(
+                "system",
+                f"install-required reminder cleared manually (commit {res.get('commit_short') or '-'})",
+            )
+            self.send_json(200, res)
+        except Exception as e:
+            log_event("error", f"clear install-required failed: {e}", "ERROR")
             self.send_json(500, {"ok": False, "error": str(e)})
 
     def handle_system_reset_confirm(self, body):

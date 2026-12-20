@@ -438,6 +438,44 @@ if [ -n "$MOCK_GPU_TYPE" ] && [ "$DRY_RUN" != "1" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# record applied install (clears the dashboard's "run ./install.sh" banner)
+# ---------------------------------------------------------------------------
+write_install_applied_marker() {
+  local state_dir="$1" commit="$2" tmp
+  [ -n "$state_dir" ] && [ -n "$commit" ] || return 0
+  mkdir -p "$state_dir" 2>/dev/null || return 0
+  tmp="$(mktemp 2>/dev/null)" || return 0
+  printf '{\n  "commit": "%s",\n  "applied_at": %s,\n  "applied_at_iso": "%s",\n  "by": "install.sh"\n}\n' \
+    "$commit" "$(date +%s)" "$(date -Iseconds 2>/dev/null || date '+%Y-%m-%dT%H:%M:%S%z')" > "$tmp"
+  if [ "$(id -u)" -eq 0 ]; then
+    if ! install -m 600 -o "$TARGET_USER" -g "$TARGET_GROUP" "$tmp" "$state_dir/install-applied.json" 2>/dev/null; then
+      install -m 600 "$tmp" "$state_dir/install-applied.json" 2>/dev/null || { rm -f "$tmp"; return 0; }
+    fi
+  else
+    if ! install -m 600 "$tmp" "$state_dir/install-applied.json" 2>/dev/null; then
+      cp -f "$tmp" "$state_dir/install-applied.json" 2>/dev/null || { rm -f "$tmp"; return 0; }
+      chmod 600 "$state_dir/install-applied.json" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$tmp"
+  note "install marker: $state_dir/install-applied.json (${commit:0:8})"
+}
+
+if [ "$DRY_RUN" != "1" ] && [ -d "$INSTALL_DIR/.git" ]; then
+  APPLIED_STATE_DIR="${DASHBOARD_STATE:-}"
+  if [ -z "$APPLIED_STATE_DIR" ]; then
+    APPLIED_STATE_DIR="$(sed -n 's/^DASHBOARD_STATE=//p' "$ENV_FILE" 2>/dev/null | tail -1 || true)"
+  fi
+  APPLIED_STATE_DIR="${APPLIED_STATE_DIR:-$INSTALL_DIR/dashboard/state}"
+  case "$APPLIED_STATE_DIR" in
+    "~") APPLIED_STATE_DIR="$TARGET_HOME" ;;
+    "~/"*) APPLIED_STATE_DIR="$TARGET_HOME/${APPLIED_STATE_DIR#\~/}" ;;
+  esac
+  APPLIED_COMMIT="$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || true)"
+  write_install_applied_marker "$APPLIED_STATE_DIR" "$APPLIED_COMMIT" || true
+fi
+
+# ---------------------------------------------------------------------------
 # summary
 # ---------------------------------------------------------------------------
 say "install finished"

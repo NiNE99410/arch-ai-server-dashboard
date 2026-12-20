@@ -31,6 +31,7 @@ import math
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -1355,6 +1356,8 @@ class SystemOps:
         self.state_dir = os.path.abspath(state_dir)
         self.backup_dir = backup_dir or os.path.join(self.state_dir, "backups")
         self.history_file = os.path.join(self.state_dir, "updates.json")
+        self.install_required_file = os.path.join(self.state_dir, "install-required.json")
+        self.install_applied_file = os.path.join(self.state_dir, "install-applied.json")
         self.log_fn = log_fn
         self.restart_fn = restart_fn
         self.uninstall_script = uninstall_script
@@ -1549,6 +1552,181 @@ class SystemOps:
         except Exception:
             return False
 
+    # -- system-level change detection + persistent install reminder ---
+    _SYSTEM_CHANGE_FILES = {
+        "install.sh",
+        "install-root.sh",
+        "install-user.sh",
+        "install-llama-swap-root.sh",
+        "llama-swap-sync",
+        "llama-swap-sync.sh",
+        "llama-swap-scan.py",
+        "llama-swap-user.service",
+        "setup-systemd-modes.sh",
+        "revert-root.sh",
+        "ollama-docker-bridge.sh",
+        "arch-ai-dashboard.service",
+        "comfyui.service",
+        "ollama-docker-bridge.service",
+        "rgb-off.service",
+    }
+    _SYSTEM_CHANGE_PREFIXES = ("scripts/",)
+
+    def _is_system_change(self, path: str) -> bool:
+        rel = str(path or "").strip().replace("\\", "/")
+        while rel.startswith("./"):
+            rel = rel[2:]
+        if not rel:
+            return False
+        if any(rel.startswith(p) for p in self._SYSTEM_CHANGE_PREFIXES):
+            return True
+        base = os.path.basename(rel)
+        if base in self._SYSTEM_CHANGE_FILES or base.endswith(".service"):
+            return True
+        if rel in ("dashboard/requirements.txt", "dashboard/.env.example"):
+            return True
+        return False
+
+    def system_change_files(self, files) -> list[str]:
+        if not isinstance(files, (list, tuple, set)):
+            return []
+        out = []
+        for item in files:
+            rel = str(item or "").strip()
+            if rel and self._is_system_change(rel) and rel not in out:
+                out.append(rel)
+        return out
+
+    def _install_command(self) -> str:
+        return f"cd {shlex.quote(self.repo_dir)} && ./install.sh"
+
+    def _install_required_payload(self, data: dict) -> dict:
+        commit = str(data.get("commit") or "").strip()
+        files = data.get("files")
+        files = [str(x) for x in files if str(x).strip()] if isinstance(files, list) else []
+        return {
+            "needs_install": True,
+            "commit": commit,
+            "commit_short": commit[:8] if commit else "",
+            "files": files,
+            "reason": str(data.get("reason") or "update"),
+            "detected_at": data.get("detected_at"),
+            "detected_at_iso": data.get("detected_at_iso"),
+            "from": data.get("from"),
+            "to": data.get("to"),
+            "install_command": self._install_command(),
+        }
+
+    def _write_install_required(self, files, reason: str, old_commit=None, new_commit=None) -> dict:
+        commit = str(new_commit or self._commit("HEAD") or "").strip()
+        clean_files = self.system_change_files(files)
+        prev = _read_json(self.install_required_file, {}) or {}
+        if (
+            isinstance(prev, dict)
+            and prev.get("needs_install")
+            and reason == "update"
+            and isinstance(prev.get("files"), list)
+        ):
+            merged = [str(x) for x in prev.get("files") if str(x).strip()]
+            for rel in clean_files:
+                if rel not in merged:
+                    merged.append(rel)
+            clean_files = merged
+        info = {
+            "needs_install": True,
+            "commit": commit,
+            "short_commit": commit[:8] if commit else "",
+            "files": clean_files,
+            "reason": reason,
+            "from": old_commit,
+            "to": new_commit or commit,
+            "detected_at": time.time(),
+            "detected_at_iso": _iso_now(),
+        }
+        try:
+            _atomic_write_json(self.install_required_file, info, mode=0o600)
+        except Exception as e:
+            self._log(f"failed to persist install-required state: {e}", "WARNING")
+        return info
+
+    def _read_install_applied(self) -> dict:
+        data = _read_json(self.install_applied_file, {}) or {}
+        return data if isinstance(data, dict) else {}
+
+    def clear_install_required(self, by: str = "manual", commit: str | None = None) -> dict:
+        current = str(commit or self._commit("HEAD") or "").strip()
+        cleared_at = time.time()
+        if current:
+            try:
+                _atomic_write_json(
+                    self.install_applied_file,
+                    {
+                        "commit": current,
+                        "applied_at": cleared_at,
+                        "applied_at_iso": _iso_now(cleared_at),
+                        "by": by,
+                    },
+                    mode=0o600,
+                )
+            except Exception as e:
+                self._log(f"failed to write install-applied marker: {e}", "WARNING")
+        try:
+            _atomic_write_json(
+                self.install_required_file,
+                {
+                    "needs_install": False,
+                    "commit": None,
+                    "cleared_at": cleared_at,
+                    "cleared_at_iso": _iso_now(cleared_at),
+                    "cleared_by": by,
+                    "applied_commit": current,
+                },
+                mode=0o600,
+            )
+        except Exception as e:
+            self._log(f"failed to clear install-required state: {e}", "WARNING")
+        return {
+            "ok": True,
+            "needs_install": False,
+            "cleared": True,
+            "cleared_by": by,
+            "commit": current or None,
+            "commit_short": current[:8] if current else None,
+        }
+
+    def install_requirement(self) -> dict | None:
+        """Return the persisted pending ./install.sh reminder, if any.
+
+        Automatically clears the reminder when install.sh/install-applied.json
+        records the current HEAD (or the commit that triggered the reminder).
+        """
+        data = _read_json(self.install_required_file, {}) or {}
+        if not isinstance(data, dict) or not data.get("needs_install"):
+            return None
+        req_commit = str(data.get("commit") or "").strip()
+        cur = self._commit("HEAD")
+        applied = str(self._read_install_applied().get("commit") or "").strip()
+        if applied and cur and (applied == cur or (req_commit and applied == req_commit)):
+            self.clear_install_required(by="install.sh", commit=cur)
+            return None
+        return self._install_required_payload(data)
+
+    def _install_status_fields(self, pending: dict | None = None) -> dict:
+        pending = pending if isinstance(pending, dict) else None
+        fields = {
+            "needs_install": bool(pending),
+            "needs_install_files": pending["files"] if pending else [],
+            "needs_install_commit": pending["commit"] if pending else None,
+            "needs_install_commit_short": pending["commit_short"] if pending else None,
+            "needs_install_reason": pending["reason"] if pending else None,
+            "needs_install_detected_at": pending["detected_at"] if pending else None,
+            "needs_install_info": pending,
+            "install_command": (
+                pending["install_command"] if pending else self._install_command()
+            ),
+        }
+        return fields
+
     # -- public: status ------------------------------------------------
     def status(self, fetch: bool = False) -> dict:
         base = {
@@ -1557,6 +1735,7 @@ class SystemOps:
             "is_git": self._is_git_repo(),
             "backup_dir": self.backup_dir,
             "history": self._history()[-10:],
+            **self._install_status_fields(None),
         }
         if not base["is_git"]:
             base.update(
@@ -1611,6 +1790,7 @@ class SystemOps:
                 "fetch_error": fetch_error,
                 "backups": self._tags(BACKUP_PREFIX, 20),
                 "restart_hook": bool(self.restart_fn),
+                **self._install_status_fields(self.install_requirement()),
             }
         )
         return base
@@ -1640,7 +1820,14 @@ class SystemOps:
             if not old or not new:
                 raise ValueError("ไม่สามารถอ่าน commit ปัจจุบันได้")
             if old == new and not fetch_only:
-                return {"ok": True, "updated": False, "message": "อัปเดตล่าสุดแล้ว", "from": old, "to": new}
+                return {
+                    "ok": True,
+                    "updated": False,
+                    "message": "อัปเดตล่าสุดแล้ว",
+                    "from": old,
+                    "to": new,
+                    **self._install_status_fields(self.install_requirement()),
+                }
             rc, _o, _e = self._git("merge-base", "--is-ancestor", old, new, timeout=15)
             can_ff = rc == 0
             result = {
@@ -1667,13 +1854,18 @@ class SystemOps:
             rc, out, _ = self._git("diff", "--name-only", old, new, timeout=15)
             if rc == 0 and out:
                 files = out.splitlines()
+            system_files = self.system_change_files(files)
+            if system_files:
+                self._write_install_required(system_files, "update", old, new)
             result.update(
                 {
                     "updated": True,
                     "message": "อัปเดตแล้ว",
                     "changed_files": files,
+                    "system_change_files": system_files,
                     "backup": backup,
                     "restarted": False,
+                    **self._install_status_fields(self.install_requirement()),
                 }
             )
             self._record(
@@ -1742,6 +1934,10 @@ class SystemOps:
                     if os.path.isdir(cand):
                         snap_dir = cand
             current = self._commit("HEAD")
+            changed_files = []
+            rc, out, _ = self._git("diff", "--name-only", current, target_commit, timeout=15)
+            if rc == 0 and out:
+                changed_files = out.splitlines()
             safety = self.create_backup("rollback")
             rc, out, err = self._git("reset", "--hard", target_commit, timeout=60)
             if rc != 0:
@@ -1749,15 +1945,21 @@ class SystemOps:
             restored_files = []
             if restore_state and snap_dir and os.path.isdir(snap_dir):
                 restored_files = self._restore_snapshot(snap_dir)
+            system_files = self.system_change_files(changed_files)
+            if system_files:
+                self._write_install_required(system_files, "rollback", current, target_commit)
             result = {
                 "ok": True,
                 "rolled_back": True,
                 "from": current,
                 "to": target_commit,
                 "target": target_ref,
+                "changed_files": changed_files,
+                "system_change_files": system_files,
                 "safety_backup": safety,
                 "restored_state_files": restored_files,
                 "restarted": False,
+                **self._install_status_fields(self.install_requirement()),
             }
             self._record(
                 {
