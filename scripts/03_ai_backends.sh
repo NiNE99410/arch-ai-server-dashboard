@@ -41,7 +41,13 @@ else
 fi
 
 GPU_VENDOR="$(state_get GPU_VENDOR "$(detect_gpu_vendor)")"
-MODELS_ROOT="${MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}"
+ENV_MODELS_ROOT="$(env_get MODELS_ROOT "$ENV_FILE" 2>/dev/null || true)"
+MODELS_ROOT="${MODELS_ROOT:-${ENV_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}}"
+case "$MODELS_ROOT" in
+  "~") MODELS_ROOT="$TARGET_HOME" ;;
+  "~/"*) MODELS_ROOT="$TARGET_HOME/${MODELS_ROOT#\~/}" ;;
+esac
+MODELS_ROOT="${MODELS_ROOT%/}"
 LLAMA_CPP_DIR="$INSTALL_DIR/llama.cpp"
 LLAMA_SWAP_BIN="$INSTALL_DIR/bin/llama-swap"
 

@@ -5,11 +5,58 @@
 # Never deletes model/OS/data files — only writes the generated config files.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 TARGET_USER="${LLAMA_SWAP_USER:-${SUDO_USER:-$(id -un)}}"
 TARGET_HOME="${LLAMA_SWAP_TARGET_HOME:-$(getent passwd "$TARGET_USER" | cut -d: -f6 2>/dev/null || echo "$HOME")}"
-BASE="${LLAMA_SWAP_BASE_DIR:-$TARGET_HOME/local-ai-headless}"
-MODELS_ROOT="${LLAMA_SWAP_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}"
-RUNTIME="${LLAMA_SWAP_RUNTIME:-$BASE/llama.cpp/llama-server}"
+
+# Resolve the repository/install root without assuming a fixed directory name.
+#  - repo checkout: this script sits next to llama-swap-scan.py
+#  - installed copy (/usr/local/bin): the root installer records the path
+if [ -n "${LLAMA_SWAP_BASE_DIR:-}" ]; then
+  BASE="$LLAMA_SWAP_BASE_DIR"
+elif [ -f "$SCRIPT_DIR/llama-swap-scan.py" ]; then
+  BASE="$SCRIPT_DIR"
+elif [ -r /etc/llama-swap/install-path ] && [ -s /etc/llama-swap/install-path ]; then
+  BASE="$(head -n 1 /etc/llama-swap/install-path | tr -d '\r')"
+else
+  echo "cannot locate install directory (set LLAMA_SWAP_BASE_DIR)" >&2
+  exit 1
+fi
+BASE="${BASE%/}"
+
+# Models root precedence: explicit env > dashboard/.env > root-installer record > default.
+if [ -n "${LLAMA_SWAP_MODELS_ROOT:-}" ]; then
+  MODELS_ROOT="$LLAMA_SWAP_MODELS_ROOT"
+else
+  ENV_MODELS_ROOT=""
+  if [ -r "$BASE/dashboard/.env" ]; then
+    ENV_MODELS_ROOT="$(sed -n 's/^[[:space:]]*MODELS_ROOT[[:space:]]*=[[:space:]]*//p' "$BASE/dashboard/.env" \
+      | tail -1 | tr -d '\r' \
+      | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+  fi
+  FILE_MODELS_ROOT=""
+  if [ -r /etc/llama-swap/models-root ] && [ -s /etc/llama-swap/models-root ]; then
+    FILE_MODELS_ROOT="$(head -n 1 /etc/llama-swap/models-root | tr -d '\r')"
+  fi
+  MODELS_ROOT="${ENV_MODELS_ROOT:-${FILE_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}}"
+fi
+case "$MODELS_ROOT" in
+  "~") MODELS_ROOT="$TARGET_HOME" ;;
+  "~/"*) MODELS_ROOT="$TARGET_HOME/${MODELS_ROOT#\~/}" ;;
+esac
+MODELS_ROOT="${MODELS_ROOT%/}"
+
+RUNTIME="${LLAMA_SWAP_RUNTIME:-}"
+if [ -z "$RUNTIME" ]; then
+  if [ -x "$BASE/llama.cpp/llama-server" ]; then
+    RUNTIME="$BASE/llama.cpp/llama-server"
+  elif [ -r /etc/llama-swap/runtime ] && [ -s /etc/llama-swap/runtime ]; then
+    RUNTIME="$(head -n 1 /etc/llama-swap/runtime | tr -d '\r')"
+  else
+    RUNTIME="$BASE/llama.cpp/llama-server"
+  fi
+fi
 OVERRIDES_DIR="${LLAMA_SWAP_OVERRIDES_DIR:-$BASE/dashboard/state/model-configs}"
 
 if [ "$(id -u)" -eq 0 ]; then

@@ -117,7 +117,6 @@
     "โมเดลภาพ (.safetensors)": "Image models (.safetensors)",
     "ค้นหา": "Search",
     "ยอดนิยม:": "Popular:",
-    "พิมพ์คำค้นหรือกดปุ่มด้านบน": "Type a query or use the buttons above",
     "ไฟล์โมเดล": "Model files",
     "เลือก repo จากผลค้นหาเพื่อดูไฟล์ .gguf": "Pick a repo from the results to see its .gguf files",
     "เปิดบน Hugging Face": "Open on Hugging Face",

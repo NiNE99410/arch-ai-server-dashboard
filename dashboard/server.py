@@ -37,6 +37,7 @@ import zipfile
 from http.cookies import SimpleCookie
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 from urllib.request import Request, urlopen
@@ -49,7 +50,8 @@ import backend_core as core
 # Everything machine-specific or secret lives in dashboard/.env (never in git).
 # Real environment variables always win over the .env file, which keeps the
 # systemd unit / one-off `KEY=value python3 server.py` testing easy.
-DASHBOARD_DIR = os.path.dirname(os.path.abspath(__file__))
+DASHBOARD_DIR = str(Path(__file__).resolve().parent)
+PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
 ENV_FILE = os.environ.get("DASHBOARD_ENV_FILE") or os.path.join(DASHBOARD_DIR, ".env")
 
 
@@ -110,12 +112,14 @@ HOME = os.path.expanduser(str(env("DASHBOARD_HOME") or "~"))
 # Repo checkout that holds install.sh / scripts/. The dashboard lives in
 # <repo>/dashboard, so the parent is the installer root unless overridden.
 INSTALL_ROOT = os.path.abspath(
-    str(env("DASHBOARD_INSTALL_DIR", os.path.dirname(DASHBOARD_DIR)))
+    os.path.expanduser(str(env("DASHBOARD_INSTALL_DIR") or PROJECT_ROOT))
 )
 LLAMA_SWAP = str(
     env("LLAMA_SWAP_URL", env("LMSTUDIO_URL", "http://127.0.0.1:1234"))
 ).rstrip("/")
-LLAMA_SWAP_BASE = str(env("LLAMA_SWAP_BASE", os.path.join(HOME, "local-ai-headless")))
+LLAMA_SWAP_BASE = os.path.abspath(
+    os.path.expanduser(str(env("LLAMA_SWAP_BASE") or INSTALL_ROOT))
+)
 LLAMA_SWAP_RUNTIME = str(
     env("LLAMA_SWAP_RUNTIME", os.path.join(LLAMA_SWAP_BASE, "llama.cpp", "llama-server"))
 )
@@ -148,7 +152,11 @@ STATIC = os.path.join(DASHBOARD_DIR, "static")
 STATE_DIR = str(env("DASHBOARD_STATE", os.path.join(DASHBOARD_DIR, "state")))
 KEYS_FILE = os.path.join(STATE_DIR, "api-keys.json")
 USAGE_FILE = os.path.join(STATE_DIR, "usage.jsonl")
-MODELS_ROOT = str(env("MODELS_ROOT", os.path.join(HOME, ".lmstudio", "models")))
+MODELS_ROOT = os.path.abspath(
+    os.path.expanduser(
+        str(env("MODELS_ROOT") or os.path.join(HOME, ".lmstudio", "models"))
+    )
+)
 COMFY = str(env("COMFYUI_URL", "http://127.0.0.1:8188")).rstrip("/")
 COMFY_CHECKPOINTS = str(
     env(
@@ -350,7 +358,9 @@ def power_collect() -> dict:
 POWER_SAMPLER = core.PowerSampler(POWER_STORE, power_collect, log_fn=log_event)
 
 # ---- system update / rollback / reset / delete-ai ---------------------------
-REPO_DIR = str(env("DASHBOARD_REPO_DIR", LLAMA_SWAP_BASE))
+REPO_DIR = os.path.abspath(
+    os.path.expanduser(str(env("DASHBOARD_REPO_DIR") or PROJECT_ROOT))
+)
 SYSTEM_RESTART_ENABLED = env_bool("DASHBOARD_RESTART_ENABLED", True)
 SYSTEM_OPS = core.SystemOps(
     REPO_DIR,
@@ -3670,12 +3680,11 @@ def _job_dest(kind, repo, file):
     if kind in COMPONENT_KINDS:
         dest_dir = _comp_primary(kind)
         return dest_dir, os.path.join(dest_dir, os.path.basename(file)), os.path.realpath(dest_dir)
+    root_real = os.path.realpath(MODELS_ROOT)
     if repo:
-        dest_dir = os.path.join(HOME, ".lmstudio", "models", *repo.split("/"))
-        root_real = os.path.realpath(os.path.join(HOME, ".lmstudio", "models"))
+        dest_dir = os.path.join(MODELS_ROOT, *repo.split("/"))
         return dest_dir, os.path.join(dest_dir, *file.split("/")), root_real
-    dest_dir = os.path.join(HOME, ".lmstudio", "models", "url", "downloads")
-    root_real = os.path.realpath(os.path.join(HOME, ".lmstudio", "models"))
+    dest_dir = os.path.join(MODELS_ROOT, "url", "downloads")
     return dest_dir, os.path.join(dest_dir, os.path.basename(file)), root_real
 
 
@@ -13150,7 +13159,8 @@ def restart_llama_swap():
     if not ok:
         payload["error"] = (
             "ไม่สามารถรีสตาร์ต llama-swap ได้ — รัน sudo bash "
-            "~/local-ai-headless/install-llama-swap-root.sh เพื่อติดตั้ง system service + sudoers"
+            f"{os.path.join(INSTALL_ROOT, 'install-llama-swap-root.sh')} "
+            "เพื่อติดตั้ง system service + sudoers"
         )
     log_event(
         "service",
@@ -15079,7 +15089,16 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/status":
             self.send_json(200, build_status())
         elif path == "/api/models":
-            self.send_json(200, list_llama_models())
+            refresh = str(
+                qs.get("refresh", qs.get("rescan", [""]))[0] or ""
+            ).strip().lower() in ("1", "true", "yes", "on")
+            resync = None
+            if refresh:
+                resync = resync_llama_swap(reason="models-refresh")
+            payload = list_llama_models()
+            if resync is not None:
+                payload["resync"] = resync
+            self.send_json(200, payload)
         elif path == "/api/presets":
             self.send_json(200, {"ok": True, "presets": load_presets()})
         elif path == "/api/presets/export":
@@ -17004,7 +17023,7 @@ class Handler(BaseHTTPRequestHandler):
                     "scheduled": False,
                     "error": (
                         "ยังไม่มีสิทธิ์สั่งรีบูตแบบไม่ต้องรหัสผ่าน — รัน "
-                        "sudo bash ~/local-ai-headless/install-llama-swap-root.sh "
+                        f"sudo bash {os.path.join(INSTALL_ROOT, 'install-llama-swap-root.sh')} "
                         "เพื่อติดตั้ง /etc/sudoers.d/local-ai-headless (อนุญาตเฉพาะ "
                         "/usr/bin/systemctl reboot, restart llama-swap.service, llama-swap-sync)"
                     ),

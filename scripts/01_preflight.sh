@@ -61,7 +61,8 @@ info "cores   : $(nproc)"
 info "ram     : $(awk '/MemTotal/{printf "%.1f GiB\n", $2/1048576}' /proc/meminfo)"
 info "swap    : $(awk '/SwapTotal/{printf "%.1f GiB\n", $2/1048576}' /proc/meminfo)"
 info "root fs : $(df -h / | awk 'NR==2{print $4" free of "$2}')"
-MODELS_DIR="${MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}"
+ENV_MODELS_ROOT="$(env_get MODELS_ROOT "$ENV_FILE" 2>/dev/null || true)"
+MODELS_DIR="${MODELS_ROOT:-${ENV_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}}"
 if [ -d "$MODELS_DIR" ]; then
   info "models  : $MODELS_DIR ($(du -sh "$MODELS_DIR" 2>/dev/null | cut -f1))"
 else

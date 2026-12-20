@@ -42,6 +42,16 @@ elif ! grep -qE '^[[:space:]]*STRATA_PORT=' "$ENV_FILE" 2>/dev/null; then
 fi
 if [ -n "${STRATA_BIN:-}" ]; then env_set STRATA_BIN "$STRATA_BIN"; fi
 if [ -n "${STRATA_URL:-}" ]; then env_set STRATA_URL "$STRATA_URL"; fi
+# Keep the dashboard, downloader and llama-swap scanner on one models root.
+# Preserve an existing .env value (or explicit env override) across re-runs.
+EXISTING_MODELS_ROOT="$(env_get MODELS_ROOT "$ENV_FILE" 2>/dev/null || true)"
+MODELS_ROOT="${MODELS_ROOT:-${EXISTING_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}}"
+case "$MODELS_ROOT" in
+  "~") MODELS_ROOT="$TARGET_HOME" ;;
+  "~/"*) MODELS_ROOT="$TARGET_HOME/${MODELS_ROOT#\~/}" ;;
+esac
+MODELS_ROOT="${MODELS_ROOT%/}"
+env_set MODELS_ROOT "$MODELS_ROOT"
 # Secrets — generated once, preserved on re-runs.
 env_ensure DASHBOARD_SESSION_SECRET random
 env_ensure JWT_SECRET random
@@ -52,11 +62,14 @@ fi
 
 if [ "$DRY_RUN" = "1" ]; then
   info "[dry-run] would install /usr/local/bin/ai-stack-uninstall"
-elif [ -f "$INSTALL_DIR/scripts/uninstall_ai_stack.sh" ]; then
-  install -m 755 -o root -g root "$INSTALL_DIR/scripts/uninstall_ai_stack.sh" /usr/local/bin/ai-stack-uninstall
+else
+  if [ -f "$INSTALL_DIR/scripts/uninstall_ai_stack.sh" ]; then
+    install -m 755 -o root -g root "$INSTALL_DIR/scripts/uninstall_ai_stack.sh" /usr/local/bin/ai-stack-uninstall
+  fi
   install -d -m 755 /etc/llama-swap
   printf '%s\n' "$INSTALL_DIR" > /etc/llama-swap/install-path
-  chmod 644 /etc/llama-swap/install-path
+  printf '%s\n' "$MODELS_ROOT" > /etc/llama-swap/models-root
+  chmod 644 /etc/llama-swap/install-path /etc/llama-swap/models-root
 fi
 
 STATE_DIR="${DASHBOARD_STATE:-$INSTALL_DIR/dashboard/state}"

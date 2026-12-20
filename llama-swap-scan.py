@@ -19,9 +19,33 @@ import struct
 import sys
 import time
 
-DEFAULT_ROOT = os.path.expanduser("~/.lmstudio/models")
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-# Resolution order: explicit env > repo checkout next to this script > system bin.
+
+
+def _install_base() -> str:
+    """Resolve the repo/install root without assuming a fixed folder name."""
+    for key in ("LLAMA_SWAP_BASE_DIR", "LLAMA_SWAP_BASE"):
+        val = os.environ.get(key)
+        if val:
+            return os.path.abspath(os.path.expanduser(val))
+    try:
+        with open("/etc/llama-swap/install-path", "r", encoding="utf-8") as f:
+            val = f.readline().strip()
+        if val:
+            return os.path.abspath(os.path.expanduser(val))
+    except OSError:
+        pass
+    return _SCRIPT_DIR
+
+
+_BASE = _install_base()
+DEFAULT_ROOT = (
+    os.environ.get("LLAMA_SWAP_MODELS_ROOT")
+    or os.environ.get("MODELS_ROOT")
+    or os.path.expanduser("~/.lmstudio/models")
+)
+# Resolution order: explicit env > repo checkout next to this script > install
+# root recorded by install-llama-swap-root.sh > system bin.
 DEFAULT_RUNTIME = (
     os.environ.get("LLAMA_SWAP_RUNTIME")
     or next(
@@ -29,7 +53,7 @@ DEFAULT_RUNTIME = (
             p
             for p in (
                 os.path.join(_SCRIPT_DIR, "llama.cpp", "llama-server"),
-                os.path.join(os.path.expanduser("~"), "local-ai-headless", "llama.cpp", "llama-server"),
+                os.path.join(_BASE, "llama.cpp", "llama-server"),
                 "/usr/local/bin/llama-server",
             )
             if os.path.exists(p)
@@ -40,7 +64,7 @@ DEFAULT_RUNTIME = (
 DEFAULT_CONFIG = "/etc/llama-swap/config.yaml"
 DEFAULT_REGISTRY = "/etc/llama-swap/models.json"
 DEFAULT_OVERRIDES_DIR = os.environ.get("LLAMA_SWAP_OVERRIDES_DIR") or os.path.join(
-    os.path.expanduser("~"), "local-ai-headless", "dashboard", "state", "model-configs"
+    _BASE, "dashboard", "state", "model-configs"
 )
 
 FLAGS_SMALL = "-ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 16384 --jinja"

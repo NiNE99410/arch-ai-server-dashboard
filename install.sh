@@ -31,7 +31,7 @@
 #
 # Environment:
 #   MOCK_GPU_TYPE=NVIDIA|AMD|CPU   TAILSCALE_AUTHKEY=tskey-...
-#   DASHBOARD_USER=youruser        INSTALL_DIR=~/local-ai-headless
+#   DASHBOARD_USER=youruser        INSTALL_DIR=~/arch-ai-server-dashboard
 #   REPO_URL=git@github.com:NiNE99410/arch-ai-server-dashboard.git
 #   SKIP_LLAMA_CPP=1               COOKIE_SECURE=false
 #   INSTALL_OLLAMA=0|1             INSTALL_OPENWEBUI=0|1   INSTALL_COMFYUI=0|1   (optional components)
@@ -48,7 +48,7 @@ if [ -n "$SELF" ] && [ -f "$SELF" ]; then
 else
   REPO_ROOT=""
 fi
-INSTALL_DIR="${INSTALL_DIR:-${REPO_ROOT:-$HOME/local-ai-headless}}"
+INSTALL_DIR="${INSTALL_DIR:-${REPO_ROOT:-$HOME/arch-ai-server-dashboard}}"
 INSTALL_LOG="${INSTALL_LOG:-$INSTALL_DIR/install.log}"
 DRY_RUN="${DRY_RUN:-0}"
 MOCK_GPU_TYPE="${MOCK_GPU_TYPE:-}"

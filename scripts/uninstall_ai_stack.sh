@@ -65,6 +65,10 @@ fi
 if [ -z "$TARGET_USER" ] || [ "$TARGET_USER" = "root" ]; then
   # Fall back to the owner of the installed dashboard unit or repo.
   for cand in /home/*; do
+    if [ -f "$cand/arch-ai-server-dashboard/dashboard/server.py" ]; then
+      TARGET_USER="$(basename "$cand")"
+      break
+    fi
     if [ -f "$cand/local-ai-headless/dashboard/server.py" ]; then
       TARGET_USER="$(basename "$cand")"
       break
@@ -82,7 +86,10 @@ REPO_DIR="${AI_STACK_REPO:-}"
 if [ -z "$REPO_DIR" ] && [ -f /etc/llama-swap/install-path ]; then
   REPO_DIR="$(head -n 1 /etc/llama-swap/install-path | tr -d '\r')"
 fi
-REPO_DIR="${REPO_DIR:-$TARGET_HOME/local-ai-headless}"
+REPO_DIR="${REPO_DIR:-$TARGET_HOME/arch-ai-server-dashboard}"
+if [ ! -f "$REPO_DIR/dashboard/server.py" ] && [ -f "$TARGET_HOME/local-ai-headless/dashboard/server.py" ]; then
+  REPO_DIR="$TARGET_HOME/local-ai-headless"
+fi
 REPO_DIR="${REPO_DIR%/}"
 
 SYSTEMCTL="${SYSTEMCTL:-/usr/bin/systemctl}"

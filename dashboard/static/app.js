@@ -1384,26 +1384,34 @@
     }
   }
 
-  async function refreshModels() {
+  async function refreshModels(options = {}) {
     if (state.modelsBusy) {
       state.modelsPending = true;
+      state.modelsPendingRescan = !!(options && options.rescan) || !!state.modelsPendingRescan;
       return;
     }
+    const rescan = !!(options && options.rescan);
     state.modelsBusy = true;
     try {
-      const data = await api("/api/models");
+      const data = await api(`/api/models${rescan ? "?refresh=1" : ""}`);
       state.models = data.models || [];
       renderModels();
       renderModelSelects();
       applyPendingChatModel();
+      if (rescan && data.resync && data.resync.ok === false) {
+        const detail = data.resync.error || data.resync.sudo_error || data.resync.output || "unknown";
+        toast(`สแกนโมเดลไม่สำเร็จ: ${detail}`, true);
+      }
     } catch (e) {
       const body = $("modelsBody");
       if (body) body.innerHTML = `<tr><td colspan="8" class="muted">Cannot load models: ${esc(e.message)}</td></tr>`;
     } finally {
       state.modelsBusy = false;
       if (state.modelsPending) {
+        const pendingRescan = !!state.modelsPendingRescan;
         state.modelsPending = false;
-        setTimeout(() => { refreshModels(); }, 120);
+        state.modelsPendingRescan = false;
+        setTimeout(() => { refreshModels({ rescan: pendingRescan }); }, 120);
       }
     }
   }
@@ -5548,7 +5556,7 @@
     state.hf.results = [];
     state.hf.repo = null;
     state.hf.files = [];
-    $("hfResults").innerHTML = `<p class="muted">พิมพ์คำค้นหรือกดปุ่มด้านบน</p>`;
+    $("hfResults").innerHTML = "";
     $("hfRepoTitle").textContent = cp ? "ไฟล์โมเดลภาพ" : "ไฟล์โมเดล";
     $("hfRepoHint").textContent = cp
       ? "เลือก repo เพื่อดูไฟล์ .safetensors ที่ใช้ได้"
@@ -9913,8 +9921,8 @@
     $("modelSearch").addEventListener("input", renderModels);
     $("modelType").addEventListener("change", renderModels);
     $("modelLoadedOnly").addEventListener("change", renderModels);
-    $("modelsRefresh").addEventListener("click", refreshModels);
-    $("modelsLoadedRefresh")?.addEventListener("click", refreshModels);
+    $("modelsRefresh").addEventListener("click", () => refreshModels({ rescan: true }));
+    $("modelsLoadedRefresh")?.addEventListener("click", () => refreshModels({ rescan: true }));
     $("strataCatalogRefresh")?.addEventListener("click", refreshStrataCatalogManual);
     $("strataInstallCancel")?.addEventListener("click", cancelStrataInstallJob);
 

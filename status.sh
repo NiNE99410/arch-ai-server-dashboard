@@ -8,7 +8,13 @@ COOKIE_JAR="$(mktemp)"
 trap 'rm -f "$COOKIE_JAR"' EXIT
 # Password moved to state/admin.json (PBKDF2) in v2 — allow an explicit env var
 # for this helper without writing the secret to disk.
-DASH_PASS="${DASHBOARD_PASSWORD:-$(sed -n 's/^[[:space:]]*DASHBOARD_PASSWORD[[:space:]]*=[[:space:]]*//p' "$HOME/local-ai-headless/dashboard/.env" 2>/dev/null | tail -1 | sed -e 's/^"//' -e 's/"$//')}"
+ENV_FILE="${DASHBOARD_ENV_FILE:-}"
+if [ -z "$ENV_FILE" ]; then
+  for cand in "$HOME/arch-ai-server-dashboard/dashboard/.env" "$HOME/local-ai-headless/dashboard/.env"; do
+    if [ -f "$cand" ]; then ENV_FILE="$cand"; break; fi
+  done
+fi
+DASH_PASS="${DASHBOARD_PASSWORD:-$(sed -n 's/^[[:space:]]*DASHBOARD_PASSWORD[[:space:]]*=[[:space:]]*//p' "${ENV_FILE:-/dev/null}" 2>/dev/null | tail -1 | sed -e 's/^"//' -e 's/"$//')}"
 if [ -z "$DASH_PASS" ]; then
   echo "note: DASHBOARD_PASSWORD unset (admin password now lives in state/admin.json);"
   echo "      authenticated dashboard checks will be skipped. Run as:"

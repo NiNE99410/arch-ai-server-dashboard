@@ -38,9 +38,52 @@ if ! id "$TARGET_USER" >/dev/null 2>&1; then
 fi
 TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
 TARGET_UID="$(id -u "$TARGET_USER")"
-BASE="${LLAMA_SWAP_BASE_DIR:-$TARGET_HOME/local-ai-headless}"
-MODELS_ROOT="${LLAMA_SWAP_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}"
-RUNTIME="${LLAMA_SWAP_RUNTIME:-$BASE/llama.cpp/llama-server}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Resolve the repo/install root dynamically (never assume a fixed folder name).
+if [ -n "${LLAMA_SWAP_BASE_DIR:-}" ]; then
+  BASE="$LLAMA_SWAP_BASE_DIR"
+elif [ -f "$SCRIPT_DIR/llama-swap-scan.py" ]; then
+  BASE="$SCRIPT_DIR"
+elif [ -r /etc/llama-swap/install-path ] && [ -s /etc/llama-swap/install-path ]; then
+  BASE="$(head -n 1 /etc/llama-swap/install-path | tr -d '\r')"
+else
+  BASE="$SCRIPT_DIR"
+fi
+BASE="${BASE%/}"
+
+# Models root: explicit env > dashboard/.env > previous root-install record > default.
+if [ -n "${LLAMA_SWAP_MODELS_ROOT:-}" ]; then
+  MODELS_ROOT="$LLAMA_SWAP_MODELS_ROOT"
+else
+  ENV_MODELS_ROOT=""
+  if [ -r "$BASE/dashboard/.env" ]; then
+    ENV_MODELS_ROOT="$(sed -n 's/^[[:space:]]*MODELS_ROOT[[:space:]]*=[[:space:]]*//p' "$BASE/dashboard/.env" \
+      | tail -1 | tr -d '\r' \
+      | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+  fi
+  FILE_MODELS_ROOT=""
+  if [ -r /etc/llama-swap/models-root ] && [ -s /etc/llama-swap/models-root ]; then
+    FILE_MODELS_ROOT="$(head -n 1 /etc/llama-swap/models-root | tr -d '\r')"
+  fi
+  MODELS_ROOT="${ENV_MODELS_ROOT:-${FILE_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}}"
+fi
+case "$MODELS_ROOT" in
+  "~") MODELS_ROOT="$TARGET_HOME" ;;
+  "~/"*) MODELS_ROOT="$TARGET_HOME/${MODELS_ROOT#\~/}" ;;
+esac
+MODELS_ROOT="${MODELS_ROOT%/}"
+
+RUNTIME="${LLAMA_SWAP_RUNTIME:-}"
+if [ -z "$RUNTIME" ]; then
+  if [ -x "$BASE/llama.cpp/llama-server" ]; then
+    RUNTIME="$BASE/llama.cpp/llama-server"
+  elif [ -r /etc/llama-swap/runtime ] && [ -s /etc/llama-swap/runtime ]; then
+    RUNTIME="$(head -n 1 /etc/llama-swap/runtime | tr -d '\r')"
+  else
+    RUNTIME="$BASE/llama.cpp/llama-server"
+  fi
+fi
 SYSTEMCTL="${SYSTEMCTL:-/usr/bin/systemctl}"
 
 [ -x "$BASE/bin/llama-swap" ] || { echo "ไม่พบ $BASE/bin/llama-swap" >&2; exit 1; }
@@ -54,11 +97,15 @@ echo "== 1) ติดตั้ง binary + scanner + sync helper =="
 install -m 755 -o root -g root "$BASE/bin/llama-swap" /usr/local/bin/llama-swap
 install -m 755 -o root -g root "$BASE/llama-swap-scan.py" /usr/local/bin/llama-swap-scan
 install -m 755 -o root -g root "$BASE/llama-swap-sync.sh" /usr/local/bin/llama-swap-sync
+# Persist the resolved paths so the installed sync helper works from any
+# repo folder name and keeps seeing the same models root as the dashboard.
+install -d -m 755 /etc/llama-swap
+printf '%s\n' "$BASE" > /etc/llama-swap/install-path
+printf '%s\n' "$MODELS_ROOT" > /etc/llama-swap/models-root
+printf '%s\n' "$RUNTIME" > /etc/llama-swap/runtime
+chmod 644 /etc/llama-swap/install-path /etc/llama-swap/models-root /etc/llama-swap/runtime
 if [ -f "$BASE/scripts/uninstall_ai_stack.sh" ]; then
   install -m 755 -o root -g root "$BASE/scripts/uninstall_ai_stack.sh" /usr/local/bin/ai-stack-uninstall
-  install -d -m 755 /etc/llama-swap
-  printf '%s\n' "$BASE" > /etc/llama-swap/install-path
-  chmod 644 /etc/llama-swap/install-path
 fi
 /usr/local/bin/llama-swap -version || true
 

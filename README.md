@@ -264,7 +264,7 @@ chmod 600 dashboard/.env
 | `TOTP_ISSUER` | `Arch Local AI Dashboard` | ชื่อที่แสดงในแอป Authenticator |
 | `SETUP_REQUIRE_2FA` | `true` | บังคับผูก 2FA ตอน setup |
 | `LLAMA_SWAP_URL` | `http://127.0.0.1:1234` | ที่อยู่ llama-swap |
-| `LLAMA_SWAP_BASE` | `~/local-ai-headless` | โฟลเดอร์โปรเจกต์ |
+| `LLAMA_SWAP_BASE` | *(auto: repo root)* | โฟลเดอร์โปรเจกต์ (เดาจากตำแหน่ง `dashboard/server.py`) |
 | `LLAMA_SWAP_RUNTIME` | `<base>/llama.cpp/llama-server` | path runtime |
 | `LLAMA_SWAP_CONFIG` | `/etc/llama-swap/config.yaml` | config ที่ตัวสแกนสร้าง |
 | `LLAMA_SWAP_REGISTRY` | `/etc/llama-swap/models.json` | registry โมเดล |
@@ -272,7 +272,7 @@ chmod 600 dashboard/.env
 | `LLAMA_SWAP_SCAN` | `<base>/llama-swap-scan.py` | ตัวสแกนสำรอง |
 | `LLAMA_SWAP_FLAGS_SMALL` | `-ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 16384 --jinja` | flags โมเดล ≤14B |
 | `LLAMA_SWAP_FLAGS_LARGE` | `... -c 12288 --cache-reuse 256 ...` | flags โมเดล >14B |
-| `MODELS_ROOT` | `~/.lmstudio/models` | ที่เก็บ GGUF |
+| `MODELS_ROOT` | `~/.lmstudio/models` | ที่เก็บ GGUF (ใช้ทั้งดาวน์โหลดและสแกน) |
 | `MODEL_ROOTS` | *(ว่าง)* | เพิ่ม path คั่นด้วย comma |
 | `OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama (ถ้าใช้) |
 | `COMFYUI_URL` | `http://127.0.0.1:8188` | ComfyUI |
@@ -284,7 +284,7 @@ chmod 600 dashboard/.env
 | `TAILSCALE_HOSTNAME` | *(hostname)* | ชื่อใน tailnet |
 | `DASHBOARD_TAILSCALE_LOGIN_TIMEOUT_SEC` | `600` | timeout ของ background job `tailscale up` ในแท็บ Tailscale (ขั้นต่ำ 30 วิ) |
 | `REPO_URL` | *(ว่าง)* | ใช้ bootstrap จาก one-liner |
-| `INSTALL_DIR` | `~/local-ai-headless` | ที่ติดตั้ง |
+| `INSTALL_DIR` | `~/arch-ai-server-dashboard` | ที่ติดตั้ง |
 | `MOCK_GPU_TYPE` | *(ว่าง)* | `NVIDIA` / `AMD` / `CPU` |
 | `OPENWEBUI_PORT` | `3000` | พอร์ต Open WebUI |
 | `OPENWEBUI_IMAGE` | `ghcr.io/open-webui/open-webui:main` | image |
@@ -323,7 +323,7 @@ chmod 600 dashboard/.env
 | `DASHBOARD_HEALTH_AUTO_RESTART` | `true` | auto-restart เมื่อตรวจพบว่าค้าง/ล่ม |
 | `DASHBOARD_HEALTH_CHECK_TIMEOUT_SEC` | `5` | timeout ต่อ probe (จับกรณีค้าง) |
 | `DASHBOARD_HEALTH_RESTART_COOLDOWN_SEC` | `180` | เว้นระยะก่อนรีสตาร์ทซ้ำ |
-| `DASHBOARD_REPO_DIR` | `$LLAMA_SWAP_BASE` | git checkout ที่ใช้ update/rollback |
+| `DASHBOARD_REPO_DIR` | *(auto: repo root)* | git checkout ที่ใช้ update/rollback (เดาจากตำแหน่ง `dashboard/server.py`) |
 | `DASHBOARD_RESTART_ENABLED` | `true` | `false` = ปิด restart hook ทั้งหมด (สำหรับ test) |
 | `DASHBOARD_CHALLENGE_TTL_SEC` | `120` | อายุ challenge token ของ reset/delete-AI |
 | `DASHBOARD_MCP_ENABLED` | `true` | เปิดรับ `X-MCP-Token` สำหรับ MCP แบบอ่านอย่างเดียว |
