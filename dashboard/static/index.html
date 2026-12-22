@@ -307,7 +307,7 @@
     </div>
     <div class="panel">
       <div class="panel-head wrap">
-        <h2>Models <span id="modelsCount" class="muted mono"></span> <span class="help-tip" title="Load ตั้งค่าการโหลด/ประมาณ VRAM • ปุ่ม sliders แก้ค่าต่อโมเดล • รองรับ .gguf, .strata และ GGUF แบบแบ่งส่วน (sharded) • PLE/MTP ถูกซ่อนไว้ด้านล่าง">?</span></h2>
+        <h2>Models <span id="modelsCount" class="muted mono"></span> <span class="help-tip" title="Load ตั้งค่าการโหลด/ประมาณ VRAM • ปุ่ม sliders แก้ค่าต่อโมเดล • รองรับ .gguf, .strata และ GGUF แบบแบ่งส่วน (sharded) • Draft/Vision/PLE/MTP ถูกซ่อนไว้ใน Companion panel">?</span></h2>
         <div class="toolbar">
           <input id="modelSearch" class="input" type="search" placeholder="ค้นหาโมเดล…">
           <select id="modelType" class="input">
@@ -342,11 +342,11 @@
     </div>
     <div class="panel" id="auxPanel">
       <div class="panel-head wrap">
-        <h2>PLE / MTP Companion Files <span id="auxCount" class="badge">0</span> <span class="help-tip" title="ไฟล์ PLE/MTP ถูกซ่อนจากรายการโมเดลหลักและจับคู่กับโมเดลตระกูลเดียวกันโดยอัตโนมัติ — เปิด/ปิดหรือเลือกรุ่นได้ใต้ชื่อโมเดล">?</span></h2>
+        <h2>Missing / Orphan Companions <span id="auxCount" class="badge">0</span> <span class="help-tip" title="Companion (Draft/Vision/PLE/MTP) ที่ยังไม่ถูกจับคู่กับโมเดลหลัก — จับคู่เองได้จากรายการนี้ หรือเปิด/ปิดและเลือกรุ่นได้ใน Companion panel ของการ์ดโมเดล">?</span></h2>
         <span id="auxSupported" class="muted mono small"></span>
       </div>
-      <p class="hint">ไฟล์ PLE/MTP ถูกซ่อนจากรายการโมเดลหลัก — Dashboard จับคู่ให้ตามชื่อตระกูลโมเดล และส่งเฉพาะ flag ที่ installed llama-server รองรับ</p>
-      <div id="auxList" class="aux-list"><p class="muted">ยังไม่พบไฟล์ PLE/MTP</p></div>
+      <p class="hint">ไฟล์ Companion ถูกซ่อนจากรายการโมเดลหลัก — Draft (dspark-/draft-/eagle-/mtp-) และ Vision (mmproj) จับคู่กับโมเดลตระกูลเดียวกันโดยอัตโนมัติ; ไฟล์ที่ยังไม่จับคู่จะแสดงที่นี่เพื่อจับคู่แบบ manual</p>
+      <div id="auxList" class="aux-list"><p class="muted">ยังไม่พบไฟล์ Companion ที่ยังไม่จับคู่</p></div>
     </div>
     <div class="panel" id="strataFilesPanel">
       <div class="panel-head wrap">

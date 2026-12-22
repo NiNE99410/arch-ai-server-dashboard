@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -256,13 +257,177 @@ def read_load_overrides(model_id: str, overrides_dir: str | None) -> dict:
     return sanitize_load_overrides(fields)
 
 
-def default_load_settings(size_class: str, default_context: int, params_b) -> dict:
+def _is_moe_profile(expert_count, architecture, model_name=None) -> bool:
+    try:
+        if int(expert_count or 0) > 0:
+            return True
+    except Exception:
+        pass
+    arch = str(architecture or "").lower()
+    if re.search(
+        r"(moe|mixtral|deepseek2|jamba|granitemoe|phimoe|gpt-oss|qwen\w*exp)",
+        arch,
+    ):
+        return True
+    # Some tiny/reduced GGUFs omit expert metadata; fall back to common MoE
+    # naming such as Qwen3-30B-A3B or Mixtral/MoE in the filename.
+    low = str(model_name or "").lower()
+    return bool(
+        re.search(
+            r"(?:^|[-_./])(?:moe|mixtral|deepseek[-_]?v[23]|qwen\d*[-_]?moe)(?:$|[-_./])",
+            low,
+        )
+        or re.search(r"(?:^|[-_./])a\d+(?:\.\d+)?b(?:$|[-_./])", low)
+    )
+
+
+def plan_memory_offload(
+    size_bytes,
+    params_b=None,
+    block_count=None,
+    expert_count=None,
+    architecture=None,
+    context=8192,
+    aux_overhead_gib=0.0,
+    vram_budget_gib: float | None = None,
+    ram_budget_gib: float | None = None,
+    model_name=None,
+) -> dict:
+    """Pick ``-ngl`` / ``--n-cpu-moe`` defaults for 12 GB VRAM + 16 GB RAM.
+
+    The math mirrors the dashboard's heuristic estimate: weights are scaled by
+    1.06, KV cache is ~0.00013 GiB per token for q8_0, and MoE CPU offload
+    moves ~80% of the file (routed experts) to system RAM while keeping the
+    resident ~20% on the GPU.  Enabled Draft/Vision companions add ~0.6 GiB
+    each on the GPU side.
+    """
+    try:
+        size = max(0, int(size_bytes or 0))
+    except Exception:
+        size = 0
+    size_gib = size / (1024 ** 3)
+    ctx = max(128, int(context or 8192))
+    if vram_budget_gib is None:
+        vram_budget_gib = VRAM_BUDGET_GIB
+    if ram_budget_gib is None:
+        ram_budget_gib = RAM_HELPER_GIB
+    aux = max(0.0, float(aux_overhead_gib or 0.0))
+    try:
+        blocks = int(block_count or 0)
+    except Exception:
+        blocks = 0
+    if blocks <= 0:
+        try:
+            p = float(params_b or 0.0)
+        except Exception:
+            p = 0.0
+        blocks = max(1, int(round((p if p > 0 else 7.0) * 3)))
+    total_layers = blocks
+    usable_vram = max(0.0, float(vram_budget_gib) - VRAM_RESERVE_GIB)
+    usable_ram = max(0.0, float(ram_budget_gib) - RAM_RESERVE_GIB)
+    weights_factor = 1.06
+    kv_total = ctx * 0.00013
+    result = {
+        "gpu_layers": 99,
+        "n_cpu_moe": None,
+        "aux_overhead_gib": round(aux, 3),
+        "vram_budget_gib": float(vram_budget_gib),
+        "ram_budget_gib": float(ram_budget_gib),
+        "moe": _is_moe_profile(expert_count, architecture, model_name),
+        "offloaded": False,
+        "total_layers": total_layers,
+        "size_gib": round(size_gib, 3),
+    }
+    if size_gib <= 0:
+        return result
+    # Full GPU placement.
+    if size_gib * weights_factor + kv_total + aux <= usable_vram:
+        return result
+    moe = result["moe"]
+    if moe:
+        resident_vram = size_gib * 0.20 * weights_factor
+        experts_ram = size_gib * 0.80
+        n_cpu_moe = max(1, total_layers)
+        if resident_vram + kv_total + aux <= usable_vram and experts_ram <= usable_ram:
+            result.update(
+                {
+                    "gpu_layers": 99,
+                    "n_cpu_moe": n_cpu_moe,
+                    "offloaded": True,
+                    "mode": "cpu-moe",
+                }
+            )
+            return result
+        # Partial GPU layers alongside MoE expert offload.  Because lower
+        # gpu_layers increases RAM use, fitting VRAM is the active constraint;
+        # choose the maximum gpu_fraction the 12 GB card allows.
+        denom = resident_vram + kv_total
+        max_gf_vram = (usable_vram - aux) / denom if denom > 0 else 0.0
+        gf = max(0.0, min(1.0, max_gf_vram))
+        ngl = (
+            99
+            if gf >= 1.0
+            else max(0, min(total_layers - 1, int(math.floor(gf * total_layers))))
+        )
+        result.update(
+            {
+                "gpu_layers": ngl,
+                "n_cpu_moe": n_cpu_moe,
+                "offloaded": True,
+                "mode": "cpu-moe+ngl",
+                "gpu_fraction": round(gf, 3),
+            }
+        )
+        return result
+    # Dense model: spill whole layers to system RAM until the GPU side fits.
+    denom = size_gib * weights_factor + kv_total
+    max_gf_vram = (usable_vram - aux) / denom if denom > 0 else 0.0
+    gf = max(0.0, min(1.0, max_gf_vram))
+    ngl = (
+        99
+        if gf >= 1.0
+        else max(0, min(total_layers - 1, int(math.floor(gf * total_layers))))
+    )
+    result.update(
+        {
+            "gpu_layers": ngl,
+            "n_cpu_moe": None,
+            "offloaded": ngl != 99,
+            "mode": "layer-offload",
+            "gpu_fraction": round(gf, 3),
+        }
+    )
+    return result
+
+
+def default_load_settings(
+    size_class: str,
+    default_context: int,
+    params_b,
+    *,
+    size_bytes=None,
+    block_count=None,
+    expert_count=None,
+    architecture=None,
+    aux_overhead_gib=0.0,
+    model_name=None,
+) -> dict:
     large = size_class == "large" or (
         isinstance(params_b, (int, float)) and params_b > 14.0
     )
+    plan = plan_memory_offload(
+        size_bytes,
+        params_b=params_b,
+        block_count=block_count,
+        expert_count=expert_count,
+        architecture=architecture,
+        context=default_context,
+        aux_overhead_gib=aux_overhead_gib,
+        model_name=model_name,
+    )
     return {
         "context_length": int(default_context),
-        "gpu_layers": 99,
+        "gpu_layers": int(plan.get("gpu_layers", 99)),
         "flash_attention": "on",
         "cache_type_k": "q8_0",
         "cache_type_v": "q8_0",
@@ -273,7 +438,7 @@ def default_load_settings(size_class: str, default_context: int, params_b) -> di
         "threads": None,
         "threads_batch": None,
         "parallel": None,
-        "n_cpu_moe": None,
+        "n_cpu_moe": plan.get("n_cpu_moe"),
         "mlock": False,
         "no_mmap": False,
         "extra_flags": "",
@@ -511,7 +676,7 @@ def parse_params(name: str, meta: dict) -> tuple[float, str]:
 
 
 def parse_quant(filename: str, meta: dict) -> str:
-    stem = os.path.splitext(filename)[0]
+    stem = os.path.splitext(strip_shard_suffix(filename))[0]
     m = QUANT_RE.search(stem)
     if m:
         q = m.group(1).upper().replace("-", "_")
@@ -537,7 +702,146 @@ SHARD_NAME_RE = re.compile(
     r"^(?P<prefix>.+)-(?P<part>\d{5})-of-(?P<count>\d{5})(?P<ext>\.[A-Za-z0-9._-]+)$",
     re.I,
 )
+AUX_KINDS = ("ple", "mtp", "draft", "vision")
+
+
+def _env_rule_list(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return tuple(default)
+    value = str(raw).strip().lower()
+    if value in ("none", "off", "-"):
+        return ()
+    return tuple(
+        item.strip().lower()
+        for item in re.split(r"[,;\s]+", value)
+        if item.strip()
+    )
+
+
+# Defaults can be overridden with environment variables or scan CLI flags.
+# Prefixes are matched at the start of a filename; keywords are matched as
+# filename tokens (separated by - _ or .).
+DEFAULT_DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "mtp-")
+DEFAULT_DRAFT_KEYWORDS = ("dspark", "draft", "eagle")
+DEFAULT_VISION_KEYWORDS = ("mmproj", "projector", "vision", "audio")
+DEFAULT_OLD_MARKERS = ("old", "legacy", "deprecated", "backup")
+DRAFT_PREFIXES = _env_rule_list("LLAMA_SWAP_DRAFT_PREFIXES", DEFAULT_DRAFT_PREFIXES)
+DRAFT_KEYWORDS = _env_rule_list("LLAMA_SWAP_DRAFT_KEYWORDS", DEFAULT_DRAFT_KEYWORDS)
+VISION_KEYWORDS = _env_rule_list("LLAMA_SWAP_VISION_KEYWORDS", DEFAULT_VISION_KEYWORDS)
+OLD_MARKERS = _env_rule_list("LLAMA_SWAP_OLD_MARKERS", DEFAULT_OLD_MARKERS)
 AUX_TOKEN_RE = re.compile(r"(?:^|[-_.])(ple|mtp)(?=[-_.]|$)", re.I)
+AUX_QUANT_RANK = {
+    "BF16": 100,
+    "F16": 95,
+    "FP16": 95,
+    "F32": 90,
+    "Q8_0": 80,
+    "Q6_K": 70,
+    "Q5_K_M": 62,
+    "Q5_K_S": 60,
+    "Q5_1": 58,
+    "Q5_0": 56,
+    "Q4_K_M": 52,
+    "Q4_K_S": 50,
+    "Q4_1": 48,
+    "Q4_0": 46,
+    "IQ4_XS": 45,
+    "IQ4_NL": 44,
+    "Q3_K_L": 40,
+    "Q3_K_M": 38,
+    "Q3_K_S": 36,
+    "Q2_K": 28,
+    "TERNARY": 20,
+}
+# Runtime budget used for automatic load defaults.  The dashboard targets a
+# 12 GB card with up to 16 GB of system RAM assisting via layer/MoE offload.
+VRAM_BUDGET_GIB = 12.0
+RAM_HELPER_GIB = 16.0
+VRAM_RESERVE_GIB = 0.6
+RAM_RESERVE_GIB = 0.6
+AUX_VRAM_OVERHEAD_GIB = 0.6
+KV_CACHE_FACTORS = {
+    "auto": 2.0,
+    "f32": 4.0,
+    "f16": 2.0,
+    "bf16": 2.0,
+    "q8_0": 1.0,
+    "q5_1": 0.6875,
+    "q5_0": 0.6875,
+    "q4_1": 0.5625,
+    "q4_0": 0.5625,
+    "iq4_nl": 0.5625,
+}
+FLASH_KV_FACTORS = {"on": 1.0, "auto": 1.05, "off": 1.15}
+
+
+def _normalize_rule_items(items) -> tuple[str, ...]:
+    if items is None:
+        return ()
+    if isinstance(items, str):
+        raw_items = re.split(r"[,;\s]+", items)
+    else:
+        raw_items = list(items)
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_items:
+        value = str(raw or "").strip().lower()
+        if not value:
+            continue
+        if value not in seen:
+            seen.add(value)
+            out.append(value)
+    return tuple(out)
+
+
+def configure_companion_rules(
+    draft_prefixes=None,
+    draft_keywords=None,
+    vision_keywords=None,
+    old_markers=None,
+) -> None:
+    """Update companion detection rules at runtime (used by CLI/env config)."""
+    global DRAFT_PREFIXES, DRAFT_KEYWORDS, VISION_KEYWORDS, OLD_MARKERS
+    if draft_prefixes is not None:
+        DRAFT_PREFIXES = _normalize_rule_items(draft_prefixes)
+    if draft_keywords is not None:
+        DRAFT_KEYWORDS = _normalize_rule_items(draft_keywords)
+    if vision_keywords is not None:
+        VISION_KEYWORDS = _normalize_rule_items(vision_keywords)
+    if old_markers is not None:
+        OLD_MARKERS = _normalize_rule_items(old_markers)
+
+
+def _token_regex(words) -> re.Pattern | None:
+    cleaned = [str(w).strip().lower() for w in (words or ()) if str(w).strip()]
+    if not cleaned:
+        return None
+    return re.compile(
+        r"(?:^|[-_.])(?:" + "|".join(re.escape(w) for w in cleaned) + r")(?=[-_.]|$)",
+        re.I,
+    )
+
+
+def _starts_with_rule(stem: str, prefixes) -> bool:
+    low = str(stem or "").lower()
+    for raw in prefixes or ():
+        pref = str(raw or "").strip().lower()
+        if not pref:
+            continue
+        if not low.startswith(pref):
+            continue
+        if pref.endswith(("-", "_", ".")) or len(low) == len(pref):
+            return True
+        if low[len(pref)] in "-_.":
+            return True
+    return False
+
+
+def _old_marker_regex() -> re.Pattern | None:
+    return _token_regex(OLD_MARKERS)
+
+
 QUANT_SUFFIX_STRIP_RE = re.compile(
     r"[-_.](?:IQ[0-9][A-Z0-9_]*(?:[-_][A-Z0-9]+)*|Q[0-9](?:[_-][A-Z0-9]+)*|"
     r"MXFP4|NVFP4|BF16|F16|FP16|F32|Q8_0|TERNARY)$",
@@ -593,9 +897,152 @@ def strip_shard_suffix(filename: str) -> str:
 
 
 def aux_kind(filename: str):
-    stem = os.path.splitext(os.path.basename(str(filename or "")))[0]
+    stem = os.path.splitext(strip_shard_suffix(os.path.basename(str(filename or ""))))[0]
+    low = stem.lower()
+    vision_re = _token_regex(VISION_KEYWORDS)
+    if vision_re is not None and vision_re.search(stem):
+        return "vision"
+    if _starts_with_rule(stem, VISION_KEYWORDS):
+        return "vision"
+    if _starts_with_rule(stem, DRAFT_PREFIXES):
+        return "draft"
+    draft_re = _token_regex(DRAFT_KEYWORDS)
+    if draft_re is not None and draft_re.search(stem):
+        return "draft"
     m = AUX_TOKEN_RE.search(stem)
     return m.group(1).lower() if m else None
+
+
+def _strip_aux_markers(stem: str, kind: str | None = None) -> str:
+    out = str(stem or "")
+    prefix_rules: list[str] = []
+    for pref in list(DRAFT_PREFIXES) + list(VISION_KEYWORDS):
+        p = str(pref or "").strip().lower()
+        if not p:
+            continue
+        if not p.endswith(("-", "_", ".")):
+            p += "-"
+        prefix_rules.append(p)
+    for _ in range(4):
+        low = out.lower()
+        cut = None
+        for pref in prefix_rules:
+            if low.startswith(pref):
+                cut = len(pref)
+                break
+            # Also allow _ / . separators for keyword-style prefixes.
+            base = pref[:-1]
+            for sep in ("_", "."):
+                alt = base + sep
+                if low.startswith(alt):
+                    cut = len(alt)
+                    break
+            if cut is not None:
+                break
+        if cut is None:
+            break
+        out = out[cut:]
+    marker_words = list(DRAFT_KEYWORDS) + list(VISION_KEYWORDS)
+    marker_re = _token_regex(marker_words)
+    if marker_re is not None:
+        out = marker_re.sub("", out)
+    m = AUX_TOKEN_RE.search(out)
+    if m:
+        out = out[: m.start()]
+    out = re.sub(r"[-_.]{2,}", lambda mm: mm.group(0)[0], out)
+    return out.strip("-_. ")
+
+
+def aux_family_key(filename: str) -> str:
+    name = strip_shard_suffix(os.path.basename(str(filename or "")))
+    stem = os.path.splitext(name)[0]
+    stem = _strip_quant_suffix(stem)
+    stem = _strip_aux_markers(stem, aux_kind(filename))
+    old_re = _old_marker_regex()
+    if old_re is not None:
+        for _ in range(4):
+            new = old_re.sub("", stem)
+            if new == stem:
+                break
+            stem = new
+    stem = _strip_quant_suffix(stem)
+    stem = re.sub(r"[-_.]{2,}", lambda mm: mm.group(0)[0], stem).strip("-_. ")
+    return slugify(stem)
+
+
+def aux_file_old(filename: str) -> bool:
+    stem = os.path.splitext(strip_shard_suffix(os.path.basename(str(filename or ""))))[0]
+    old_re = _old_marker_regex()
+    return bool(old_re and old_re.search(stem))
+
+
+def aux_quant_rank(filename: str) -> int:
+    q = parse_quant(filename, {}).upper()
+    if q in AUX_QUANT_RANK:
+        return AUX_QUANT_RANK[q]
+    if q.startswith("IQ"):
+        return 42
+    if q.startswith("Q8"):
+        return 78
+    if q.startswith("Q6"):
+        return 68
+    if q.startswith("Q5"):
+        return 58
+    if q.startswith("Q4"):
+        return 48
+    if q.startswith("Q3"):
+        return 38
+    if q.startswith("Q2"):
+        return 28
+    return 0
+
+
+def _aux_detail_score(filename: str) -> tuple:
+    stem = os.path.splitext(strip_shard_suffix(os.path.basename(str(filename or ""))))[0]
+    low = stem.lower()
+    # Version markers such as v2 / rev3 / 2026-01 and extra descriptive tokens
+    # are preferred over bare files when quant/size are equal.
+    versions = re.findall(r"(?:^|[-_.])(?:v|ver|rev|r)(\d+(?:[._]\d+)*)", low)
+    version_num = 0.0
+    for raw in versions:
+        try:
+            version_num = max(version_num, float(raw.replace("_", ".")))
+        except ValueError:
+            pass
+    tokens = [t for t in re.split(r"[-_.]+", low) if t]
+    detail = version_num * 1000.0 + len(tokens) * 10.0 + len(low)
+    return (detail, version_num, len(tokens), len(low))
+
+
+def aux_preference_key(aux: dict) -> tuple:
+    """Higher tuple means a more desirable default companion."""
+    filename = str(aux.get("filename") or "")
+    detail = _aux_detail_score(filename)
+    return (
+        0 if aux_file_old(filename) else 1,
+        aux_quant_rank(filename),
+        detail,
+        float(aux.get("mtime") or 0.0),
+        filename.lower(),
+    )
+
+
+def aux_sort_key(aux: dict) -> tuple:
+    """Ascending sort key (least preferred first)."""
+    return aux_preference_key(aux)
+
+
+def _pick_default_aux(matches: list[dict]) -> dict | None:
+    usable = [
+        a
+        for a in matches or []
+        if isinstance(a, dict)
+        and (a.get("path") or a.get("link_path"))
+        and not aux_file_old(str(a.get("filename") or ""))
+    ]
+    if not usable:
+        return None
+    return max(usable, key=aux_preference_key)
 
 
 def _strip_quant_suffix(stem: str) -> str:
@@ -615,20 +1062,11 @@ def model_family_key(filename: str) -> str:
     return slugify(stem)
 
 
-def aux_family_key(filename: str) -> str:
-    name = strip_shard_suffix(os.path.basename(str(filename or "")))
-    stem = os.path.splitext(name)[0]
-    m = AUX_TOKEN_RE.search(stem)
-    if m:
-        stem = stem[: m.start()]
-    stem = _strip_quant_suffix(stem)
-    return slugify(stem)
-
-
 def detect_aux_flags(runtime: str) -> dict:
-    """Return which PLE/MTP flags the installed llama-server actually supports."""
+    """Return which companion flags are available for llama-server."""
+    base = {"draft": "-md", "vision": "--mmproj"}
     if not runtime:
-        return {}
+        return dict(base)
     try:
         key = (os.path.realpath(runtime), os.path.getmtime(runtime))
     except OSError:
@@ -649,7 +1087,7 @@ def detect_aux_flags(runtime: str) -> dict:
         text = (p.stdout or "") + "\n" + (p.stderr or "")
     except Exception:
         text = ""
-    supported: dict[str, str] = {}
+    supported: dict[str, str] = dict(base)
     for kind, candidates in AUX_FLAG_CANDIDATES.items():
         for flag in candidates:
             if re.search(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])", text):
@@ -676,7 +1114,7 @@ def read_aux_config(model_id: str, overrides_dir: str | None) -> dict:
     if not isinstance(aux, dict):
         return {}
     out = {}
-    for kind in ("ple", "mtp"):
+    for kind in AUX_KINDS:
         if kind not in aux:
             continue
         val = aux[kind]
@@ -776,6 +1214,7 @@ def scan_models(
     found.sort(key=lambda x: os.path.relpath(x[0], root).lower())
     skipped = []
     aux_entries: list[dict] = []
+    aux_shard_groups: dict[tuple, dict] = {}
     shard_groups: dict[tuple, dict] = {}
     singles: list[tuple] = []
 
@@ -785,11 +1224,30 @@ def scan_models(
         if low_name.startswith("ggml-vocab-") and low_name.endswith(".gguf"):
             skipped.append({"path": link_path, "reason": "vocab (ggml-vocab)"})
             continue
-        if is_projector(rel_link, filename):
-            skipped.append({"path": link_path, "reason": "projector (mmproj)"})
-            continue
         kind = aux_kind(filename)
         if kind:
+            shard = parse_shard_name(filename)
+            if shard and shard["ext"].lower() == ".gguf":
+                gkey = (
+                    os.path.dirname(link_path),
+                    shard["prefix"],
+                    shard["count"],
+                    shard["ext"],
+                    kind,
+                )
+                g = aux_shard_groups.setdefault(
+                    gkey,
+                    {
+                        "dir": os.path.dirname(link_path),
+                        "prefix": shard["prefix"],
+                        "count": shard["count"],
+                        "ext": shard["ext"],
+                        "kind": kind,
+                        "parts": {},
+                    },
+                )
+                g["parts"][shard["part"]] = (link_path, real, st, filename)
+                continue
             aux_entries.append(
                 {
                     "type": kind,
@@ -797,14 +1255,22 @@ def scan_models(
                     "link_path": link_path,
                     "rel_path": rel_link,
                     "filename": filename,
+                    "display_name": filename,
                     "size_bytes": int(st.st_size),
+                    "mtime": float(st.st_mtime),
                     "is_symlink": os.path.islink(link_path),
                     "family_key": aux_family_key(filename),
+                    "sharded": False,
+                    "shard_count": 1,
+                    "shard_parts": [],
                     "model_ids": [],
                     "selected": False,
                     "selected_for": [],
                 }
             )
+            continue
+        if is_projector(rel_link, filename):
+            skipped.append({"path": link_path, "reason": "projector (mmproj)"})
             continue
         shard = parse_shard_name(filename)
         if shard and shard["ext"].lower() == ".gguf":
@@ -827,6 +1293,64 @@ def scan_models(
             g["parts"][shard["part"]] = (link_path, real, st, filename)
             continue
         singles.append((link_path, real, st, filename))
+
+    for g in aux_shard_groups.values():
+        count = int(g["count"])
+        parts_by_idx: dict[int, dict] = {}
+        for idx in range(1, count + 1):
+            name = f"{g['prefix']}-{idx:05d}-of-{count:05d}{g['ext']}"
+            if idx in g["parts"]:
+                lp, rp, st, _fn = g["parts"][idx]
+                parts_by_idx[idx] = {
+                    "part": idx,
+                    "name": name,
+                    "path": rp,
+                    "link_path": lp,
+                    "size_bytes": int(st.st_size),
+                    "exists": True,
+                    "is_symlink": os.path.islink(lp),
+                }
+            else:
+                exp = os.path.join(g["dir"], name)
+                parts_by_idx[idx] = {
+                    "part": idx,
+                    "name": name,
+                    "path": exp,
+                    "link_path": exp,
+                    "size_bytes": 0,
+                    "exists": False,
+                    "is_symlink": False,
+                }
+        parts = [parts_by_idx[i] for i in range(1, count + 1)]
+        present = [p for p in parts if p["exists"]]
+        if not present:
+            continue
+        first = present[0]
+        synthetic = f"{g['prefix']}{g['ext']}"
+        dir_rel = os.path.relpath(g["dir"], root).replace("\\", "/")
+        rel_link = synthetic if dir_rel in ("", ".") else f"{dir_rel}/{synthetic}"
+        aux_entries.append(
+            {
+                "type": g["kind"],
+                "path": first["path"],
+                "link_path": first["link_path"],
+                "rel_path": rel_link,
+                "filename": synthetic,
+                "display_name": synthetic,
+                "size_bytes": sum(p["size_bytes"] for p in present),
+                "mtime": max(float(g["parts"][i][2].st_mtime) for i in g["parts"]),
+                "is_symlink": any(p["is_symlink"] for p in present),
+                "family_key": aux_family_key(synthetic),
+                "sharded": True,
+                "shard_count": count,
+                "shard_parts": parts,
+                "shard_complete": all(p["exists"] for p in parts),
+                "shard_missing": [p["name"] for p in parts if not p["exists"]],
+                "model_ids": [],
+                "selected": False,
+                "selected_for": [],
+            }
+        )
 
     work_items: list[dict] = []
 
@@ -1017,94 +1541,114 @@ def scan_models(
             entry["id"] = f"{base}-{count}"
         entry["key"] = entry["id"]
 
-    # Match hidden PLE/MTP companions to the closest main model family.
+    # Match hidden companions (PLE/MTP/Draft/Vision) to the closest main model
+    # family.  Companion files never become standalone model entries.  Each
+    # companion is owned by the best matching main model: an exact family key
+    # always wins; otherwise the closest prefix-compatible family (for example
+    # draft-Model-v2 -> Model) receives it.  Unmatched files stay orphaned so
+    # the UI can offer manual pairing.
+    def _family_match_key(value) -> str:
+        text = str(value or "").strip().lower()
+        text = re.sub(r"[._]+", "-", text)
+        text = re.sub(r"-{2,}", "-", text)
+        return text.strip("-")
+
+    by_family: dict[str, list[dict]] = {}
     for entry in raw_entries:
-        efk = str(entry.get("family_key") or "")
-        matched: dict[str, list[dict]] = {"ple": [], "mtp": []}
-        for aux in aux_entries:
-            if aux.get("family_key") == efk and efk:
-                matched[aux["type"]].append(aux)
-        for kind in ("ple", "mtp"):
-            if not matched[kind] and efk:
-                cands = [
-                    a
-                    for a in aux_entries
-                    if a.get("type") == kind
-                    and a.get("family_key")
-                    and len(a["family_key"]) >= 3
-                    and (
-                        efk.startswith(a["family_key"])
-                        or a["family_key"].startswith(efk)
-                    )
-                ]
-                if cands:
-                    best_len = min(len(a["family_key"]) for a in cands)
-                    matched[kind] = [
-                        a for a in cands if len(a["family_key"]) == best_len
+        efk = _family_match_key(entry.get("family_key"))
+        if efk:
+            by_family.setdefault(efk, []).append(entry)
+        entry["auxiliary"] = {k: [] for k in AUX_KINDS}
+
+    for aux in aux_entries:
+        afk = _family_match_key(aux.get("family_key"))
+        owners: list[dict] = []
+        if afk:
+            owners = list(by_family.get(afk) or [])
+            if not owners and len(afk) >= 3:
+                candidates: list[tuple[int, dict]] = []
+                for entry in raw_entries:
+                    efk = _family_match_key(entry.get("family_key"))
+                    if not efk or len(efk) < 3:
+                        continue
+                    if efk.startswith(afk):
+                        diff = len(efk) - len(afk)
+                    elif afk.startswith(efk):
+                        diff = len(afk) - len(efk)
+                    else:
+                        continue
+                    candidates.append((diff, entry))
+                if candidates:
+                    best = min(diff for diff, _e in candidates)
+                    owners = [
+                        entry for diff, entry in candidates if diff == best
                     ]
-        entry["auxiliary"] = {
-            "ple": [dict(a) for a in matched["ple"]],
-            "mtp": [dict(a) for a in matched["mtp"]],
-        }
-        for kind in ("ple", "mtp"):
-            for a in matched[kind]:
-                if entry["id"] not in a["model_ids"]:
-                    a["model_ids"].append(entry["id"])
+        if not owners:
+            continue
+        kind = str(aux.get("type") or "")
+        if kind not in AUX_KINDS:
+            continue
+        for entry in owners:
+            entry["auxiliary"][kind].append(aux)
+            if entry["id"] not in aux["model_ids"]:
+                aux["model_ids"].append(entry["id"])
+
+    for entry in raw_entries:
+        for kind in AUX_KINDS:
+            # Preferred (non-old, highest quant/detail) versions first so both
+            # the default selection and the UI dropdown are deterministic.
+            entry["auxiliary"][kind] = sorted(
+                entry["auxiliary"][kind],
+                key=aux_preference_key,
+                reverse=True,
+            )
 
     supported_flags = detect_aux_flags(runtime)
     for entry in raw_entries:
         entry["runtime"] = runtime
         entry["key"] = entry["id"]
         ov = read_load_overrides(entry["id"], overrides_dir)
-        defaults = entry.get("default_load") or default_load_settings(
-            entry.get("size_class") or "small",
-            int(
-                entry.get("default_context_length")
-                or entry.get("context_length")
-                or 8192
-            ),
-            entry.get("params_b"),
-        )
-        eff_flags, eff_load, _parts = build_load_flags(defaults, ov)
         aux_cfg = read_aux_config(entry["id"], overrides_dir)
         aux_selected: dict[str, dict] = {}
         aux_applied: dict[str, dict] = {}
         aux_flags: list[str] = []
-        for kind in ("ple", "mtp"):
+
+        def _find_aux(cands, ref):
+            ref_base = os.path.basename(ref.replace("\\", "/"))
+            for a in cands:
+                if ref in (a.get("path"), a.get("link_path"), a.get("rel_path")):
+                    return a
+            by_name = [a for a in cands if ref_base == a.get("filename")]
+            return by_name[0] if len(by_name) == 1 else None
+
+        for kind in AUX_KINDS:
             matches = entry["auxiliary"].get(kind) or []
             cfg_choice = aux_cfg.get(kind)
             selected = None
             auto = True
             enabled = False
+            ref = ""
             if cfg_choice is not None:
                 auto = False
                 enabled = bool(cfg_choice.get("enabled", True))
                 ref = str(cfg_choice.get("path") or "").strip()
                 if ref:
-                    ref_base = os.path.basename(ref.replace("\\", "/"))
-                    def _find_aux(cands):
-                        # Exact path/rel references win; bare filenames only
-                        # match when unambiguous.
-                        for a in cands:
-                            if ref in (a.get("path"), a.get("link_path"), a.get("rel_path")):
-                                return a
-                        by_name = [
-                            a for a in cands if ref_base == a.get("filename")
-                        ]
-                        return by_name[0] if len(by_name) == 1 else None
-
-                    selected = _find_aux(matches)
+                    selected = _find_aux(matches, ref)
                     if selected is None:
+                        # Manual pairing can point at a companion that was not
+                        # auto-matched (for example an orphan mmproj file).
                         pool = [
                             a
                             for a in aux_entries
                             if a.get("type") == kind
                             and os.path.isfile(str(a.get("path") or ""))
                         ]
-                        selected = _find_aux(pool)
-            elif matches:
-                selected = sorted(matches, key=lambda a: a.get("filename") or "")[0]
-                enabled = True
+                        selected = _find_aux(pool, ref)
+            else:
+                selected = _pick_default_aux(matches)
+                if selected is not None:
+                    enabled = True
+
             if selected is not None:
                 spath = str(selected.get("path") or "")
                 aux_selected[kind] = {
@@ -1114,27 +1658,7 @@ def scan_models(
                     "enabled": bool(enabled),
                     "auto": bool(auto),
                 }
-                if enabled:
-                    flag = supported_flags.get(kind)
-                    if flag and spath and os.path.isfile(spath):
-                        aux_flags.append(f"{flag} {shlex_quote(spath)}")
-                        aux_applied[kind] = {
-                            "flag": flag,
-                            "path": spath,
-                            "applied": True,
-                            "source": "auto" if auto else "config",
-                        }
-                    else:
-                        aux_applied[kind] = {
-                            "flag": flag or "",
-                            "path": spath,
-                            "applied": False,
-                            "reason": "missing_file"
-                            if not (spath and os.path.isfile(spath))
-                            else "flag_unsupported",
-                        }
-            elif cfg_choice is not None and str(cfg_choice.get("path") or "").strip():
-                ref = str(cfg_choice.get("path") or "").strip()
+            elif cfg_choice is not None and ref:
                 aux_selected[kind] = {
                     "path": ref,
                     "filename": os.path.basename(ref.replace("\\", "/")),
@@ -1142,22 +1666,118 @@ def scan_models(
                     "auto": False,
                     "missing": True,
                 }
-                aux_applied[kind] = {
-                    "flag": supported_flags.get(kind) or "",
-                    "path": ref,
-                    "applied": False,
-                    "reason": "missing_file",
+            elif cfg_choice is not None:
+                aux_selected[kind] = {
+                    "path": "",
+                    "filename": "",
+                    "enabled": False,
+                    "auto": False,
                 }
             else:
                 aux_selected[kind] = {
                     "path": "",
                     "filename": "",
                     "enabled": False,
-                    "auto": bool(auto),
+                    "auto": True,
                 }
+
+        # Companion memory overhead only applies while the toggle is ON and a
+        # real file is selected.
+        aux_overhead = 0.0
+        for kind in ("draft", "vision"):
+            sel = aux_selected.get(kind) or {}
+            if sel.get("enabled") and sel.get("path"):
+                aux_overhead += AUX_VRAM_OVERHEAD_GIB
+
+        defaults = default_load_settings(
+            entry.get("size_class") or "small",
+            int(
+                entry.get("default_context_length")
+                or entry.get("context_length")
+                or 8192
+            ),
+            entry.get("params_b"),
+            size_bytes=entry.get("size_bytes"),
+            block_count=entry.get("block_count"),
+            expert_count=entry.get("expert_count"),
+            architecture=entry.get("architecture"),
+            aux_overhead_gib=aux_overhead,
+            model_name=" ".join(
+                str(x or "")
+                for x in (
+                    entry.get("id"),
+                    entry.get("family_key"),
+                    entry.get("path"),
+                )
+            ),
+        )
+        eff_flags, eff_load, _parts = build_load_flags(defaults, ov)
+
+        for kind in AUX_KINDS:
+            sel = aux_selected.get(kind) or {}
+            if not sel.get("enabled"):
+                continue
+            spath = str(sel.get("path") or "").strip()
+            source = "auto" if sel.get("auto") else "config"
+            if kind == "draft":
+                if spath and os.path.isfile(spath):
+                    aux_flags.append(f"-md {shlex_quote(spath)} -ngld 99")
+                    aux_applied[kind] = {
+                        "flag": "-md",
+                        "flags": ["-md", "-ngld", "99"],
+                        "path": spath,
+                        "applied": True,
+                        "source": source,
+                    }
+                else:
+                    aux_applied[kind] = {
+                        "flag": "-md",
+                        "path": spath,
+                        "applied": False,
+                        "reason": "missing_file",
+                    }
+            elif kind == "vision":
+                if spath and os.path.isfile(spath):
+                    aux_flags.append(f"--mmproj {shlex_quote(spath)}")
+                    aux_applied[kind] = {
+                        "flag": "--mmproj",
+                        "path": spath,
+                        "applied": True,
+                        "source": source,
+                    }
+                else:
+                    aux_applied[kind] = {
+                        "flag": "--mmproj",
+                        "path": spath,
+                        "applied": False,
+                        "reason": "missing_file",
+                    }
+            else:
+                flag = supported_flags.get(kind)
+                if flag and spath and os.path.isfile(spath):
+                    aux_flags.append(f"{flag} {shlex_quote(spath)}")
+                    aux_applied[kind] = {
+                        "flag": flag,
+                        "path": spath,
+                        "applied": True,
+                        "source": source,
+                    }
+                else:
+                    aux_applied[kind] = {
+                        "flag": flag or "",
+                        "path": spath,
+                        "applied": False,
+                        "reason": "missing_file"
+                        if not (spath and os.path.isfile(spath))
+                        else "flag_unsupported",
+                    }
+
         entry["aux_selected"] = aux_selected
         entry["aux_supported"] = supported_flags
         entry["aux_flags_applied"] = aux_applied
+        entry["aux_overhead_gib"] = round(aux_overhead, 3)
+        entry["vram_budget_gib"] = VRAM_BUDGET_GIB
+        entry["ram_budget_gib"] = RAM_HELPER_GIB
         for kind, sel in aux_selected.items():
             if sel.get("enabled") and sel.get("path"):
                 for a in aux_entries:
@@ -1165,6 +1785,8 @@ def scan_models(
                         a["selected"] = True
                         if entry["id"] not in a["selected_for"]:
                             a["selected_for"].append(entry["id"])
+                        if entry["id"] not in a["model_ids"]:
+                            a["model_ids"].append(entry["id"])
         full_flags = eff_flags
         if aux_flags:
             full_flags = (full_flags + " " + " ".join(aux_flags)).strip()
@@ -1182,6 +1804,10 @@ def scan_models(
             eff_load.get("context_length") or entry["default_context_length"]
         )
         entry["flags"] = full_flags
+
+    for a in aux_entries:
+        a["orphan"] = not bool(a.get("model_ids"))
+        a["matched"] = bool(a.get("model_ids"))
     if return_extra:
         return raw_entries, skipped, aux_entries
     return raw_entries, skipped
@@ -1534,7 +2160,12 @@ def scan_strata_prepared(
                 "shard_parts": [],
                 "shard_missing": [],
                 "shard_complete": True,
-                "auxiliary": {"ple": [], "mtp": []},
+                "auxiliary": {
+                    "ple": [],
+                    "mtp": [],
+                    "draft": [],
+                    "vision": [],
+                },
                 "aux_selected": {},
                 "aux_supported": {},
                 "aux_flags_applied": {},
@@ -1650,8 +2281,28 @@ def main(argv=None) -> int:
         "--strata-allowed-hosts",
         default=os.environ.get("LLAMA_SWAP_STRATA_ALLOWED_HOSTS", "*"),
     )
+    ap.add_argument("--draft-prefixes", default=None)
+    ap.add_argument("--draft-keywords", default=None)
+    ap.add_argument("--vision-keywords", default=None)
+    ap.add_argument("--old-markers", default=None)
     ap.add_argument("--print-json", action="store_true")
     args = ap.parse_args(argv)
+
+    if any(
+        value is not None
+        for value in (
+            args.draft_prefixes,
+            args.draft_keywords,
+            args.vision_keywords,
+            args.old_markers,
+        )
+    ):
+        configure_companion_rules(
+            draft_prefixes=args.draft_prefixes,
+            draft_keywords=args.draft_keywords,
+            vision_keywords=args.vision_keywords,
+            old_markers=args.old_markers,
+        )
 
     root = os.path.abspath(os.path.expanduser(args.models_root))
     if not os.path.isdir(root):
@@ -1683,6 +2334,14 @@ def main(argv=None) -> int:
         "auxiliary": auxiliary,
         "strata_files": strata_files,
         "aux_supported": detect_aux_flags(args.runtime),
+        "companion_rules": {
+            "draft_prefixes": list(DRAFT_PREFIXES),
+            "draft_keywords": list(DRAFT_KEYWORDS),
+            "vision_keywords": list(VISION_KEYWORDS),
+            "old_markers": list(OLD_MARKERS),
+        },
+        "vram_budget_gib": VRAM_BUDGET_GIB,
+        "ram_budget_gib": RAM_HELPER_GIB,
     }
     yaml_text = render_yaml(models, args.registry, root)
     write_atomic(args.config, yaml_text)

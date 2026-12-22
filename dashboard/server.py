@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import io
 import json
+import math
 import os
 import pty
 import pwd
@@ -1081,7 +1082,8 @@ def _load_override_files_have_fields() -> bool:
             continue
         aux = data.get("aux")
         if isinstance(aux, dict) and any(
-            kind in aux and aux.get(kind) is not None for kind in ("ple", "mtp")
+            kind in aux and aux.get(kind) is not None
+            for kind in ("ple", "mtp", "draft", "vision")
         ):
             return True
         load = data.get("load")
@@ -1102,6 +1104,7 @@ def _system_sync_supports_overrides() -> bool:
         ("/usr/local/bin/llama-swap-sync", "strata-lib-path"),
         ("/usr/local/bin/llama-swap-scan", "read_load_overrides"),
         ("/usr/local/bin/llama-swap-scan", "read_aux_config"),
+        ("/usr/local/bin/llama-swap-scan", "DRAFT_PREFIXES"),
         ("/usr/local/bin/llama-swap-scan", "scan_strata_prepared"),
     )
     for path, marker in markers:
@@ -1274,6 +1277,15 @@ def llama_swap_info() -> dict:
             "large_gt_14b": LLAMA_SWAP_FLAGS_LARGE,
         },
     }
+
+
+def _read_model_aux_config_safe(model: str) -> dict:
+    try:
+        cfg, _path = read_model_config(model)
+        aux = cfg.get("aux") if isinstance(cfg, dict) else None
+        return aux if isinstance(aux, dict) else {}
+    except Exception:
+        return {}
 
 
 def list_llama_models() -> dict:
@@ -1509,7 +1521,7 @@ def list_llama_models() -> dict:
                 "shard_complete": bool(reg_m.get("shard_complete", True)),
                 "auxiliary": reg_m.get("auxiliary")
                 if isinstance(reg_m.get("auxiliary"), dict)
-                else {"ple": [], "mtp": []},
+                else {"ple": [], "mtp": [], "draft": [], "vision": []},
                 "aux_selected": reg_m.get("aux_selected")
                 if isinstance(reg_m.get("aux_selected"), dict)
                 else {},
@@ -1519,6 +1531,12 @@ def list_llama_models() -> dict:
                 "aux_flags_applied": reg_m.get("aux_flags_applied")
                 if isinstance(reg_m.get("aux_flags_applied"), dict)
                 else {},
+                "aux_config": (
+                    _read_model_aux_config_safe(mid)
+                ),
+                "aux_overhead_gib": reg_m.get("aux_overhead_gib"),
+                "vram_budget_gib": reg_m.get("vram_budget_gib"),
+                "ram_budget_gib": reg_m.get("ram_budget_gib"),
                 "state": "loaded" if loaded else "unloaded",
                 "loaded": loaded,
                 "status": status,
@@ -2705,6 +2723,109 @@ KV_CACHE_FACTORS = {
 }
 FLASH_KV_FACTORS = {"on": 1.0, "auto": 1.05, "off": 1.15}
 MOE_EXPERT_FRACTION = 0.80
+VRAM_BUDGET_GIB = 12.0
+RAM_HELPER_GIB = 16.0
+VRAM_RESERVE_GIB = 0.6
+RAM_RESERVE_GIB = 0.6
+AUX_VRAM_OVERHEAD_GIB = 0.6
+
+
+def _aux_overhead_gib(reg_m: dict | None) -> float:
+    """Memory overhead of enabled Draft/Vision companions (~0.6 GiB each)."""
+    if not isinstance(reg_m, dict):
+        return 0.0
+    selected = reg_m.get("aux_selected")
+    if not isinstance(selected, dict):
+        return 0.0
+    overhead = 0.0
+    for kind in ("draft", "vision"):
+        sel = selected.get(kind)
+        if isinstance(sel, dict) and sel.get("enabled") and sel.get("path"):
+            overhead += AUX_VRAM_OVERHEAD_GIB
+    return overhead
+
+
+def plan_memory_offload(
+    size_bytes,
+    params_b=None,
+    block_count=None,
+    expert_count=None,
+    architecture=None,
+    context=8192,
+    aux_overhead_gib=0.0,
+    model_name=None,
+) -> dict:
+    """Pick GPT layers / MoE CPU offload for 12 GB VRAM + 16 GB RAM."""
+    try:
+        size = max(0, int(size_bytes or 0))
+    except Exception:
+        size = 0
+    size_gib = size / (1024 ** 3)
+    ctx = max(128, int(context or 8192))
+    aux = max(0.0, float(aux_overhead_gib or 0.0))
+    try:
+        blocks = int(block_count or 0)
+    except Exception:
+        blocks = 0
+    if blocks <= 0:
+        try:
+            pv = float(params_b or 0.0)
+        except Exception:
+            pv = 0.0
+        blocks = max(1, int(round((pv if pv > 0 else 7.0) * 3)))
+    total_layers = blocks
+    usable_vram = max(0.0, VRAM_BUDGET_GIB - VRAM_RESERVE_GIB)
+    usable_ram = max(0.0, RAM_HELPER_GIB - RAM_RESERVE_GIB)
+    weights_factor = 1.06
+    kv_total = ctx * 0.00013
+    moe = _is_moe_model(
+        {
+            "expert_count": expert_count,
+            "architecture": architecture,
+            "id": model_name,
+        }
+    )
+    result = {
+        "gpu_layers": 99,
+        "n_cpu_moe": None,
+        "moe": bool(moe),
+        "total_layers": total_layers,
+        "aux_overhead_gib": round(aux, 3),
+    }
+    if size_gib <= 0:
+        return result
+    if size_gib * weights_factor + kv_total + aux <= usable_vram:
+        return result
+    if moe:
+        resident_vram = size_gib * 0.20 * weights_factor
+        experts_ram = size_gib * 0.80
+        n_cpu_moe = max(1, total_layers)
+        denom = resident_vram + kv_total
+        if denom > 0 and (usable_vram - aux) / denom >= 1.0 and experts_ram <= usable_ram:
+            result.update({"n_cpu_moe": n_cpu_moe})
+            return result
+        if denom > 0:
+            max_gf_vram = (usable_vram - aux) / denom
+            gf = max(0.0, min(1.0, max_gf_vram))
+        else:
+            gf = 0.0
+        ngl = (
+            99
+            if gf >= 1.0
+            else max(0, min(total_layers - 1, int(math.floor(gf * total_layers))))
+        )
+        result.update({"gpu_layers": ngl, "n_cpu_moe": n_cpu_moe})
+        return result
+    denom = size_gib * weights_factor + kv_total
+    max_gf_vram = (usable_vram - aux) / denom if denom > 0 else 0.0
+    gf = max(0.0, min(1.0, max_gf_vram))
+    ngl = (
+        99
+        if gf >= 1.0
+        else max(0, min(total_layers - 1, int(math.floor(gf * total_layers))))
+    )
+    result.update({"gpu_layers": ngl, "n_cpu_moe": None})
+    return result
 
 
 def normalize_extra_flags_dots(text) -> tuple[str, int]:
@@ -2765,7 +2886,17 @@ def _is_moe_model(reg_m: dict) -> bool:
     arch = str(reg_m.get("architecture") or "").lower()
     if re.search(r"(moe|mixtral|deepseek2|jamba|granitemoe|phimoe|gpt-oss|qwen\w*exp)", arch):
         return True
-    return False
+    name = " ".join(
+        str(reg_m.get(k) or "")
+        for k in ("id", "family_key", "path", "display_name")
+    ).lower()
+    return bool(
+        re.search(
+            r"(?:^|[-_./ ])(?:moe|mixtral|deepseek[-_]?v[23]|qwen\d*[-_]?moe)(?:$|[-_./ ])",
+            name,
+        )
+        or re.search(r"(?:^|[-_./ ])a\d+(?:\.\d+)?b(?:$|[-_./ ])", name)
+    )
 
 
 def _system_ram_gib():
@@ -2906,6 +3037,18 @@ def estimate_model_vram(model: str, context: int, params: dict | None = None):
         if cand:
             reg_m = _strata_native_model_meta(cand)
     block_count = _i(reg_m.get("block_count"))
+    aux_overhead = _aux_overhead_gib(reg_m)
+    selected_aux = reg_m.get("aux_selected") if isinstance(reg_m.get("aux_selected"), dict) else {}
+    draft_enabled = bool(
+        isinstance(selected_aux.get("draft"), dict)
+        and selected_aux["draft"].get("enabled")
+        and selected_aux["draft"].get("path")
+    )
+    vision_enabled = bool(
+        isinstance(selected_aux.get("vision"), dict)
+        and selected_aux["vision"].get("enabled")
+        and selected_aux["vision"].get("path")
+    )
     extra_info = _parse_extra_load_flags(
         extra_norm, gpu_layers_in, n_cpu_moe_in, block_count
     )
@@ -2925,6 +3068,7 @@ def estimate_model_vram(model: str, context: int, params: dict | None = None):
             "size": reg_m.get("size_bytes"),
             "blocks": block_count,
             "experts": reg_m.get("expert_count"),
+            "aux": aux_overhead,
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -2960,6 +3104,11 @@ def estimate_model_vram(model: str, context: int, params: dict | None = None):
         "cache_type_v": ctv,
         "extra_flags": extra_norm,
         "dot_lookalikes_fixed": dot_fixed,
+        "draft_enabled": draft_enabled,
+        "vision_enabled": vision_enabled,
+        "aux_overhead_gib": round(aux_overhead, 3),
+        "vram_budget_gib": VRAM_BUDGET_GIB,
+        "ram_budget_gib": RAM_HELPER_GIB,
     }
     if not reg_m:
         data["error"] = "ไม่พบโมเดลใน registry (ตรวจสอบชื่อหรือสแกน/resync)"
@@ -3006,7 +3155,7 @@ def estimate_model_vram(model: str, context: int, params: dict | None = None):
         kv_total = ctx * 0.00013 * kv_factor * flash_factor
         kv_vram = kv_total * gpu_frac
         kv_ram = kv_total * (1.0 - gpu_frac)
-        vram = weights_vram + kv_vram
+        vram = weights_vram + kv_vram + aux_overhead
         ram = weights_ram + kv_ram
         total = vram + ram
         data.update(
@@ -3340,12 +3489,12 @@ def _safe_delete_file(path: str, allowed_exts: tuple[str, ...], label: str = "�
     return real, int(os.path.getsize(real))
 
 
-def delete_model(model_key: str):
+def delete_model(model_key: str, part: str | None = None):
     """Delete one exact registry GGUF / sharded set / .strata file.
 
-    Models linked to Ollama blobs (/var/lib/ollama/b... -> sha256-*) and any
-    other symlinked model are refused so shared storage is never removed.
-    After a successful delete the llama-swap config + registry are rescanned.
+    When ``part`` is given for a sharded GGUF set, only that one split part is
+    removed (useful from the hidden split-part list).  Otherwise a sharded set
+    is removed together as before.  Symlinked models are always refused.
     """
     model_key = str(model_key or "").strip()
     if not model_key:
@@ -3383,7 +3532,48 @@ def delete_model(model_key: str):
             "โมเดลนี้เป็น symlink — ระบบลบอัตโนมัติเฉพาะไฟล์ปกติ "
             "(ไม่ลบ symlink หรือไฟล์เป้าหมาย)"
         )
-    # Sharded GGUF set: remove every existing part together.
+    # Sharded GGUF set: optionally remove one exact part, otherwise all parts.
+    if entry.get("sharded") and part:
+        part_ref = str(part).strip()
+        part_ref_base = os.path.basename(part_ref.replace("\\", "/"))
+        target = None
+        for p in entry.get("shard_parts") or []:
+            if not isinstance(p, dict):
+                continue
+            candidates = {
+                str(p.get("name") or ""),
+                str(p.get("path") or ""),
+                str(p.get("link_path") or ""),
+                os.path.basename(str(p.get("path") or "")),
+                os.path.basename(str(p.get("link_path") or "")),
+            }
+            if part_ref in candidates or part_ref_base in candidates:
+                target = p
+                break
+        if not target:
+            raise ValueError("ไม่พบส่วน GGUF ที่ระบุในชุดไฟล์นี้")
+        if not target.get("exists"):
+            raise ValueError("ไม่พบไฟล์ส่วนนี้บนดิสก์")
+        if target.get("is_symlink"):
+            raise ValueError("ไฟล์ส่วนนี้เป็น symlink — ไม่ลบอัตโนมัติ")
+        link_p = str(target.get("link_path") or target.get("path") or "")
+        if os.path.islink(link_p):
+            raise ValueError("ไฟล์ส่วนนี้เป็น symlink — ไม่ลบอัตโนมัติ")
+        real, size = _safe_delete_file(
+            str(target.get("path") or link_p), (".gguf",), "โมเดล"
+        )
+        os.remove(real)
+        sync = resync_llama_swap(reason=f"delete-part:{model_key}:{target.get('name')}")
+        return {
+            "ok": True,
+            "model": model_key,
+            "part": target.get("name"),
+            "path": real,
+            "parts_removed": 1,
+            "freed_bytes": size,
+            "freed_gb": round(size / (1024 ** 3), 2),
+            "resync": sync,
+        }
     if entry.get("sharded"):
         part_paths = [
             str(p.get("link_path") or p.get("path") or "")
@@ -3457,7 +3647,7 @@ def delete_model(model_key: str):
 
 
 def delete_auxiliary_file(body: dict):
-    """Delete one hidden PLE/MTP companion file selected from management UI."""
+    """Delete one hidden companion (Draft/Vision/PLE/MTP) file from the UI."""
     data = body if isinstance(body, dict) else {}
     ref = str(
         data.get("path")
@@ -3490,12 +3680,12 @@ def delete_auxiliary_file(body: dict):
         if len(by_name) == 1:
             match = by_name[0]
     if not match:
-        raise ValueError("ไม่พบไฟล์ PLE/MTP นี้ใน registry — กด Resync ก่อน")
+        raise ValueError("ไม่พบไฟล์ companion นี้ใน registry — กด Resync ก่อน")
     if match.get("is_symlink") or os.path.islink(str(match.get("link_path") or "")):
-        raise ValueError("ไฟล์ PLE/MTP เป็น symlink — ไม่ลบอัตโนมัติ")
+        raise ValueError("ไฟล์ companion เป็น symlink — ไม่ลบอัตโนมัติ")
     if not is_auxiliary_filename(str(match.get("filename") or "")):
-        raise ValueError("ไฟล์ไม่ใช่ PLE/MTP — ยกเลิก")
-    real, freed = _safe_delete_file(str(match.get("path") or ""), (".gguf",), "PLE/MTP")
+        raise ValueError("ไฟล์ไม่ใช่ companion — ยกเลิก")
+    real, freed = _safe_delete_file(str(match.get("path") or ""), (".gguf",), "companion")
     os.remove(real)
     sync = resync_llama_swap(reason=f"delete-aux:{match.get('filename')}")
     return {
@@ -3965,11 +4155,24 @@ SHARD_NAME_RE = re.compile(
     re.I,
 )
 AUX_TOKEN_RE = re.compile(r"(?:^|[-_.])(ple|mtp)(?=[-_.]|$)", re.I)
+DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "mtp-")
+DRAFT_TOKEN_RE = re.compile(r"(?:^|[-_.])(?:dspark|draft|eagle)(?=[-_.]|$)", re.I)
+VISION_TOKEN_RE = re.compile(
+    r"(?:^|[-_.])(?:mmproj|projector|vision|audio)(?=[-_.]|$)", re.I
+)
 
 
 def is_auxiliary_filename(filename: str) -> bool:
     stem = os.path.splitext(os.path.basename(str(filename or "")))[0]
-    return bool(AUX_TOKEN_RE.search(stem))
+    low = stem.lower()
+    if low.startswith(DRAFT_PREFIXES):
+        return True
+    return bool(
+        AUX_TOKEN_RE.search(stem)
+        or DRAFT_TOKEN_RE.search(stem)
+        or VISION_TOKEN_RE.search(stem)
+        or "mmproj" in low
+    )
 
 
 def parse_shard_name(filename: str):
@@ -5506,9 +5709,21 @@ def load_defaults_for_model(model: str, reg_m: dict | None = None) -> dict:
         or reg_m.get("max_context_length")
         or 16384
     )
+    plan = plan_memory_offload(
+        reg_m.get("size_bytes"),
+        params_b=params_b,
+        block_count=reg_m.get("block_count"),
+        expert_count=reg_m.get("expert_count"),
+        architecture=reg_m.get("architecture"),
+        context=int(ctx),
+        aux_overhead_gib=_aux_overhead_gib(reg_m),
+        model_name=" ".join(
+            str(reg_m.get(k) or "") for k in ("id", "family_key", "path")
+        ),
+    )
     out = {
         "context_length": int(ctx),
-        "gpu_layers": 99,
+        "gpu_layers": int(plan.get("gpu_layers", 99)),
         "flash_attention": "on",
         "cache_type_k": "q8_0",
         "cache_type_v": "q8_0",
@@ -5519,7 +5734,7 @@ def load_defaults_for_model(model: str, reg_m: dict | None = None) -> dict:
         "threads": None,
         "threads_batch": None,
         "parallel": None,
-        "n_cpu_moe": None,
+        "n_cpu_moe": plan.get("n_cpu_moe"),
         "mlock": False,
         "no_mmap": False,
         "extra_flags": "",
@@ -5553,11 +5768,11 @@ def write_model_load_config(model: str, fields: dict) -> str:
     return cfg_path
 
 
-AUX_KINDS = ("ple", "mtp")
+AUX_KINDS = ("ple", "mtp", "draft", "vision")
 
 
 def _clean_model_aux_payload(aux: dict) -> dict:
-    """Validate per-model PLE/MTP selection payload.
+    """Validate per-model companion (PLE/MTP/Draft/Vision) selection payload.
 
     A kind set to None removes the override (fall back to auto pairing).
     Otherwise value is {path, enabled}; path may be "" when disabled.
@@ -5581,13 +5796,13 @@ def _clean_model_aux_payload(aux: dict) -> dict:
         if len(path) > 2000 or re.search(r"[\x00-\x1f\x7f]", path):
             raise ValueError(f"aux.{kind}.path ไม่ถูกต้อง")
         if path and not path.lower().endswith(".gguf"):
-            raise ValueError("ไฟล์ PLE/MTP ต้องเป็น .gguf")
+            raise ValueError("ไฟล์ companion ต้องเป็น .gguf")
         cleaned[kind] = {"path": path, "enabled": enabled}
     return cleaned
 
 
 def write_model_aux_config(model: str, aux: dict) -> str:
-    """Merge/delete per-model PLE/MTP companion selections."""
+    """Merge/delete per-model companion (Draft/Vision/PLE/MTP) selections."""
     cleaned = _clean_model_aux_payload(aux or {})
     existing, cfg_path = read_model_config(model)
     current = existing.get("aux") if isinstance(existing.get("aux"), dict) else {}
@@ -5614,7 +5829,7 @@ def _aux_response_fields(model: str, reg_m: dict | None = None) -> dict:
     return {
         "auxiliary": entry.get("auxiliary")
         if isinstance(entry.get("auxiliary"), dict)
-        else {"ple": [], "mtp": []},
+        else {"ple": [], "mtp": [], "draft": [], "vision": []},
         "aux_selected": entry.get("aux_selected")
         if isinstance(entry.get("aux_selected"), dict)
         else {},
@@ -5625,6 +5840,9 @@ def _aux_response_fields(model: str, reg_m: dict | None = None) -> dict:
         if isinstance(entry.get("aux_flags_applied"), dict)
         else {},
         "aux_config": cfg.get("aux") if isinstance(cfg.get("aux"), dict) else {},
+        "aux_overhead_gib": entry.get("aux_overhead_gib"),
+        "vram_budget_gib": entry.get("vram_budget_gib"),
+        "ram_budget_gib": entry.get("ram_budget_gib"),
     }
 
 
@@ -18063,7 +18281,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(e)})
             except Exception as e:
                 self.send_json(500, {"ok": False, "error": str(e)})
-        elif path == "/api/models/delete":
+        elif path in ("/api/models/delete", "/api/models/delete-part"):
             model_key = ((body.get("model") or body.get("key") or "")).strip()
             if not model_key:
                 self.send_json(400, {"ok": False, "error": "model is required"})
@@ -18071,8 +18289,20 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("confirm") is not True:
                 self.send_json(400, {"ok": False, "error": "confirm=true is required"})
                 return
+            part_ref = body.get("part")
+            if path == "/api/models/delete-part" and part_ref in (None, ""):
+                self.send_json(400, {"ok": False, "error": "part is required"})
+                return
             try:
-                self.send_json(200, delete_model(model_key))
+                self.send_json(
+                    200,
+                    delete_model(
+                        model_key,
+                        str(part_ref).strip()
+                        if part_ref not in (None, "")
+                        else None,
+                    ),
+                )
             except ValueError as e:
                 self.send_json(400, {"ok": False, "error": str(e)})
             except Exception as e:

@@ -1761,32 +1761,70 @@
     return tr;
   }
 
+  const AUX_KINDS = ["draft", "vision", "ple", "mtp"];
+
   function auxKindLabel(kind) {
-    return String(kind || "").toUpperCase();
+    const map = { draft: "Draft", vision: "Vision", ple: "PLE", mtp: "MTP" };
+    const k = String(kind || "").toLowerCase();
+    return map[k] || String(kind || "").toUpperCase();
+  }
+
+  function auxBadgeLabel(kind, on) {
+    if (kind === "draft") return on ? "Draft (ON)" : "Draft (OFF)";
+    if (kind === "vision") return on ? "Vision (ON)" : "Vision (OFF)";
+    return `${auxKindLabel(kind)} (${on ? "ON" : "OFF"})`;
   }
 
   function auxChoicesFor(m, kind) {
     const aux = (m && m.auxiliary) || {};
-    const arr = aux[kind];
-    return Array.isArray(arr) ? arr.filter((a) => a && (a.path || a.link_path)) : [];
+    const arr = Array.isArray(aux[kind]) ? aux[kind] : [];
+    const out = [];
+    const seen = new Set();
+    for (const a of arr) {
+      if (!a || !(a.path || a.link_path)) continue;
+      const pth = String(a.path || a.link_path || "");
+      if (seen.has(pth)) continue;
+      seen.add(pth);
+      out.push(a);
+    }
+    // Unmatched/orphan companion files can be manually paired from the same
+    // multi-version dropdown on the main model card.
+    for (const a of state.auxiliary || []) {
+      if (!a || String(a.type || "") !== kind) continue;
+      if (Array.isArray(a.model_ids) && a.model_ids.length) continue;
+      const pth = String(a.path || a.link_path || "");
+      if (!pth || seen.has(pth)) continue;
+      seen.add(pth);
+      out.push({ ...a, orphan: true });
+    }
+    return out;
+  }
+
+  function modelAuxState(m, kind) {
+    const sel = (m && m.aux_selected && m.aux_selected[kind]) || null;
+    const choices = auxChoicesFor(m, kind);
+    const hasConfig = !!(m && m.aux_config && m.aux_config[kind] != null);
+    const present = !!(sel && (sel.path || sel.filename)) || choices.length > 0 || hasConfig;
+    const on = !!(sel && sel.enabled && sel.path);
+    return { sel, choices, present, on };
   }
 
   async function saveModelAux(m, auxPayload) {
     try {
       const res = await api("/api/model-settings", {
         method: "POST",
-        body: JSON.stringify({ model: m.key || m.id, aux: auxPayload }),
+        body: JSON.stringify({ model: m.key || m.id, aux: auxPayload, resync: true }),
       });
       const r = res && res.resync;
       if (r && r.ok === false) {
         const detail = r.error || (r.output ? String(r.output).slice(-180) : "") || "unknown";
-        toast(`บันทึก PLE/MTP แล้ว แต่ resync llama-swap ไม่สำเร็จ: ${detail}`, true);
+        toast(`บันทึก Companion แล้ว แต่ resync/restart llama-swap ไม่สำเร็จ: ${detail}`, true);
       } else {
-        toast("บันทึกการจับคู่ PLE/MTP แล้ว — llama-swap resync config ใหม่");
+        toast("บันทึก Companion แล้ว — llama-swap reload/restart ทันที");
       }
       await refreshModels();
     } catch (e) {
-      toast(`บันทึก PLE/MTP ไม่สำเร็จ: ${e.message}`, true);
+      toast(`บันทึก Companion ไม่สำเร็จ: ${e.message}`, true);
       await refreshModels();
     }
   }
@@ -1797,34 +1835,37 @@
     const selectedMap = (m && m.aux_selected) || {};
     const appliedMap = (m && m.aux_flags_applied) || {};
     const supportedMap = (m && m.aux_supported) || {};
-    for (const kind of ["ple", "mtp"]) {
+    for (const kind of AUX_KINDS) {
       const choices = auxChoicesFor(m, kind);
       const sel = selectedMap[kind] || null;
       const selPath = String((sel && sel.path) || "");
-      if (!choices.length && !selPath) continue;
+      const hasConfig = !!(m && m.aux_config && m.aux_config[kind] != null);
+      if (!choices.length && !selPath && !hasConfig) continue;
       const row = document.createElement("div");
       row.className = "aux-control";
+      row.dataset.kind = kind;
       const label = document.createElement("span");
       label.className = "aux-kind";
       label.textContent = auxKindLabel(kind);
       const select = document.createElement("select");
       select.className = "input aux-select";
-      select.title = `เลือกไฟล์ ${auxKindLabel(kind)} ที่จะส่งให้ llama-server`;
+      select.title = `เลือกรุ่น/ไฟล์ ${auxKindLabel(kind)} ที่จะส่งให้ llama-server`;
       const addOpt = (value, text) => {
         const o = document.createElement("option");
         o.value = value;
         o.textContent = text;
         select.appendChild(o);
       };
-      const autoFirst = choices[0];
+      const autoFirst = choices.find((a) => !auxFileLooksOld(a.filename || baseName(a.path))) || choices[0];
       addOpt("__auto__", `อัตโนมัติ${autoFirst ? ` (${autoFirst.filename || baseName(autoFirst.path)})` : ""}`);
       addOpt("__off__", "ปิด");
       for (const a of choices) {
         const p = String(a.path || a.link_path || "");
-        addOpt(`file:${p}`, a.filename || baseName(p));
+        const suffix = a.orphan ? " · ยังไม่จับคู่" : "";
+        addOpt(`file:${p}`, `${a.filename || baseName(p)}${suffix}`);
       }
       if (selPath && !choices.some((a) => String(a.path || a.link_path || "") === selPath)) {
-        addOpt(`file:${selPath}`, `${sel.filename || baseName(selPath)} (ไม่พบไฟล์)`);
+        addOpt(`file:${selPath}`, `${sel.filename || baseName(selPath)}${sel.missing ? " (ไม่พบไฟล์)" : ""}`);
       }
       let val = "__auto__";
       if (sel && sel.auto === false) {
@@ -1837,9 +1878,11 @@
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = sel ? !!sel.enabled : true;
+      cb.dataset.auxToggle = kind;
       const cbText = document.createElement("span");
-      cbText.textContent = "เปิดใช้";
+      cbText.textContent = cb.checked ? "ON" : "OFF";
       toggle.append(cb, cbText);
+      cb.addEventListener("change", () => { cbText.textContent = cb.checked ? "ON" : "OFF"; });
       select.addEventListener("change", () => {
         const v = select.value;
         let payload;
@@ -1860,17 +1903,19 @@
         else if (autoFirst) path = String(autoFirst.path || autoFirst.link_path || "");
         if (checked && !path) {
           cb.checked = false;
+          cbText.textContent = "OFF";
           toast(`ไม่พบไฟล์ ${auxKindLabel(kind)} สำหรับเปิดใช้`, true);
           return;
         }
         saveModelAux(m, { [kind]: { path, enabled: checked } });
       });
-      row.append(label, select, toggle);
+      row.append(label, toggle, select);
       const applied = appliedMap[kind];
       const warnBits = [];
+      const expectedFlag = kind === "draft" ? "-md" : (kind === "vision" ? "--mmproj" : "");
       if (sel && sel.enabled) {
         if (applied && applied.applied === false) {
-          if (applied.reason === "flag_unsupported" || !supportedMap[kind]) {
+          if (applied.reason === "flag_unsupported" || (!supportedMap[kind] && !expectedFlag)) {
             warnBits.push(`llama-server ไม่รองรับ flag ${auxKindLabel(kind)} — จะไม่ถูกส่ง`);
           } else if (applied.reason === "missing_file" || sel.missing) {
             warnBits.push("ไม่พบไฟล์ที่เลือก");
@@ -1879,6 +1924,12 @@
           }
         } else if (sel.missing) {
           warnBits.push("ไม่พบไฟล์ที่เลือก");
+        } else if (expectedFlag && applied && applied.applied) {
+          const flagText = kind === "draft" ? "-md … -ngld 99" : "--mmproj …";
+          const note = document.createElement("span");
+          note.className = "aux-flag-note mono";
+          note.textContent = flagText;
+          row.appendChild(note);
         }
       }
       if (warnBits.length) {
@@ -1890,6 +1941,10 @@
       box.appendChild(row);
     }
     return box;
+  }
+
+  function auxFileLooksOld(name) {
+    return /(?:^|[-_.])(old|legacy|deprecated|backup)(?=[-_.]|$)/i.test(String(name || ""));
   }
 
   function baseName(p) {
@@ -1908,7 +1963,7 @@
       toast(`ลบ ${label} แล้ว · คืนพื้นที่ ${fmtBytes(res.freed_bytes || 0)}`);
       await refreshModels();
     } catch (e) {
-      toast(`ลบไฟล์ PLE/MTP ไม่สำเร็จ: ${e.message}`, true);
+      toast(`ลบไฟล์ companion ไม่สำเร็จ: ${e.message}`, true);
     }
   }
 
@@ -1932,20 +1987,23 @@
     const auxBox = $("auxList");
     if (auxBox) {
       const aux = state.auxiliary || [];
-      if ($("auxCount")) $("auxCount").textContent = String(aux.length);
+      const orphans = aux.filter((a) => !(Array.isArray(a.model_ids) && a.model_ids.length));
+      if ($("auxCount")) $("auxCount").textContent = String(orphans.length);
       const sup = state.auxSupported || {};
-      const supBits = ["ple", "mtp"].map((k) => {
-        const flag = sup[k];
+      const supBits = AUX_KINDS.map((k) => {
+        const flag = sup[k] || (k === "draft" ? "-md" : (k === "vision" ? "--mmproj" : ""));
         return `${auxKindLabel(k)}: ${flag || "ไม่รองรับ"}`;
       });
       if ($("auxSupported")) $("auxSupported").textContent = supBits.join(" · ");
       auxBox.textContent = "";
-      if (!aux.length) {
-        auxBox.innerHTML = `<p class="muted">ยังไม่พบไฟล์ PLE/MTP</p>`;
+      if (!orphans.length) {
+        auxBox.innerHTML = `<p class="muted">ไม่พบไฟล์ companion ที่ยังไม่จับคู่ (missing/orphan)</p>`;
       } else {
-        for (const a of aux) {
+        const mainModels = (state.models || []).filter((m) => m && m.loadable !== false);
+        for (const a of orphans) {
           const row = document.createElement("div");
           row.className = "hf-file";
+          row.dataset.auxOrphan = a.type || "";
           const left = document.createElement("div");
           const name = document.createElement("div");
           name.className = "hf-name";
@@ -1954,7 +2012,7 @@
           sub.className = "hf-sub";
           const matched = Array.isArray(a.model_ids) && a.model_ids.length
             ? `จับคู่: ${a.model_ids.join(", ")}`
-            : "ยังไม่จับคู่กับโมเดลใด";
+            : "ยังไม่จับคู่กับโมเดลใด (missing / orphan)";
           sub.textContent = [
             auxKindLabel(a.type),
             fmtBytes(a.size_bytes),
@@ -1970,12 +2028,29 @@
           }
           const right = document.createElement("div");
           right.className = "hf-right";
-          if (a.selected) {
-            const pill = document.createElement("span");
-            pill.className = "pill good";
-            pill.textContent = "กำลังใช้";
-            pill.title = (a.selected_for || []).join(", ");
-            right.appendChild(pill);
+          if (mainModels.length) {
+            const pairSel = document.createElement("select");
+            pairSel.className = "input aux-select orphan-pair-select";
+            pairSel.title = "เลือกโมเดลหลักเพื่อจับคู่ companion นี้";
+            for (const m of mainModels) {
+              const o = document.createElement("option");
+              o.value = m.key || m.id;
+              o.textContent = m.display_name || m.key || m.id;
+              pairSel.appendChild(o);
+            }
+            const pairBtn = document.createElement("button");
+            pairBtn.type = "button";
+            pairBtn.className = "btn small";
+            pairBtn.textContent = "จับคู่";
+            pairBtn.title = "จับคู่ companion นี้กับโมเดลที่เลือก";
+            pairBtn.addEventListener("click", () => {
+              const target = (state.models || []).find((m) => (m.key || m.id) === pairSel.value);
+              if (!target) return;
+              saveModelAux(target, {
+                [a.type]: { path: a.path, enabled: true },
+              });
+            });
+            right.append(pairSel, pairBtn);
           }
           const del = document.createElement("button");
           del.type = "button";
@@ -2060,8 +2135,6 @@
       sub.className = "model-sub";
       const subBits = [m.key];
       if (m.strata_native) subBits.push("strata native");
-      if (m.sharded) subBits.push(`sharded ${m.shard_count || (m.shard_parts || []).length} parts`);
-      if (m.sharded && m.shard_complete === false) subBits.push("incomplete");
       if (m.backend === "strata") {
         subBits.push("Strata backend");
         subBits.push(`port ${m.strata_effective_port ?? m.strata_port ?? "—"}`);
@@ -2072,16 +2145,98 @@
       }
       sub.textContent = subBits.join(" · ");
       tdName.append(nm, sub);
-      if (m.sharded && m.shard_complete === false) {
-        const missing = (m.shard_missing || []).map((x) => baseName(x)).filter(Boolean);
-        const warn = document.createElement("div");
-        warn.className = "ctx error-text";
-        warn.textContent = `⚠ ชุดไฟล์ไม่ครบ — ขาด ${missing.length || "?"} ส่วน${missing.length ? `: ${missing.join(", ")}` : ""}`;
-        warn.title = (m.shard_missing || []).join("\n");
-        tdName.appendChild(warn);
+
+      // Collapsed card surface: only main model identity + small badges.
+      const badgeRow = document.createElement("div");
+      badgeRow.className = "model-badges";
+      for (const kind of AUX_KINDS) {
+        const st = modelAuxState(m, kind);
+        if (!st.present) continue;
+        const badge = document.createElement("span");
+        badge.className = `badge aux-badge ${st.on ? "on" : "off"}`;
+        badge.dataset.auxBadge = kind;
+        badge.textContent = auxBadgeLabel(kind, st.on);
+        badge.title = st.sel && st.sel.filename
+          ? `${auxKindLabel(kind)}: ${st.sel.filename} · ${st.on ? "ON" : "OFF"}`
+          : `${auxKindLabel(kind)} ${st.on ? "ON" : "OFF"}`;
+        badgeRow.appendChild(badge);
       }
-      const auxControls = renderModelAuxControls(m);
-      if (auxControls.childElementCount) tdName.appendChild(auxControls);
+      if (m.sharded || Number(m.shard_count) > 1) {
+        const partsCount = Number(m.shard_count) || (m.shard_parts || []).length || 1;
+        const pBadge = document.createElement("span");
+        pBadge.className = "badge parts-badge";
+        pBadge.dataset.partsBadge = String(partsCount);
+        pBadge.textContent = `${partsCount} Parts`;
+        badgeRow.appendChild(pBadge);
+      }
+      if (m.sharded && m.shard_complete === false) {
+        const inc = document.createElement("span");
+        inc.className = "badge warn";
+        inc.textContent = "incomplete";
+        badgeRow.appendChild(inc);
+      }
+      if (badgeRow.childElementCount) tdName.appendChild(badgeRow);
+
+      // Expanded details panel: companion toggles/version dropdowns and the
+      // hidden split-part list (name + size + per-part delete).
+      const shardParts = Array.isArray(m.shard_parts) ? m.shard_parts.filter(Boolean) : [];
+      const hasAuxControls = AUX_KINDS.some((kind) => modelAuxState(m, kind).present);
+      if (hasAuxControls || shardParts.length || (m.sharded && m.shard_complete === false)) {
+        const details = document.createElement("details");
+        details.className = "model-details";
+        const summary = document.createElement("summary");
+        const summaryBits = ["Companions"];
+        if (shardParts.length) summaryBits.push(`${shardParts.length} parts`);
+        summary.textContent = summaryBits.join(" · ");
+        details.appendChild(summary);
+        const detailsBody = document.createElement("div");
+        detailsBody.className = "model-details-body";
+        if (m.sharded && m.shard_complete === false) {
+          const missing = (m.shard_missing || []).map((x) => baseName(x)).filter(Boolean);
+          const warn = document.createElement("div");
+          warn.className = "ctx error-text";
+          warn.textContent = `⚠ ชุดไฟล์ไม่ครบ — ขาด ${missing.length || "?"} ส่วน${missing.length ? `: ${missing.join(", ")}` : ""}`;
+          warn.title = (m.shard_missing || []).join("\n");
+          detailsBody.appendChild(warn);
+        }
+        if (hasAuxControls) {
+          const auxControls = renderModelAuxControls(m);
+          if (auxControls.childElementCount) detailsBody.appendChild(auxControls);
+        }
+        if (shardParts.length) {
+          const partsBox = document.createElement("div");
+          partsBox.className = "shard-parts";
+          const partsHead = document.createElement("div");
+          partsHead.className = "shard-parts-head";
+          partsHead.textContent = "Split GGUF parts (ซ่อนไว้ — อ้างอิง/ลบแต่ละส่วน)";
+          partsBox.appendChild(partsHead);
+          for (const part of shardParts) {
+            const partName = part.name || baseName(part.path || part.link_path || "");
+            const prow = document.createElement("div");
+            prow.className = "shard-part-row";
+            prow.dataset.part = partName;
+            const pname = document.createElement("span");
+            pname.className = "shard-part-name mono";
+            pname.textContent = partName;
+            pname.title = part.path || part.link_path || partName;
+            const psize = document.createElement("span");
+            psize.className = "shard-part-size mono";
+            psize.textContent = part.exists === false ? "missing" : fmtBytes(Number(part.size_bytes) || 0);
+            const pdel = document.createElement("button");
+            pdel.type = "button";
+            pdel.className = "btn danger-ghost small";
+            pdel.textContent = "ลบส่วน";
+            pdel.title = `ลบ ${partName} ออกจากดิสก์`;
+            pdel.disabled = part.exists === false;
+            pdel.addEventListener("click", () => deleteModelPart(m, part));
+            prow.append(pname, psize, pdel);
+            partsBox.appendChild(prow);
+          }
+          detailsBody.appendChild(partsBox);
+        }
+        details.appendChild(detailsBody);
+        tdName.appendChild(details);
+      }
 
       const tdType = document.createElement("td");
       const tp = document.createElement("span");
@@ -2104,15 +2259,6 @@
       } else {
         tdSize.textContent = fmtBytes(m.size_bytes);
       }
-      if (m.sharded) {
-        const shardInfo = document.createElement("div");
-        shardInfo.className = "ctx";
-        shardInfo.textContent = `${m.shard_count || 1} ส่วน · ${m.shard_complete === false ? "ยังไม่ครบ" : "ครบ"}`;
-        const parts = (m.shard_parts || []).map((p) => (p && (p.name || p.path)) || "").filter(Boolean);
-        if (parts.length) shardInfo.title = parts.join("\n");
-        tdSize.appendChild(shardInfo);
-      }
-
       const tdCtx = document.createElement("td");
       tdCtx.className = "ctx";
       const effCtx = m.context_length ?? m.default_context_length ?? m.max_context_length;
@@ -2324,6 +2470,23 @@
       loadPresets();
     } catch (e) {
       toast(`ลบโมเดลไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function deleteModelPart(m, part) {
+    if (!m || !part) return;
+    const label = part.name || baseName(part.path || part.link_path || "");
+    const size = fmtBytes(Number(part.size_bytes) || 0);
+    if (!confirm(`ลบส่วน GGUF “${label}” (${size}) ออกจากดิสก์ถาวร?\n\nไม่สามารถกู้คืนได้`)) return;
+    try {
+      const res = await api("/api/models/delete", {
+        method: "POST",
+        body: JSON.stringify({ model: m.key, part: part.name || part.path, confirm: true }),
+      });
+      toast(`ลบส่วน ${label} แล้ว · คืนพื้นที่ ${fmtBytes(res.freed_bytes || 0)}`);
+      await Promise.all([refreshModels(), refreshStatus()]);
+    } catch (e) {
+      toast(`ลบส่วน GGUF ไม่สำเร็จ: ${e.message}`, true);
     }
   }
 

@@ -2200,15 +2200,32 @@ body.chat-active #tab-chat.active {
 #strataInstallLog { max-height: 180px; }
 .confirm-card .confirm-detail { white-space: pre-line; }
 
-/* ---------- sharded GGUF / PLE-MTP companion controls ---------- */
-.aux-controls { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+/* ---------- sharded GGUF / Draft-Vision-PLE-MTP companion controls ---------- */
+.model-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.aux-badge { font-size: 9.5px; padding: 2px 6px; line-height: 1.3; }
+.aux-badge.on { color: #86efac; background: rgba(52, 211, 153, .12); border-color: rgba(52, 211, 153, .28); }
+.aux-badge.off { color: var(--muted); background: rgba(255, 255, 255, .04); border-color: var(--line); }
+.parts-badge { color: #c4b5fd; background: rgba(139, 92, 246, .12); border-color: rgba(139, 92, 246, .28); }
+.model-details { margin-top: 6px; }
+.model-details > summary { cursor: pointer; font-size: 10.5px; color: var(--muted); user-select: none; outline: none; }
+.model-details > summary:hover { color: var(--accent); }
+.model-details-body { margin-top: 6px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px; background: rgba(0, 0, 0, .16); display: grid; gap: 7px; max-width: 560px; }
+.aux-controls { display: flex; flex-direction: column; gap: 5px; }
 .aux-control { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.aux-kind { font-family: var(--mono); font-size: 10px; font-weight: 700; color: var(--accent); min-width: 30px; }
+.aux-kind { font-family: var(--mono); font-size: 10px; font-weight: 700; color: var(--accent); min-width: 42px; }
 .aux-select { max-width: 260px; padding: 3px 7px; font-size: 11px; min-height: 26px; height: auto; }
 .aux-toggle { font-size: 10.5px; gap: 4px; white-space: nowrap; }
+.aux-flag-note { font-size: 9.5px; color: var(--muted-2); }
 .aux-warn { flex-basis: 100%; color: var(--warn); font-size: 10.5px; line-height: 1.35; }
+.shard-parts { display: grid; gap: 4px; border-top: 1px solid var(--line); padding-top: 6px; }
+.shard-parts-head { font-size: 10px; color: var(--muted); }
+.shard-part-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 10.5px; }
+.shard-part-name { flex: 1 1 auto; min-width: 140px; overflow-wrap: anywhere; }
+.shard-part-size { color: var(--muted); white-space: nowrap; }
 .aux-list { display: grid; gap: 7px; }
 .aux-list .hf-file { align-items: center; }
+.hf-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.orphan-pair-select { max-width: 190px; }
 #auxPanel, #strataFilesPanel { margin-top: 14px; }
 
 /* ---------- .strata prepare progress/log ---------- */

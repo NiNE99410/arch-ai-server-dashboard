@@ -1095,5 +1095,402 @@ class StrataPrepareIntegrationTests(unittest.TestCase):
             self.assertIn(marker, install_root)
 
 
+class CompanionAndVramTests(unittest.TestCase):
+    def _companion_fixture(self, tmp: str):
+        root = Path(tmp) / "models"
+        make_gguf(root / "acme/Qwen-Model-Q4_K_M-00001-of-00002.gguf", 100)
+        make_gguf(root / "acme/Qwen-Model-Q4_K_M-00002-of-00002.gguf", 200)
+        make_gguf(root / "acme/draft-Qwen-Model-F32.gguf", 10)
+        make_gguf(root / "acme/draft-Qwen-Model-F16.gguf", 11)
+        make_gguf(root / "acme/draft-Qwen-Model-BF16.gguf", 12)
+        make_gguf(root / "acme/draft-Qwen-Model-Old-BF16.gguf", 13)
+        make_gguf(root / "acme/dspark-Qwen-Model-v2-F16.gguf", 14)
+        make_gguf(root / "acme/mtp-Qwen-Model-Q4_K_M.gguf", 15)
+        make_gguf(root / "acme/mmproj-Qwen-Model-BF16.gguf", 20)
+        make_gguf(root / "acme/mmproj-Qwen-Model-Old-BF16.gguf", 21)
+        make_gguf(root / "acme/mmproj-Other-F16.gguf", 22)
+        make_gguf(root / "acme/eagle-Other-Q4_K_M.gguf", 23)
+        runtime = Path(tmp) / "llama-server"
+        runtime.write_text("#!/bin/sh\necho \"  -md PATH  --ngld N  --mmproj PATH\"\n")
+        runtime.chmod(0o755)
+        return root, runtime
+
+    def test_split_name_quant_and_total_size_strip_shard_suffix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, runtime = self._companion_fixture(tmp)
+            models, _skipped, _aux = SCANNER.scan_models(
+                str(root), str(runtime), None, return_extra=True
+            )
+            main = {m["id"]: m for m in models}["qwen-model"]
+            self.assertEqual(main["quant"], "Q4_K_M")
+            self.assertEqual(main["quantization"]["name"], "Q4_K_M")
+            self.assertTrue(main["display_name"].startswith("Qwen-Model"))
+            self.assertNotIn("00001", main["display_name"])
+            self.assertNotIn("of-00002", main["display_name"])
+            self.assertNotIn("00001", main["quant"])
+            self.assertEqual(main["size_bytes"], 300)
+            self.assertTrue(main["sharded"])
+            self.assertEqual(main["shard_count"], 2)
+            self.assertEqual(
+                [p["name"] for p in main["shard_parts"]],
+                [
+                    "Qwen-Model-Q4_K_M-00001-of-00002.gguf",
+                    "Qwen-Model-Q4_K_M-00002-of-00002.gguf",
+                ],
+            )
+            self.assertTrue(all("parts" not in a and not a["is_symlink"] for a in main["shard_parts"]))
+            # Only the main model is a standalone card; all companions hidden.
+            self.assertEqual([m["id"] for m in models], ["qwen-model"])
+
+    def test_companion_detection_ranking_old_exclusion_and_orphans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, runtime = self._companion_fixture(tmp)
+            models, _skipped, aux = SCANNER.scan_models(
+                str(root), str(runtime), None, return_extra=True
+            )
+            main = {m["id"]: m for m in models}["qwen-model"]
+            draft_names = [a["filename"] for a in main["auxiliary"]["draft"]]
+            self.assertIn("draft-Qwen-Model-BF16.gguf", draft_names)
+            self.assertIn("draft-Qwen-Model-F16.gguf", draft_names)
+            self.assertIn("draft-Qwen-Model-F32.gguf", draft_names)
+            self.assertIn("dspark-Qwen-Model-v2-F16.gguf", draft_names)
+            self.assertIn("mtp-Qwen-Model-Q4_K_M.gguf", draft_names)
+            self.assertIn("draft-Qwen-Model-Old-BF16.gguf", draft_names)
+            # BF16 > F16 > F32; Old is never the automatic default.
+            self.assertEqual(draft_names[0], "draft-Qwen-Model-BF16.gguf")
+            self.assertLess(draft_names.index("draft-Qwen-Model-BF16.gguf"), draft_names.index("draft-Qwen-Model-F16.gguf"))
+            self.assertLess(draft_names.index("draft-Qwen-Model-F16.gguf"), draft_names.index("draft-Qwen-Model-F32.gguf"))
+            self.assertEqual(
+                main["aux_selected"]["draft"]["filename"],
+                "draft-Qwen-Model-BF16.gguf",
+            )
+            self.assertTrue(main["aux_selected"]["draft"]["enabled"])
+            # Versioned companion is matched to base model via prefix and
+            # ranked by newest/most detailed metadata.
+            self.assertGreater(
+                SCANNER.aux_preference_key(
+                    {"filename": "dspark-Qwen-Model-v2-F16.gguf", "mtime": 1}
+                ),
+                SCANNER.aux_preference_key(
+                    {"filename": "draft-Qwen-Model-F16.gguf", "mtime": 1}
+                ),
+            )
+            # Old marker is detected and excluded from the automatic pick.
+            self.assertTrue(SCANNER.aux_file_old("draft-Qwen-Model-Old-BF16.gguf"))
+            self.assertNotEqual(
+                main["aux_selected"]["draft"]["filename"],
+                "draft-Qwen-Model-Old-BF16.gguf",
+            )
+            vision_names = [a["filename"] for a in main["auxiliary"]["vision"]]
+            self.assertEqual(vision_names[0], "mmproj-Qwen-Model-BF16.gguf")
+            self.assertEqual(
+                main["aux_selected"]["vision"]["filename"],
+                "mmproj-Qwen-Model-BF16.gguf",
+            )
+            # Unmatched companions are orphaned and hidden from model cards.
+            orphans = {a["filename"] for a in aux if not a.get("model_ids")}
+            self.assertIn("mmproj-Other-F16.gguf", orphans)
+            self.assertIn("eagle-Other-Q4_K_M.gguf", orphans)
+            self.assertTrue(all(a["orphan"] == (not a["model_ids"]) for a in aux))
+            # Default flags: first shard only for -m and draft/vision companions.
+            self.assertIn("-md ", main["flags"])
+            self.assertIn("-ngld 99", main["flags"])
+            self.assertIn("--mmproj ", main["flags"])
+            self.assertIn(str(root / "acme/draft-Qwen-Model-BF16.gguf"), main["flags"])
+            self.assertIn(str(root / "acme/mmproj-Qwen-Model-BF16.gguf"), main["flags"])
+            self.assertEqual(main["aux_flags_applied"]["draft"]["flag"], "-md")
+            self.assertEqual(main["aux_flags_applied"]["vision"]["flag"], "--mmproj")
+            yaml_text = SCANNER.render_yaml(models, str(Path(tmp) / "models.json"), str(root))
+            self.assertIn("Qwen-Model-Q4_K_M-00001-of-00002.gguf", yaml_text)
+            self.assertIn("-md ", yaml_text)
+            self.assertIn("-ngld 99", yaml_text)
+            self.assertIn("--mmproj ", yaml_text)
+
+    def test_companion_toggles_remove_flags_and_manual_pair_orphan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, runtime = self._companion_fixture(tmp)
+            overrides = Path(tmp) / "model-configs"
+            overrides.mkdir()
+            cfg = overrides / "qwen-model.json"
+            orphan_vision = str(root / "acme/mmproj-Other-F16.gguf")
+            cfg.write_text(json.dumps({
+                "aux": {
+                    "draft": {"path": "", "enabled": False},
+                    "vision": {"path": orphan_vision, "enabled": True},
+                }
+            }))
+            models, _skipped, _aux = SCANNER.scan_models(
+                str(root), str(runtime), str(overrides), return_extra=True
+            )
+            main = {m["id"]: m for m in models}["qwen-model"]
+            self.assertFalse(main["aux_selected"]["draft"]["enabled"])
+            self.assertNotIn("-md ", main["flags"])
+            self.assertNotIn("-ngld", main["flags"])
+            self.assertTrue(main["aux_selected"]["vision"]["auto"] is False)
+            self.assertTrue(main["aux_selected"]["vision"]["enabled"])
+            self.assertEqual(main["aux_selected"]["vision"]["path"], orphan_vision)
+            self.assertIn(orphan_vision, main["flags"])
+            self.assertIn("--mmproj ", main["flags"])
+
+            # Turn draft ON with a specific version; turn vision OFF.
+            draft_f16 = str(root / "acme/draft-Qwen-Model-F16.gguf")
+            cfg.write_text(json.dumps({
+                "aux": {
+                    "draft": {"path": draft_f16, "enabled": True},
+                    "vision": {"path": "", "enabled": False},
+                }
+            }))
+            models2, _s2, _a2 = SCANNER.scan_models(
+                str(root), str(runtime), str(overrides), return_extra=True
+            )
+            main2 = {m["id"]: m for m in models2}["qwen-model"]
+            self.assertIn(draft_f16, main2["flags"])
+            self.assertIn("-ngld 99", main2["flags"])
+            self.assertNotIn("--mmproj", main2["flags"])
+
+    def test_companion_rules_are_configurable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            make_gguf(root / "acme/Main-Q4_K_M.gguf", 100)
+            make_gguf(root / "acme/customspeed-Main-BF16.gguf", 10)
+            runtime = Path(tmp) / "llama-server"
+            runtime.write_text("#!/bin/sh\necho \"\"\n")
+            runtime.chmod(0o755)
+            saved = (
+                SCANNER.DRAFT_PREFIXES,
+                SCANNER.DRAFT_KEYWORDS,
+                SCANNER.VISION_KEYWORDS,
+                SCANNER.OLD_MARKERS,
+            )
+            try:
+                SCANNER.configure_companion_rules(
+                    draft_prefixes="customspeed-", draft_keywords="", vision_keywords=""
+                )
+                models, _sk, aux = SCANNER.scan_models(
+                    str(root), str(runtime), None, return_extra=True
+                )
+                self.assertEqual([m["id"] for m in models], ["main"])
+                self.assertTrue(any(a["filename"].startswith("customspeed-") for a in aux))
+                main = models[0]
+                self.assertTrue(main["aux_selected"]["draft"]["enabled"])
+            finally:
+                SCANNER.configure_companion_rules(
+                    draft_prefixes=saved[0],
+                    draft_keywords=saved[1],
+                    vision_keywords=saved[2],
+                    old_markers=saved[3],
+                )
+
+    def test_memory_planner_uses_total_size_aux_overhead_and_ram_helper(self):
+        gib = 1024 ** 3
+        small = SCANNER.plan_memory_offload(
+            7 * gib, params_b=7, block_count=32, architecture="llama", context=8192
+        )
+        self.assertEqual(small["gpu_layers"], 99)
+        self.assertIsNone(small["n_cpu_moe"])
+
+        dense = SCANNER.plan_memory_offload(
+            15 * gib,
+            params_b=14,
+            block_count=40,
+            architecture="llama",
+            context=12288,
+            aux_overhead_gib=1.2,
+        )
+        self.assertFalse(dense["moe"])
+        self.assertTrue(dense["offloaded"])
+        self.assertLess(dense["gpu_layers"], 40)
+        self.assertGreaterEqual(dense["gpu_layers"], 0)
+        self.assertEqual(dense["aux_overhead_gib"], 1.2)
+
+        dense_no_aux = SCANNER.plan_memory_offload(
+            15 * gib,
+            params_b=14,
+            block_count=40,
+            architecture="llama",
+            context=12288,
+            aux_overhead_gib=0.0,
+        )
+        self.assertLess(dense["gpu_layers"], dense_no_aux["gpu_layers"])
+
+        moe = SCANNER.plan_memory_offload(
+            17 * gib,
+            params_b=30,
+            block_count=48,
+            expert_count=64,
+            architecture="qwen3moe",
+            context=12288,
+            aux_overhead_gib=0.6,
+        )
+        self.assertTrue(moe["moe"])
+        self.assertTrue(moe["offloaded"])
+        self.assertEqual(moe["n_cpu_moe"], 48)
+        self.assertEqual(moe["mode"], "cpu-moe")
+        self.assertEqual(moe["gpu_layers"], 99)
+
+    def test_server_aux_validation_persistence_and_vram_overhead(self):
+        old_dir = SERVER.MODEL_CONFIG_DIR
+        with tempfile.TemporaryDirectory() as tmp:
+            SERVER.MODEL_CONFIG_DIR = tmp
+            try:
+                SERVER.write_model_aux_config(
+                    "m1",
+                    {
+                        "draft": {"path": "/tmp/d/draft.gguf", "enabled": True},
+                        "vision": {"path": "/tmp/v/mmproj.gguf", "enabled": False},
+                    },
+                )
+                cfg, _ = SERVER.read_model_config("m1")
+                self.assertTrue(cfg["aux"]["draft"]["enabled"])
+                self.assertFalse(cfg["aux"]["vision"]["enabled"])
+                with self.assertRaises(ValueError):
+                    SERVER._clean_model_aux_payload({"eagle": {"path": "a.gguf"}})
+                with self.assertRaises(ValueError):
+                    SERVER._clean_model_aux_payload({"vision": {"path": "a.bin"}})
+                cleaned = SERVER._clean_model_aux_payload({"vision": "x/mmproj.gguf"})
+                self.assertEqual(cleaned["vision"], {"path": "x/mmproj.gguf", "enabled": True})
+            finally:
+                SERVER.MODEL_CONFIG_DIR = old_dir
+
+        fifo = SERVER.gpu_info
+        ram = SERVER._system_ram_gib
+        reg = SERVER.registry_model
+        SERVER.gpu_info = lambda: [{"mem_total": 12 * 1024, "mem_free": 12 * 1024}]
+        SERVER._system_ram_gib = lambda: 16.0
+        base = {
+            "id": "m",
+            "size_bytes": int(15 * (1024 ** 3)),
+            "block_count": 40,
+            "params_b": 14,
+            "params_string": "14B",
+            "quantization": {"name": "Q4_K_M"},
+            "architecture": "llama",
+            "expert_count": 0,
+            "max_context_length": 32768,
+            "context_length": 12288,
+            "default_context_length": 12288,
+            "flags": "",
+            "aux_selected": {},
+        }
+        SERVER.registry_model = lambda key: base
+        try:
+            load = {
+                "context_length": 12288,
+                "gpu_layers": 99,
+                "flash_attention": "on",
+                "cache_type_k": "q8_0",
+                "cache_type_v": "q8_0",
+            }
+            none = SERVER.estimate_model_vram("m", 12288, load)
+            base["aux_selected"] = {
+                "draft": {"enabled": True, "path": "/tmp/draft.gguf"},
+                "vision": {"enabled": True, "path": "/tmp/mmproj.gguf"},
+            }
+            both = SERVER.estimate_model_vram("m", 12288, load)
+            self.assertFalse(none["draft_enabled"])
+            self.assertEqual(none["aux_overhead_gib"], 0.0)
+            self.assertTrue(both["draft_enabled"])
+            self.assertTrue(both["vision_enabled"])
+            self.assertEqual(both["aux_overhead_gib"], 1.2)
+            self.assertAlmostEqual(both["vram_gib"] - none["vram_gib"], 1.2, places=2)
+            self.assertEqual(both["vram_budget_gib"], 12.0)
+            self.assertEqual(both["ram_budget_gib"], 16.0)
+        finally:
+            SERVER.gpu_info = fifo
+            SERVER._system_ram_gib = ram
+            SERVER.registry_model = reg
+
+    def test_delete_single_shard_part_only_removes_that_part(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            p1 = root / "acme/model-00001-of-00002.gguf"
+            p2 = root / "acme/model-00002-of-00002.gguf"
+            make_gguf(p1, 100)
+            make_gguf(p2, 200)
+            entry = {
+                "id": "model",
+                "path": str(p1),
+                "link_path": str(p1),
+                "sharded": True,
+                "shard_parts": [
+                    {"part": 1, "name": p1.name, "path": str(p1), "link_path": str(p1), "exists": True},
+                    {"part": 2, "name": p2.name, "path": str(p2), "link_path": str(p2), "exists": True},
+                ],
+            }
+            saved = (
+                SERVER.MODEL_ROOTS,
+                SERVER.registry_model,
+                SERVER.resync_llama_swap,
+                SERVER.llama_running,
+            )
+            SERVER.MODEL_ROOTS = [str(root)]
+            SERVER.registry_model = lambda key: entry if key == "model" else None
+            SERVER.resync_llama_swap = lambda reason="": {"ok": True, "reason": reason}
+            SERVER.llama_running = lambda timeout=5.0: (200, [], {})
+            try:
+                res = SERVER.delete_model("model", part=p2.name)
+                with self.assertRaises(ValueError):
+                    SERVER.delete_model("model", part="nope.gguf")
+            finally:
+                (
+                    SERVER.MODEL_ROOTS,
+                    SERVER.registry_model,
+                    SERVER.resync_llama_swap,
+                    SERVER.llama_running,
+                ) = saved
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["parts_removed"], 1)
+            self.assertEqual(res["freed_bytes"], 200)
+            self.assertEqual(res["part"], p2.name)
+            self.assertTrue(p1.exists())
+            self.assertFalse(p2.exists())
+
+
+class FrontendCompanionUiTests(unittest.TestCase):
+    def test_card_badges_details_orphan_pairing_and_part_delete_markers(self):
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text()
+        html = (ROOT / "dashboard" / "static" / "index.html").read_text()
+        css = (ROOT / "dashboard" / "static" / "style.css").read_text()
+        server_src = (ROOT / "dashboard" / "server.py").read_text()
+        scan_src = (ROOT / "llama-swap-scan.py").read_text()
+        for marker in (
+            "Draft (ON)",
+            "Draft (OFF)",
+            "Vision (ON)",
+            "Vision (OFF)",
+            "model-badges",
+            "aux-badge",
+            "parts-badge",
+            "model-details",
+            "shard-parts",
+            "deleteModelPart",
+            "renderModelAuxControls",
+            "orphan-pair-select",
+            "saveModelAux",
+            "/api/model-settings",
+            "auxChoicesFor",
+            "aux-flag-note",
+            "-ngld 99",
+        ):
+            self.assertIn(marker, app)
+        for marker in (
+            ".model-badges",
+            ".model-details",
+            ".shard-part-row",
+            ".aux-badge.on",
+            ".orphan-pair-select",
+        ):
+            self.assertIn(marker, css)
+        self.assertIn("Missing / Orphan Companions", html)
+        self.assertIn("Draft/Vision/PLE/MTP", html)
+        self.assertIn("def delete_auxiliary_file", server_src)
+        self.assertIn('"/api/models/delete-part"', server_src)
+        self.assertIn("AUX_VRAM_OVERHEAD_GIB = 0.6", server_src)
+        self.assertIn("plan_memory_offload", server_src)
+        self.assertIn("DRAFT_PREFIXES", scan_src)
+        self.assertIn("-ngld 99", scan_src)
+        self.assertIn("--mmproj", scan_src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
