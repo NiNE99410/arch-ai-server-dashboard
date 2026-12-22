@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="th">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -9,16 +9,12 @@
       try {
         var t = localStorage.getItem("lmstudio.theme");
         // The "industrial" theme was removed — fall back to the original default.
-        if (t === "industrial") {
-          t = "minimal";
-          localStorage.setItem("lmstudio.theme", t);
-        }
-        if (t !== "classic") t = "minimal";
+        var legacy = { "deepseek": "sky", "deepseek-light": "sky-light" }; if (legacy[t]) { t = legacy[t]; localStorage.setItem("lmstudio.theme", t); } if (["sky", "sky-light", "minimal", "classic"].indexOf(t) < 0) t = "sky";
         document.documentElement.setAttribute("data-theme", t);
-        var lang = localStorage.getItem("lmstudio.lang") === "en" ? "en" : "th";
+        var lang = localStorage.getItem("lmstudio.lang") === "th" ? "th" : "en";
         document.documentElement.setAttribute("lang", lang);
       } catch (e) {
-        document.documentElement.setAttribute("data-theme", "minimal");
+        document.documentElement.setAttribute("data-theme", "sky");
       }
     })();
   </script>
@@ -492,7 +488,7 @@
     }
   };
   function initialLang() {
-    try { return localStorage.getItem("lmstudio.lang") === "en" ? "en" : "th"; }
+    try { return localStorage.getItem("lmstudio.lang") === "th" ? "th" : "en"; }
     catch (e) { return document.documentElement.getAttribute("lang") === "en" ? "en" : "th"; }
   }
   var lang = initialLang();

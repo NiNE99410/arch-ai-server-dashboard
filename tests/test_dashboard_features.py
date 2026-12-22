@@ -41,6 +41,32 @@ def make_gguf(path: Path, size: int = 64) -> None:
             f.write(b"\0" * (size - 24))
 
 
+def make_gguf_with_metadata(path: Path, kv_items, pad_bytes: int = 0) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def rstr(text):
+        raw = str(text).encode("utf-8")
+        return struct.pack("<Q", len(raw)) + raw
+
+    type_fmt = {4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
+    out = bytearray(
+        b"GGUF"
+        + struct.pack("<I", 3)
+        + struct.pack("<Q", 0)
+        + struct.pack("<Q", len(kv_items))
+    )
+    for key, typ, value in kv_items:
+        out += rstr(key)
+        out += struct.pack("<I", typ)
+        if typ == 8:
+            out += rstr(value)
+        else:
+            out += struct.pack(type_fmt[typ], value)
+    if pad_bytes:
+        out += b"\0" * pad_bytes
+    path.write_bytes(bytes(out))
+
+
 class UrlNormalizationTests(unittest.TestCase):
     def test_hf_blob_url_normalized_to_resolve(self):
         self.assertEqual(
@@ -1446,6 +1472,270 @@ class CompanionAndVramTests(unittest.TestCase):
             self.assertFalse(p2.exists())
 
 
+class VramEstimateAccuracyTests(unittest.TestCase):
+    def test_estimate_reads_gguf_kv_geometry_and_live_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            path = root / "Qwen3-8B-Q4_K_M.gguf"
+            make_gguf_with_metadata(
+                path,
+                [
+                    ("general.architecture", 8, "llama"),
+                    ("llama.block_count", 4, 32),
+                    ("llama.embedding_length", 4, 4096),
+                    ("llama.attention.head_count", 4, 32),
+                    ("llama.attention.head_count_kv", 4, 8),
+                    ("llama.attention.key_length", 4, 128),
+                    ("llama.attention.value_length", 4, 128),
+                    ("llama.expert_count", 4, 0),
+                ],
+                pad_bytes=1024,
+            )
+            base = {
+                "id": "m",
+                "path": str(path),
+                "size_bytes": path.stat().st_size,
+                "params_b": 8,
+                "params_string": "8B",
+                "architecture": "llama",
+                "block_count": 32,
+                "expert_count": 0,
+                "max_context_length": 32768,
+                "context_length": 16384,
+                "default_context_length": 16384,
+                "aux_selected": {},
+                "quantization": {"name": "Q4_K_M"},
+            }
+            old_reg = SERVER.registry_model
+            old_gpu = SERVER.gpu_info
+            old_ram = SERVER._system_ram_gib
+            old_avail = SERVER._system_ram_available_gib
+            SERVER.registry_model = lambda key: base
+            SERVER.gpu_info = lambda: [{"mem_total": 12288, "mem_free": 11264}]
+            SERVER._system_ram_gib = lambda: 16.0
+            SERVER._system_ram_available_gib = lambda: 12.0
+            try:
+                load = {
+                    "context_length": 12288,
+                    "gpu_layers": 99,
+                    "flash_attention": "on",
+                    "cache_type_k": "q8_0",
+                    "cache_type_v": "q8_0",
+                    "extra_flags": "",
+                }
+                est = SERVER.estimate_model_vram("m", 12288, load)
+                self.assertEqual(est["kv_source"], "gguf")
+                self.assertEqual(est["kv_layers"], 32)
+                self.assertEqual(est["kv_heads"], 8)
+                self.assertEqual(est["kv_head_dim"], 128)
+                self.assertEqual(est["kv_bytes_per_token"], 69632)
+                expected_kv = round(69632 * 12288 / (1024 ** 3), 2)
+                self.assertAlmostEqual(est["kv_gib"], expected_kv, places=2)
+                # The previous flat heuristic was ~1.6 GiB at 12K context.
+                self.assertLess(est["kv_gib"], 1.2)
+                self.assertEqual(est["gpu_total_gib"], 12.0)
+                self.assertEqual(est["gpu_free_gib"], 11.0)
+                self.assertAlmostEqual(est["vram_usable_gib"], 10.4, places=2)
+                self.assertEqual(est["system_ram_available_gib"], 12.0)
+                self.assertAlmostEqual(est["ram_usable_gib"], 11.4, places=2)
+                # Older registry entries do not carry the new metadata fields;
+                # the estimator should read them live from the GGUF header.
+                stripped = {
+                    k: v
+                    for k, v in base.items()
+                    if k not in ("block_count", "expert_count")
+                }
+                meta = SERVER._estimate_meta_for_reg(stripped)
+                self.assertEqual(meta.get("block_count"), 32)
+                self.assertEqual(meta.get("head_count_kv"), 8)
+                self.assertEqual(meta.get("key_length"), 128)
+                est2 = SERVER.estimate_model_vram(
+                    "m", 16384, {**load, "context_length": 16384}
+                )
+                self.assertEqual(est2["kv_source"], "gguf")
+                self.assertEqual(est2["kv_layers"], 32)
+                raw_meta = SCANNER.read_gguf_metadata(str(path))
+                self.assertEqual(raw_meta["llama.attention.head_count_kv"], 8)
+                scanned, _skipped, _aux = SCANNER.scan_models(
+                    str(root), str(Path(tmp) / "llama-server"), None, return_extra=True
+                )
+                # LLM model is discovered with the new metadata fields stored.
+                self.assertEqual(len(scanned), 1)
+                self.assertEqual(scanned[0]["block_count"], 32)
+                self.assertEqual(scanned[0]["embedding_length"], 4096)
+                self.assertEqual(scanned[0]["head_count"], 32)
+                self.assertEqual(scanned[0]["head_count_kv"], 8)
+                self.assertEqual(scanned[0]["key_length"], 128)
+                self.assertEqual(scanned[0]["value_length"], 128)
+            finally:
+                SERVER.registry_model = old_reg
+                SERVER.gpu_info = old_gpu
+                SERVER._system_ram_gib = old_ram
+                SERVER._system_ram_available_gib = old_avail
+
+    def test_hardware_free_memory_is_fresh_and_respects_reserve(self):
+        old_reg = SERVER.registry_model
+        old_gpu = SERVER.gpu_info
+        old_ram = SERVER._system_ram_gib
+        old_avail = SERVER._system_ram_available_gib
+        state = {"free": 11264, "avail": 14.0}
+        base = {
+            "id": "fresh-model",
+            "size_bytes": int(5 * (1024 ** 3)),
+            "params_b": 8,
+            "params_string": "8B",
+            "architecture": "llama",
+            "block_count": 32,
+            "expert_count": 0,
+            "max_context_length": 32768,
+            "context_length": 16384,
+            "aux_selected": {},
+            "quantization": {"name": "Q4_K_M"},
+        }
+        SERVER.registry_model = lambda key: base
+        SERVER.gpu_info = lambda: [
+            {"mem_total": 12288, "mem_free": state["free"]}
+        ]
+        SERVER._system_ram_gib = lambda: 16.0
+        SERVER._system_ram_available_gib = lambda: state["avail"]
+        try:
+            load = {
+                "context_length": 8192,
+                "gpu_layers": 99,
+                "flash_attention": "on",
+                "cache_type_k": "q8_0",
+                "cache_type_v": "q8_0",
+                "extra_flags": "",
+            }
+            first = SERVER.estimate_model_vram("fresh-model", 8192, load)
+            self.assertEqual(first["gpu_free_gib"], 11.0)
+            self.assertAlmostEqual(first["vram_usable_gib"], 10.4, places=2)
+            self.assertTrue(first["fits_vram"])
+            # Same model + same params should reuse cached model math, but
+            # hardware free/available memory must be re-read every request.
+            state["free"] = 2048
+            state["avail"] = 4.0
+            second = SERVER.estimate_model_vram("fresh-model", 8192, load)
+            self.assertEqual(second["vram_gib"], first["vram_gib"])
+            self.assertEqual(second["gpu_free_gib"], 2.0)
+            self.assertAlmostEqual(second["vram_usable_gib"], 1.4, places=2)
+            self.assertFalse(second["fits_vram"])
+            self.assertEqual(second["system_ram_available_gib"], 4.0)
+            self.assertAlmostEqual(second["ram_usable_gib"], 3.4, places=2)
+            self.assertLess(second["vram_headroom_gib"], 0)
+        finally:
+            SERVER.registry_model = old_reg
+            SERVER.gpu_info = old_gpu
+            SERVER._system_ram_gib = old_ram
+            SERVER._system_ram_available_gib = old_avail
+
+    def test_moe_cpu_offload_fraction_scales_with_layers(self):
+        old_reg = SERVER.registry_model
+        old_gpu = SERVER.gpu_info
+        old_ram = SERVER._system_ram_gib
+        old_avail = SERVER._system_ram_available_gib
+        base = {
+            "id": "moe-model",
+            "size_bytes": int(17 * (1024 ** 3)),
+            "params_b": 30,
+            "params_string": "30B-A3B",
+            "architecture": "qwen3moe",
+            "block_count": 48,
+            "expert_count": 64,
+            "expert_used_count": 8,
+            "max_context_length": 32768,
+            "context_length": 12288,
+            "aux_selected": {},
+            "quantization": {"name": "Q4_K_M"},
+        }
+        SERVER.registry_model = lambda key: base
+        SERVER.gpu_info = lambda: [{"mem_total": 12288, "mem_free": 12288}]
+        SERVER._system_ram_gib = lambda: 32.0
+        SERVER._system_ram_available_gib = lambda: 24.0
+        try:
+            common = {
+                "context_length": 8192,
+                "gpu_layers": 99,
+                "flash_attention": "on",
+                "cache_type_k": "q8_0",
+                "cache_type_v": "q8_0",
+                "extra_flags": "",
+            }
+            full = SERVER.estimate_model_vram(
+                "moe-model", 8192, {**common, "n_cpu_moe": 48}
+            )
+            half = SERVER.estimate_model_vram(
+                "moe-model", 8192, {**common, "n_cpu_moe": 24}
+            )
+            self.assertEqual(full["moe_cpu_layers"], 48)
+            self.assertAlmostEqual(full["moe_expert_fraction"], 0.8, places=2)
+            self.assertEqual(half["moe_cpu_layers"], 24)
+            self.assertAlmostEqual(half["moe_expert_fraction"], 0.4, places=2)
+            self.assertLess(half["ram_gib"], full["ram_gib"])
+            self.assertGreater(half["weights_vram_gib"], full["weights_vram_gib"])
+            flag_full = SERVER.estimate_model_vram(
+                "moe-model",
+                8192,
+                {**common, "n_cpu_moe": 0, "extra_flags": "--cpu-moe"},
+            )
+            self.assertEqual(flag_full["moe_cpu_layers"], 48)
+            self.assertAlmostEqual(flag_full["moe_expert_fraction"], 0.8, places=2)
+            self.assertEqual(flag_full["moe_offload_reasons"], ["--cpu-moe"])
+        finally:
+            SERVER.registry_model = old_reg
+            SERVER.gpu_info = old_gpu
+            SERVER._system_ram_gib = old_ram
+            SERVER._system_ram_available_gib = old_avail
+
+    def test_companion_overhead_uses_actual_file_size_when_available(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            draft = Path(tmp) / "draft-model.gguf"
+            make_gguf(draft, 2048)
+            old_reg = SERVER.registry_model
+            old_gpu = SERVER.gpu_info
+            old_ram = SERVER._system_ram_gib
+            old_avail = SERVER._system_ram_available_gib
+            base = {
+                "id": "draft-owned",
+                "size_bytes": int(4 * (1024 ** 3)),
+                "params_b": 7,
+                "architecture": "llama",
+                "block_count": 32,
+                "expert_count": 0,
+                "context_length": 8192,
+                "aux_selected": {
+                    "draft": {"enabled": True, "path": str(draft)},
+                    "vision": {"enabled": False, "path": ""},
+                },
+                "quantization": {"name": "Q4_K_M"},
+            }
+            SERVER.registry_model = lambda key: base
+            SERVER.gpu_info = lambda: [{"mem_total": 12288, "mem_free": 12288}]
+            SERVER._system_ram_gib = lambda: 16.0
+            SERVER._system_ram_available_gib = lambda: 12.0
+            try:
+                est = SERVER.estimate_model_vram(
+                    "draft-owned",
+                    8192,
+                    {
+                        "context_length": 8192,
+                        "gpu_layers": 99,
+                        "flash_attention": "on",
+                        "cache_type_k": "q8_0",
+                        "cache_type_v": "q8_0",
+                        "extra_flags": "",
+                    },
+                )
+                self.assertEqual(est["aux_overhead_items"][0]["kind"], "draft")
+                self.assertTrue(est["aux_overhead_items"][0]["exists"])
+                self.assertAlmostEqual(est["aux_overhead_gib"], 0.2, places=2)
+            finally:
+                SERVER.registry_model = old_reg
+                SERVER.gpu_info = old_gpu
+                SERVER._system_ram_gib = old_ram
+                SERVER._system_ram_available_gib = old_avail
+
+
 class FrontendCompanionUiTests(unittest.TestCase):
     def test_card_badges_details_orphan_pairing_and_part_delete_markers(self):
         app = (ROOT / "dashboard" / "static" / "app.js").read_text()
@@ -1497,6 +1787,55 @@ class FrontendCompanionUiTests(unittest.TestCase):
         self.assertIn("DRAFT_PREFIXES", scan_src)
         self.assertIn("-ngld 99", scan_src)
         self.assertIn("--mmproj", scan_src)
+
+    def test_estimate_bars_show_usable_memory_breakdown_markers(self):
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text()
+        html = (ROOT / "dashboard" / "static" / "index.html").read_text()
+        css = (ROOT / "dashboard" / "static" / "style.css").read_text()
+        server_src = (ROOT / "dashboard" / "server.py").read_text()
+        scan_src = (ROOT / "llama-swap-scan.py").read_text()
+        for marker in (
+            "vramEstimateSpec",
+            "ramEstimateSpec",
+            "vram_usable_gib",
+            "ram_usable_gib",
+            "gpu_free_gib",
+            "system_ram_available_gib",
+            "vram_reserve_gib",
+            "aux_overhead_items",
+            "kv_source",
+            "kv_layers",
+            "kv_heads",
+            "kv_head_dim",
+            "kv_bytes_per_token",
+            "vram_headroom_gib",
+            "ram_headroom_gib",
+        ):
+            self.assertIn(marker, app)
+        for elem_id in (
+            "vramEstimateSpec",
+            "ramEstimateSpec",
+            "msVramEstimateSpec",
+            "msRamEstimateSpec",
+        ):
+            self.assertIn(f'id="{elem_id}"', html)
+        for marker in (".estimate-spec", ".estimate-breakdown"):
+            self.assertIn(marker, css)
+        for marker in (
+            "read_gguf_estimate_metadata",
+            "KV_CACHE_BYTES_PER_ELEM",
+            "_hardware_mem_snapshot",
+            "_aux_overhead_detail",
+            "kv_bytes_per_token",
+        ):
+            self.assertIn(marker, server_src)
+        for marker in (
+            "estimate_kv_cache_gib",
+            ".attention.head_count_kv",
+            ".attention.key_length",
+            "head_count_kv",
+        ):
+            self.assertIn(marker, scan_src)
 
 
 if __name__ == "__main__":

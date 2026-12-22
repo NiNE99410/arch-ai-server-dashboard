@@ -281,6 +281,74 @@ def _is_moe_profile(expert_count, architecture, model_name=None) -> bool:
     )
 
 
+# GGML KV-cache bytes per element for the cache types the dashboard supports.
+KV_CACHE_BYTES_PER_ELEM = {
+    "auto": 2.0,
+    "f32": 4.0,
+    "f16": 2.0,
+    "bf16": 2.0,
+    "q8_0": 34.0 / 32.0,
+    "q5_1": 24.0 / 32.0,
+    "q5_0": 22.0 / 32.0,
+    "q4_1": 20.0 / 32.0,
+    "q4_0": 18.0 / 32.0,
+    "iq4_nl": 18.0 / 32.0,
+}
+KV_FALLBACK_GIB_PER_TOKEN_Q8 = 0.00013
+
+
+def _scan_meta_int(meta: dict | None, key: str) -> int:
+    if not isinstance(meta, dict):
+        return 0
+    value = meta.get(key)
+    if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, (list, tuple)):
+        vals = [
+            float(v)
+            for v in value
+            if not isinstance(v, bool) and isinstance(v, (int, float))
+        ]
+        if not vals:
+            return 0
+        return max(0, int(round(sum(vals) / len(vals))))
+    try:
+        return max(0, int(float(value)))
+    except Exception:
+        return 0
+
+
+def estimate_kv_cache_gib(
+    context: int,
+    meta: dict | None,
+    cache_type_k: str = "q8_0",
+    cache_type_v: str = "q8_0",
+) -> float:
+    """KV cache size from GGUF geometry (n_layer, n_head_kv, head_dim)."""
+    ctx = max(128, int(context or 8192))
+    bpe_k = KV_CACHE_BYTES_PER_ELEM.get(str(cache_type_k or "q8_0").lower(), 2.0)
+    bpe_v = KV_CACHE_BYTES_PER_ELEM.get(str(cache_type_v or "q8_0").lower(), 2.0)
+    layers = _scan_meta_int(meta, "block_count")
+    embd = _scan_meta_int(meta, "embedding_length")
+    heads = _scan_meta_int(meta, "head_count")
+    kv_heads = _scan_meta_int(meta, "head_count_kv") or heads
+    key_len = _scan_meta_int(meta, "key_length")
+    val_len = _scan_meta_int(meta, "value_length")
+    rope_dim = _scan_meta_int(meta, "rope_dimension_count")
+    if not key_len:
+        if rope_dim > 0:
+            key_len = rope_dim
+        elif embd > 0 and heads > 0:
+            key_len = max(1, int(round(embd / float(heads))))
+    if not val_len and key_len:
+        val_len = key_len
+    if layers > 0 and kv_heads > 0 and key_len > 0 and val_len > 0:
+        bytes_per_token = layers * kv_heads * (key_len * bpe_k + val_len * bpe_v)
+        return bytes_per_token * ctx / (1024 ** 3)
+    legacy_factor = ((bpe_k + bpe_v) / 2.0) / KV_CACHE_BYTES_PER_ELEM["q8_0"]
+    return ctx * KV_FALLBACK_GIB_PER_TOKEN_Q8 * legacy_factor
+
+
 def plan_memory_offload(
     size_bytes,
     params_b=None,
@@ -292,14 +360,23 @@ def plan_memory_offload(
     vram_budget_gib: float | None = None,
     ram_budget_gib: float | None = None,
     model_name=None,
+    embedding_length=None,
+    head_count=None,
+    head_count_kv=None,
+    key_length=None,
+    value_length=None,
+    rope_dimension_count=None,
+    cache_type_k: str = "q8_0",
+    cache_type_v: str = "q8_0",
 ) -> dict:
     """Pick ``-ngl`` / ``--n-cpu-moe`` defaults for 12 GB VRAM + 16 GB RAM.
 
-    The math mirrors the dashboard's heuristic estimate: weights are scaled by
-    1.06, KV cache is ~0.00013 GiB per token for q8_0, and MoE CPU offload
-    moves ~80% of the file (routed experts) to system RAM while keeping the
-    resident ~20% on the GPU.  Enabled Draft/Vision companions add ~0.6 GiB
-    each on the GPU side.
+    The math mirrors the dashboard's estimate: weights are scaled by 1.06,
+    KV cache is computed from GGUF geometry (layers, KV heads, head dims) when
+    available and falls back to ~0.00013 GiB per token for q8_0, and MoE CPU
+    offload moves ~80% of the file (routed experts) to system RAM while keeping
+    the resident ~20% on the GPU.  Enabled Draft/Vision companions use their
+    actual file sizes when present, falling back to ~0.6 GiB each on the GPU.
     """
     try:
         size = max(0, int(size_bytes or 0))
@@ -326,7 +403,20 @@ def plan_memory_offload(
     usable_vram = max(0.0, float(vram_budget_gib) - VRAM_RESERVE_GIB)
     usable_ram = max(0.0, float(ram_budget_gib) - RAM_RESERVE_GIB)
     weights_factor = 1.06
-    kv_total = ctx * 0.00013
+    kv_total = estimate_kv_cache_gib(
+        ctx,
+        {
+            "block_count": blocks,
+            "embedding_length": embedding_length,
+            "head_count": head_count,
+            "head_count_kv": head_count_kv,
+            "key_length": key_length,
+            "value_length": value_length,
+            "rope_dimension_count": rope_dimension_count,
+        },
+        cache_type_k,
+        cache_type_v,
+    )
     result = {
         "gpu_layers": 99,
         "n_cpu_moe": None,
@@ -411,6 +501,12 @@ def default_load_settings(
     architecture=None,
     aux_overhead_gib=0.0,
     model_name=None,
+    embedding_length=None,
+    head_count=None,
+    head_count_kv=None,
+    key_length=None,
+    value_length=None,
+    rope_dimension_count=None,
 ) -> dict:
     large = size_class == "large" or (
         isinstance(params_b, (int, float)) and params_b > 14.0
@@ -424,6 +520,12 @@ def default_load_settings(
         context=default_context,
         aux_overhead_gib=aux_overhead_gib,
         model_name=model_name,
+        embedding_length=embedding_length,
+        head_count=head_count,
+        head_count_kv=head_count_kv,
+        key_length=key_length,
+        value_length=value_length,
+        rope_dimension_count=rope_dimension_count,
     )
     return {
         "context_length": int(default_context),
@@ -525,7 +627,12 @@ META_SUFFIXES = (
     ".embedding_length",
     ".expert_count",
     ".expert_used_count",
+    ".expert_shared_count",
     ".attention.head_count",
+    ".attention.head_count_kv",
+    ".attention.key_length",
+    ".attention.value_length",
+    ".rope.dimension_count",
 )
 
 FILE_TYPE_QUANT = {
@@ -603,6 +710,18 @@ def read_gguf_metadata(path: str) -> dict:
                     return struct.unpack(code_, f.read(size))[0]
                 if t == 8:
                     return rstr()
+                if t == 9:
+                    et = struct.unpack("<I", f.read(4))[0]
+                    n = struct.unpack("<Q", f.read(8))[0]
+                    if et in fmt and n <= 4096:
+                        code_, size = fmt[et]
+                        return [struct.unpack(code_, f.read(size))[0] for _ in range(n)]
+                    if et in FIXED_SIZES:
+                        f.seek(FIXED_SIZES[et] * n, 1)
+                    else:
+                        for _ in range(n):
+                            skip_val(et)
+                    return None
                 skip_val(t)
                 return None
 
@@ -1479,7 +1598,36 @@ def scan_models(
         if max_ctx and context > max_ctx:
             context = max_ctx
         size_class = "small" if (params_b > 0 and params_b <= 14.0) else "large"
-        default_load = default_load_settings(size_class, context, params_b)
+
+        def _meta_suffix(suffix: str):
+            return next((v for k, v in meta.items() if k.endswith(suffix)), None)
+
+        block_count = _meta_suffix(".block_count")
+        expert_count = _meta_suffix(".expert_count")
+        expert_used_count = _meta_suffix(".expert_used_count")
+        expert_shared_count = _meta_suffix(".expert_shared_count")
+        embedding_length = _meta_suffix(".embedding_length")
+        head_count = _meta_suffix(".attention.head_count")
+        head_count_kv = _meta_suffix(".attention.head_count_kv")
+        key_length = _meta_suffix(".attention.key_length")
+        value_length = _meta_suffix(".attention.value_length")
+        rope_dimension_count = _meta_suffix(".rope.dimension_count")
+        default_load = default_load_settings(
+            size_class,
+            context,
+            params_b,
+            size_bytes=item["size_bytes"],
+            block_count=block_count,
+            expert_count=expert_count,
+            architecture=arch or None,
+            model_name=filename,
+            embedding_length=embedding_length,
+            head_count=head_count,
+            head_count_kv=head_count_kv,
+            key_length=key_length,
+            value_length=value_length,
+            rope_dimension_count=rope_dimension_count,
+        )
         default_flags, _eff, _parts = build_load_flags(default_load, {})
         flags = default_flags
         display_name = pretty_name(
@@ -1510,15 +1658,16 @@ def scan_models(
             "load_overrides": {},
             "load_customized": False,
             "architecture": arch or None,
-            "block_count": next(
-                (v for k, v in meta.items() if k.endswith(".block_count")), None
-            ),
-            "expert_count": next(
-                (v for k, v in meta.items() if k.endswith(".expert_count")), None
-            ),
-            "expert_used_count": next(
-                (v for k, v in meta.items() if k.endswith(".expert_used_count")), None
-            ),
+            "block_count": block_count,
+            "embedding_length": embedding_length,
+            "head_count": head_count,
+            "head_count_kv": head_count_kv,
+            "key_length": key_length,
+            "value_length": value_length,
+            "rope_dimension_count": rope_dimension_count,
+            "expert_count": expert_count,
+            "expert_used_count": expert_used_count,
+            "expert_shared_count": expert_shared_count,
             "general_name": meta.get("general.name"),
             "file_type": meta.get("general.file_type"),
             "size_label": meta.get("general.size_label"),
@@ -1682,12 +1831,29 @@ def scan_models(
                 }
 
         # Companion memory overhead only applies while the toggle is ON and a
-        # real file is selected.
+        # real file is selected. Use the actual companion file size when it
+        # exists; fall back to the conservative estimate otherwise.
         aux_overhead = 0.0
         for kind in ("draft", "vision"):
             sel = aux_selected.get(kind) or {}
-            if sel.get("enabled") and sel.get("path"):
-                aux_overhead += AUX_VRAM_OVERHEAD_GIB
+            if not (sel.get("enabled") and sel.get("path")):
+                continue
+            apath = str(sel.get("path") or "")
+            item_overhead = 0.0
+            if apath and os.path.isfile(apath):
+                try:
+                    apath_gib = os.path.getsize(apath) / (1024 ** 3)
+                except OSError:
+                    apath_gib = 0.0
+                if apath_gib > 0:
+                    item_overhead = (
+                        max(0.2, apath_gib * 1.06)
+                        if kind == "draft"
+                        else max(0.05, apath_gib * 1.02)
+                    )
+            if item_overhead <= 0:
+                item_overhead = AUX_VRAM_OVERHEAD_GIB
+            aux_overhead += item_overhead
 
         defaults = default_load_settings(
             entry.get("size_class") or "small",
@@ -1710,6 +1876,12 @@ def scan_models(
                     entry.get("path"),
                 )
             ),
+            embedding_length=entry.get("embedding_length"),
+            head_count=entry.get("head_count"),
+            head_count_kv=entry.get("head_count_kv"),
+            key_length=entry.get("key_length"),
+            value_length=entry.get("value_length"),
+            rope_dimension_count=entry.get("rope_dimension_count"),
         )
         eff_flags, eff_load, _parts = build_load_flags(defaults, ov)
 

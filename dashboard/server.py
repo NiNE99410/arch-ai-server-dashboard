@@ -2709,19 +2709,22 @@ _estimate_lock = threading.Lock()
 DOT_LOOKALIKE_CHARS = "•·∙⋅●○◦▪▫‣⁃･・。｡．․‥"
 _DOT_LOOKALIKE_TABLE = str.maketrans({ch: "." for ch in DOT_LOOKALIKE_CHARS})
 
-KV_CACHE_FACTORS = {
+# Exact-ish GGML KV-cache bytes per element for each supported cache type.
+# GGML quant blocks are 32 values (q8_0: 34 B, q5_1: 24 B, q5_0: 22 B,
+# q4_1: 20 B, q4_0/iq4_nl: 18 B).
+KV_CACHE_BYTES_PER_ELEM = {
     "auto": 2.0,
     "f32": 4.0,
     "f16": 2.0,
     "bf16": 2.0,
-    "q8_0": 1.0,
-    "q5_1": 0.6875,
-    "q5_0": 0.6875,
-    "q4_1": 0.5625,
-    "q4_0": 0.5625,
-    "iq4_nl": 0.5625,
+    "q8_0": 34.0 / 32.0,
+    "q5_1": 24.0 / 32.0,
+    "q5_0": 22.0 / 32.0,
+    "q4_1": 20.0 / 32.0,
+    "q4_0": 18.0 / 32.0,
+    "iq4_nl": 18.0 / 32.0,
 }
-FLASH_KV_FACTORS = {"on": 1.0, "auto": 1.05, "off": 1.15}
+KV_FALLBACK_GIB_PER_TOKEN_Q8 = 0.00013
 MOE_EXPERT_FRACTION = 0.80
 VRAM_BUDGET_GIB = 12.0
 RAM_HELPER_GIB = 16.0
@@ -2729,19 +2732,274 @@ VRAM_RESERVE_GIB = 0.6
 RAM_RESERVE_GIB = 0.6
 AUX_VRAM_OVERHEAD_GIB = 0.6
 
+# GGUF metadata needed to estimate KV cache accurately from the model file.
+_GGUF_ESTIMATE_SUFFIX_FIELDS = {
+    ".block_count": "block_count",
+    ".embedding_length": "embedding_length",
+    ".attention.head_count": "head_count",
+    ".attention.head_count_kv": "head_count_kv",
+    ".attention.key_length": "key_length",
+    ".attention.value_length": "value_length",
+    ".rope.dimension_count": "rope_dimension_count",
+    ".expert_count": "expert_count",
+    ".expert_used_count": "expert_used_count",
+    ".expert_shared_count": "expert_shared_count",
+}
+_GGUF_FIXED_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+_estimate_meta_cache: dict = {}
+_estimate_meta_lock = threading.Lock()
 
-def _aux_overhead_gib(reg_m: dict | None) -> float:
-    """Memory overhead of enabled Draft/Vision companions (~0.6 GiB each)."""
+
+def _meta_int(meta: dict | None, key: str) -> int:
+    if not isinstance(meta, dict):
+        return 0
+    value = meta.get(key)
+    if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, (list, tuple)):
+        vals = []
+        for item in value:
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
+                continue
+            vals.append(float(item))
+        if not vals:
+            return 0
+        return max(0, int(round(sum(vals) / len(vals))))
+    try:
+        return max(0, int(float(value)))
+    except Exception:
+        return 0
+
+
+def _gguf_estimate_path(reg_m: dict | None) -> str:
     if not isinstance(reg_m, dict):
-        return 0.0
+        return ""
+    for key in ("path", "link_path"):
+        raw = str(reg_m.get(key) or "").strip()
+        if raw and os.path.isfile(raw):
+            return raw
+    for part in reg_m.get("shard_parts") or []:
+        if not isinstance(part, dict) or not part.get("exists", True):
+            continue
+        for key in ("path", "link_path"):
+            raw = str(part.get(key) or "").strip()
+            if raw and os.path.isfile(raw):
+                return raw
+    return ""
+
+
+def read_gguf_estimate_metadata(path: str) -> dict:
+    """Read only scalar/list metadata needed for KV cache sizing from GGUF."""
+    if not path:
+        return {}
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {}
+    now = time.time()
+    cache_key = (path, st.st_mtime_ns, st.st_size)
+    with _estimate_meta_lock:
+        hit = _estimate_meta_cache.get(cache_key)
+        if hit and now - hit["t"] < 300:
+            return dict(hit["data"])
+    out: dict = {}
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"GGUF":
+                return {}
+            version = struct.unpack("<I", f.read(4))[0]
+            if version == 1:
+                f.read(4)  # tensor count (u32)
+                n_kv = struct.unpack("<I", f.read(4))[0]
+            else:
+                f.read(8)  # tensor count (u64)
+                n_kv = struct.unpack("<Q", f.read(8))[0]
+            if n_kv > 1_000_000:
+                return {}
+
+            def rstr() -> str:
+                n = struct.unpack("<Q", f.read(8))[0]
+                if n > 16 * 1024 * 1024:
+                    raise ValueError("GGUF string too large")
+                return f.read(n).decode("utf-8", "replace")
+
+            def skip_val(t: int) -> None:
+                if t in _GGUF_FIXED_SIZES:
+                    f.seek(_GGUF_FIXED_SIZES[t], 1)
+                elif t == 8:
+                    f.seek(struct.unpack("<Q", f.read(8))[0], 1)
+                elif t == 9:
+                    et = struct.unpack("<I", f.read(4))[0]
+                    n = struct.unpack("<Q", f.read(8))[0]
+                    if et in _GGUF_FIXED_SIZES:
+                        f.seek(_GGUF_FIXED_SIZES[et] * n, 1)
+                    elif et == 8:
+                        for _ in range(n):
+                            f.seek(struct.unpack("<Q", f.read(8))[0], 1)
+                    else:
+                        for _ in range(n):
+                            skip_val(et)
+                else:
+                    raise ValueError(f"unsupported GGUF type {t}")
+
+            def rval(t: int):
+                fmt = {
+                    0: ("<B", 1),
+                    1: ("<b", 1),
+                    2: ("<H", 2),
+                    3: ("<h", 2),
+                    4: ("<I", 4),
+                    5: ("<i", 4),
+                    6: ("<f", 4),
+                    7: ("<?", 1),
+                    10: ("<Q", 8),
+                    11: ("<q", 8),
+                    12: ("<d", 8),
+                }
+                if t in fmt:
+                    code_, size = fmt[t]
+                    return struct.unpack(code_, f.read(size))[0]
+                if t == 8:
+                    return rstr()
+                if t == 9:
+                    et = struct.unpack("<I", f.read(4))[0]
+                    n = struct.unpack("<Q", f.read(8))[0]
+                    if et in fmt and n <= 4096:
+                        code_, size = fmt[et]
+                        return [struct.unpack(code_, f.read(size))[0] for _ in range(n)]
+                    if et in _GGUF_FIXED_SIZES:
+                        f.seek(_GGUF_FIXED_SIZES[et] * n, 1)
+                    else:
+                        for _ in range(n):
+                            skip_val(et)
+                    return None
+                skip_val(t)
+                return None
+
+            raw: dict = {}
+            for _ in range(n_kv):
+                key = rstr()
+                typ = struct.unpack("<I", f.read(4))[0]
+                matched = None
+                for suffix, field in _GGUF_ESTIMATE_SUFFIX_FIELDS.items():
+                    if key.endswith(suffix):
+                        matched = field
+                        break
+                if matched:
+                    raw[matched] = rval(typ)
+                else:
+                    skip_val(typ)
+            out = raw
+    except Exception:
+        out = {}
+    with _estimate_meta_lock:
+        if len(_estimate_meta_cache) > 256:
+            _estimate_meta_cache.clear()
+        _estimate_meta_cache[cache_key] = {"t": now, "data": dict(out)}
+    return out
+
+
+def _estimate_meta_for_reg(reg_m: dict | None) -> dict:
+    fields = tuple(_GGUF_ESTIMATE_SUFFIX_FIELDS.values())
+    out = {field: reg_m.get(field) for field in fields} if isinstance(reg_m, dict) else {field: None for field in fields}
+    need_live = any(
+        out.get(field) in (None, "")
+        for field in ("block_count", "embedding_length", "head_count", "head_count_kv", "key_length")
+    )
+    if need_live and isinstance(reg_m, dict):
+        live = read_gguf_estimate_metadata(_gguf_estimate_path(reg_m))
+        for field in fields:
+            if out.get(field) in (None, "") and live.get(field) not in (None, ""):
+                out[field] = live[field]
+    return out
+
+
+def _kv_cache_estimate_gib(context: int, ctk: str, ctv: str, meta: dict | None) -> tuple[float, dict]:
+    bpe_k = KV_CACHE_BYTES_PER_ELEM.get(ctk, 2.0)
+    bpe_v = KV_CACHE_BYTES_PER_ELEM.get(ctv, 2.0)
+    layers = _meta_int(meta, "block_count")
+    embd = _meta_int(meta, "embedding_length")
+    heads = _meta_int(meta, "head_count")
+    kv_heads = _meta_int(meta, "head_count_kv") or heads
+    key_len = _meta_int(meta, "key_length")
+    val_len = _meta_int(meta, "value_length")
+    rope_dim = _meta_int(meta, "rope_dimension_count")
+    if not key_len:
+        if rope_dim > 0:
+            key_len = rope_dim
+        elif embd > 0 and heads > 0:
+            key_len = max(1, int(round(embd / float(heads))))
+    if not val_len and key_len:
+        val_len = key_len
+    if layers > 0 and kv_heads > 0 and key_len > 0 and val_len > 0:
+        bytes_per_token = layers * kv_heads * (key_len * bpe_k + val_len * bpe_v)
+        total = bytes_per_token * context / (1024 ** 3)
+        return total, {
+            "kv_source": "gguf",
+            "kv_layers": layers,
+            "kv_heads": kv_heads,
+            "kv_head_dim": key_len,
+            "kv_bytes_per_token": int(round(bytes_per_token)),
+        }
+    legacy_factor = ((bpe_k + bpe_v) / 2.0) / KV_CACHE_BYTES_PER_ELEM["q8_0"]
+    total = context * KV_FALLBACK_GIB_PER_TOKEN_Q8 * legacy_factor
+    return total, {
+        "kv_source": "fallback",
+        "kv_layers": layers,
+        "kv_heads": kv_heads,
+        "kv_head_dim": key_len,
+        "kv_bytes_per_token": None,
+    }
+
+
+def _aux_overhead_detail(reg_m: dict | None) -> tuple[float, list[dict]]:
+    if not isinstance(reg_m, dict):
+        return 0.0, []
     selected = reg_m.get("aux_selected")
     if not isinstance(selected, dict):
-        return 0.0
+        return 0.0, []
     overhead = 0.0
+    items: list[dict] = []
     for kind in ("draft", "vision"):
         sel = selected.get(kind)
-        if isinstance(sel, dict) and sel.get("enabled") and sel.get("path"):
-            overhead += AUX_VRAM_OVERHEAD_GIB
+        if not (isinstance(sel, dict) and sel.get("enabled") and sel.get("path")):
+            continue
+        path = str(sel.get("path") or "")
+        exists = bool(path and os.path.isfile(path))
+        actual = 0.0
+        if exists:
+            try:
+                size_gib = os.path.getsize(path) / (1024 ** 3)
+            except OSError:
+                size_gib = 0.0
+            if size_gib > 0:
+                if kind == "draft":
+                    # Draft model runs fully on GPU (-ngld 99): weights + KV/buffers.
+                    actual = max(0.2, size_gib * 1.06)
+                else:
+                    # Vision projector (mmproj) is loaded as-is on GPU.
+                    actual = max(0.05, size_gib * 1.02)
+        if actual <= 0:
+            actual = AUX_VRAM_OVERHEAD_GIB
+        overhead += actual
+        items.append(
+            {
+                "kind": kind,
+                "path": path,
+                "exists": exists,
+                "overhead_gib": round(actual, 3),
+            }
+        )
+    return overhead, items
+
+
+def _aux_overhead_gib(reg_m: dict | None) -> float:
+    """Memory overhead of enabled Draft/Vision companions.
+
+    Uses the actual companion file size when it exists, falling back to
+    ~0.6 GiB each so unsaved/missing selections still reserve memory.
+    """
+    overhead, _items = _aux_overhead_detail(reg_m)
     return overhead
 
 
@@ -2754,6 +3012,14 @@ def plan_memory_offload(
     context=8192,
     aux_overhead_gib=0.0,
     model_name=None,
+    embedding_length=None,
+    head_count=None,
+    head_count_kv=None,
+    key_length=None,
+    value_length=None,
+    rope_dimension_count=None,
+    cache_type_k="q8_0",
+    cache_type_v="q8_0",
 ) -> dict:
     """Pick GPT layers / MoE CPU offload for 12 GB VRAM + 16 GB RAM."""
     try:
@@ -2777,7 +3043,20 @@ def plan_memory_offload(
     usable_vram = max(0.0, VRAM_BUDGET_GIB - VRAM_RESERVE_GIB)
     usable_ram = max(0.0, RAM_HELPER_GIB - RAM_RESERVE_GIB)
     weights_factor = 1.06
-    kv_total = ctx * 0.00013
+    kv_total, _kv_meta = _kv_cache_estimate_gib(
+        ctx,
+        cache_type_k,
+        cache_type_v,
+        {
+            "block_count": blocks,
+            "embedding_length": embedding_length,
+            "head_count": head_count,
+            "head_count_kv": head_count_kv,
+            "key_length": key_length,
+            "value_length": value_length,
+            "rope_dimension_count": rope_dimension_count,
+        },
+    )
     moe = _is_moe_model(
         {
             "expert_count": expert_count,
@@ -2909,6 +3188,19 @@ def _system_ram_gib():
     return None
 
 
+def _system_ram_available_gib():
+    try:
+        snap = core.meminfo_snapshot()
+        avail = snap.get("available")
+        if avail is None:
+            avail = snap.get("free")
+        if avail is not None:
+            return round(max(0, int(avail)) / (1024 ** 3), 2)
+    except Exception:
+        pass
+    return None
+
+
 def _parse_extra_load_flags(extra_flags: str, gpu_layers: int, n_cpu_moe: int, block_count: int = 0) -> dict:
     """Extract memory-relevant GPU/MoE CPU-offload flags from Extra Flags."""
     tokens = _split_extra_flags(extra_flags)
@@ -3005,6 +3297,130 @@ def _parse_extra_load_flags(extra_flags: str, gpu_layers: int, n_cpu_moe: int, b
     return out
 
 
+def _hardware_mem_snapshot() -> dict:
+    """Read fresh GPU/RAM capacity and free memory for estimate comparisons."""
+    gpu = gpu_info()
+    gpu_entry = gpu[0] if isinstance(gpu, list) and gpu and isinstance(gpu[0], dict) else {}
+    try:
+        gpu_total_mib = float(gpu_entry.get("mem_total") or 0)
+    except Exception:
+        gpu_total_mib = 0.0
+    free_raw = gpu_entry.get("mem_free")
+    try:
+        gpu_free_mib = float(free_raw) if free_raw is not None else None
+    except Exception:
+        gpu_free_mib = None
+    gpu_total_gib = round(gpu_total_mib / 1024, 2) if gpu_total_mib > 0 else None
+    gpu_free_gib = (
+        round(max(0.0, gpu_free_mib) / 1024, 2)
+        if gpu_total_mib > 0 and gpu_free_mib is not None
+        else None
+    )
+    gpu_used_gib = (
+        round(max(0.0, gpu_total_gib - gpu_free_gib), 2)
+        if gpu_total_gib is not None and gpu_free_gib is not None
+        else None
+    )
+    system_ram_gib = _system_ram_gib()
+    system_ram_available_gib = _system_ram_available_gib()
+    if (
+        system_ram_gib is not None
+        and system_ram_available_gib is not None
+        and system_ram_available_gib > system_ram_gib
+    ):
+        system_ram_available_gib = system_ram_gib
+
+    if gpu_free_gib is not None:
+        vram_usable_gib = max(0.0, gpu_free_gib - VRAM_RESERVE_GIB)
+    elif gpu_total_gib is not None:
+        vram_usable_gib = max(0.0, gpu_total_gib - VRAM_RESERVE_GIB)
+    else:
+        vram_usable_gib = max(0.0, VRAM_BUDGET_GIB - VRAM_RESERVE_GIB)
+
+    if system_ram_available_gib is not None:
+        ram_usable_gib = max(0.0, system_ram_available_gib - RAM_RESERVE_GIB)
+    elif system_ram_gib is not None:
+        ram_usable_gib = max(0.0, system_ram_gib - RAM_RESERVE_GIB)
+    else:
+        ram_usable_gib = max(0.0, RAM_HELPER_GIB - RAM_RESERVE_GIB)
+
+    return {
+        "gpu_total_gib": gpu_total_gib,
+        "gpu_free_gib": gpu_free_gib,
+        "gpu_used_gib": gpu_used_gib,
+        "system_ram_gib": system_ram_gib,
+        "system_ram_available_gib": system_ram_available_gib,
+        "vram_usable_gib": round(vram_usable_gib, 2),
+        "ram_usable_gib": round(ram_usable_gib, 2),
+        "vram_reserve_gib": VRAM_RESERVE_GIB,
+        "ram_reserve_gib": RAM_RESERVE_GIB,
+    }
+
+
+def _finalize_estimate(data: dict) -> dict:
+    snap = _hardware_mem_snapshot()
+    vram = data.get("vram_gib")
+    ram = data.get("ram_gib")
+    usable_vram = snap.get("vram_usable_gib")
+    usable_ram = snap.get("ram_usable_gib")
+    fits_vram = (
+        bool(vram <= usable_vram + 1e-9)
+        if vram is not None and usable_vram is not None
+        else None
+    )
+    fits_ram = (
+        bool(ram <= usable_ram + 1e-9)
+        if ram is not None and usable_ram is not None
+        else None
+    )
+    data.update(snap)
+    data["fits_vram"] = fits_vram
+    data["fits_ram"] = fits_ram
+    data["vram_headroom_gib"] = (
+        round(usable_vram - vram, 2)
+        if vram is not None and usable_vram is not None
+        else None
+    )
+    data["ram_headroom_gib"] = (
+        round(usable_ram - ram, 2)
+        if ram is not None and usable_ram is not None
+        else None
+    )
+    if not data.get("error") and vram is not None:
+        total_layers = _i(data.get("total_layers"))
+        gpu_layers = _i(data.get("gpu_layers"))
+        gpu_frac = _f(data.get("gpu_offload_fraction"))
+        if data.get("moe_cpu_offload"):
+            pct = int(round((_f(data.get("moe_expert_fraction")) * 100.0)))
+            layers_note = (
+                f" ({_i(data.get('moe_cpu_layers'))}/{total_layers} layers)"
+                if data.get("moe_cpu_layers") is not None and total_layers
+                else ""
+            )
+            data["note"] = (
+                f"MoE CPU offload{layers_note}: ย้าย routed experts ~{pct}% "
+                "ไป System RAM · เหลือ attention/shared/embeddings + KV cache บน VRAM"
+            )
+        elif fits_vram is False:
+            data["note"] = (
+                f"ค่าประมาณเกิน VRAM ที่ใช้ได้ ({usable_vram:.1f} GB) — "
+                "ลองลด context, ลด GPU layers หรือเปิด CPU MoE offload"
+            )
+        elif gpu_frac < 1.0:
+            data["note"] = (
+                f"GPU layers {gpu_layers}/{total_layers} — ส่วนที่เหลือคำนวณไว้ใน System RAM"
+            )
+        elif data.get("kv_source") == "gguf":
+            data["note"] = (
+                "คำนวณจาก metadata ของ GGUF (layers/heads/KV) + ขนาดไฟล์จริง"
+            )
+        else:
+            data["note"] = (
+                "ค่าประมาณจากขนาดไฟล์ GGUF + KV cache (ไม่พบ metadata heads/layers)"
+            )
+    return data
+
+
 def estimate_model_vram(model: str, context: int, params: dict | None = None):
     ctx = max(128, min(10_000_000, int(context or 8192)))
     p = params if isinstance(params, dict) else {}
@@ -3036,8 +3452,9 @@ def estimate_model_vram(model: str, context: int, params: dict | None = None):
         cand = _strata_native_registry_model(str(model))
         if cand:
             reg_m = _strata_native_model_meta(cand)
-    block_count = _i(reg_m.get("block_count"))
-    aux_overhead = _aux_overhead_gib(reg_m)
+    meta = _estimate_meta_for_reg(reg_m)
+    block_count = _meta_int(meta, "block_count") or _meta_int(reg_m, "block_count")
+    aux_overhead, aux_items = _aux_overhead_detail(reg_m)
     selected_aux = reg_m.get("aux_selected") if isinstance(reg_m.get("aux_selected"), dict) else {}
     draft_enabled = bool(
         isinstance(selected_aux.get("draft"), dict)
@@ -3067,8 +3484,9 @@ def estimate_model_vram(model: str, context: int, params: dict | None = None):
             "extra": extra_norm,
             "size": reg_m.get("size_bytes"),
             "blocks": block_count,
-            "experts": reg_m.get("expert_count"),
-            "aux": aux_overhead,
+            "experts": meta.get("expert_count", reg_m.get("expert_count")),
+            "meta": {k: meta.get(k) for k in sorted(_GGUF_ESTIMATE_SUFFIX_FIELDS.values())},
+            "aux": [(i.get("kind"), i.get("path"), i.get("overhead_gib")) for i in aux_items],
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -3077,14 +3495,8 @@ def estimate_model_vram(model: str, context: int, params: dict | None = None):
     with _estimate_lock:
         hit = _estimate_cache.get(key)
         if hit and now - hit["t"] < 900:
-            return hit["data"]
+            return _finalize_estimate(dict(hit["data"]))
 
-    gpu = gpu_info()
-    gpu_total_mib = float((gpu[0].get("mem_total") if gpu else 0) or 0)
-    gpu_free_mib = float((gpu[0].get("mem_free") if gpu else 0) or 0)
-    gpu_total_gib = round(gpu_total_mib / 1024, 2) if gpu_total_mib else None
-    gpu_free_gib = round(gpu_free_mib / 1024, 2) if gpu_total_mib else None
-    system_ram_gib = _system_ram_gib()
     data = {
         "model": model,
         "context_length": ctx,
@@ -3093,9 +3505,6 @@ def estimate_model_vram(model: str, context: int, params: dict | None = None):
         "ram_gib": None,
         "estimated_ram_gib": None,
         "total_gib": None,
-        "gpu_total_gib": gpu_total_gib,
-        "gpu_free_gib": gpu_free_gib,
-        "system_ram_gib": system_ram_gib,
         "source": "heuristic",
         "gpu_layers": gpu_layers,
         "n_cpu_moe": n_cpu_moe,
@@ -3107,107 +3516,96 @@ def estimate_model_vram(model: str, context: int, params: dict | None = None):
         "draft_enabled": draft_enabled,
         "vision_enabled": vision_enabled,
         "aux_overhead_gib": round(aux_overhead, 3),
+        "aux_overhead_items": aux_items,
         "vram_budget_gib": VRAM_BUDGET_GIB,
         "ram_budget_gib": RAM_HELPER_GIB,
     }
     if not reg_m:
         data["error"] = "ไม่พบโมเดลใน registry (ตรวจสอบชื่อหรือสแกน/resync)"
+        return _finalize_estimate(data)
+
+    size = int(reg_m.get("size_bytes") or 0)
+    size_gib = size / (1024 ** 3)
+    moe = _is_moe_model({**reg_m, "expert_count": meta.get("expert_count")})
+    # Report the effective value after Extra Flags overrides, not just the
+    # form field value.
+    reasons = list(extra_info["reasons"])
+    if (
+        n_cpu_moe > 0
+        and n_cpu_moe_in > 0
+        and not any(r.startswith("--n-cpu-moe") for r in reasons)
+    ):
+        reasons.insert(0, f"--n-cpu-moe {n_cpu_moe}")
+    cpu_moe_flag = bool(
+        extra_info["cpu_moe_flag"] or extra_info["cpu_expert_override"]
+    )
+    cpu_moe_offload = bool(moe and (n_cpu_moe > 0 or cpu_moe_flag))
+    total_layers = block_count or max(
+        1, int(round((_f(reg_m.get("params_b")) or 7.0) * 3))
+    )
+    moe_cpu_layers = 0
+    if cpu_moe_offload:
+        moe_cpu_layers = (
+            total_layers if cpu_moe_flag else max(0, min(total_layers, n_cpu_moe))
+        )
+        expert_fraction = MOE_EXPERT_FRACTION * (
+            float(moe_cpu_layers) / float(max(1, total_layers))
+        )
     else:
-        size = int(reg_m.get("size_bytes") or 0)
-        size_gib = size / (1024 ** 3)
-        moe = _is_moe_model(reg_m)
-        # Report the effective value after Extra Flags overrides, not just the
-        # form field value.
-        reasons = [
-            r for r in extra_info["reasons"] if not r.startswith("--n-cpu-moe")
-        ]
-        if n_cpu_moe > 0:
-            reasons.insert(0, f"--n-cpu-moe {n_cpu_moe}")
-        cpu_moe_offload = bool(
-            moe
-            and (
-                n_cpu_moe > 0
-                or extra_info["cpu_moe_flag"]
-                or extra_info["cpu_expert_override"]
-            )
-        )
-        expert_fraction = MOE_EXPERT_FRACTION if cpu_moe_offload else 0.0
-        total_layers = block_count or max(
-            1, int(round((_f(reg_m.get("params_b")) or 7.0) * 3))
-        )
-        gpu_frac = (
-            1.0
-            if gpu_layers >= total_layers
-            else max(0.0, min(1.0, gpu_layers / float(total_layers)))
-        )
-        resident_fraction = 1.0 - expert_fraction
-        weights_vram = (
-            size_gib * resident_fraction * gpu_frac * 1.06
-        )
-        weights_ram = (
-            size_gib * resident_fraction * (1.0 - gpu_frac) * 1.06
-            + size_gib * expert_fraction
-        )
-        kv_factor = (
-            KV_CACHE_FACTORS.get(ctk, 1.0) + KV_CACHE_FACTORS.get(ctv, 1.0)
-        ) / 2.0
-        flash_factor = FLASH_KV_FACTORS.get(flash, 1.0)
-        kv_total = ctx * 0.00013 * kv_factor * flash_factor
-        kv_vram = kv_total * gpu_frac
-        kv_ram = kv_total * (1.0 - gpu_frac)
-        vram = weights_vram + kv_vram + aux_overhead
-        ram = weights_ram + kv_ram
-        total = vram + ram
-        data.update(
-            {
-                "gpu_gib": round(vram, 2),
-                "vram_gib": round(vram, 2),
-                "ram_gib": round(ram, 2),
-                "estimated_ram_gib": round(ram, 2),
-                "total_gib": round(total, 2),
-                "size_gib": round(size_gib, 2),
-                "params_string": reg_m.get("params_string"),
-                "quantization": (reg_m.get("quantization") or {}).get("name")
-                or reg_m.get("quant"),
-                "flags": reg_m.get("flags"),
-                "config_context_length": reg_m.get("context_length"),
-                "max_context_length": reg_m.get("max_context_length"),
-                "moe": moe,
-                "moe_cpu_offload": cpu_moe_offload,
-                "moe_offload_reasons": reasons,
-                "moe_expert_fraction": round(expert_fraction, 2) if moe else 0.0,
-                "gpu_offload_fraction": round(gpu_frac, 3),
-                "weights_vram_gib": round(weights_vram, 2),
-                "weights_ram_gib": round(weights_ram, 2),
-                "kv_gib": round(kv_total, 2),
-                "kv_vram_gib": round(kv_vram, 2),
-                "kv_ram_gib": round(kv_ram, 2),
-                "fits_vram": bool(gpu_total_mib and vram * 1024 <= gpu_total_mib)
-                if gpu_total_mib
-                else None,
-                "fits_ram": bool(system_ram_gib and ram <= system_ram_gib)
-                if system_ram_gib
-                else None,
-            }
-        )
-        if cpu_moe_offload:
-            data["note"] = (
-                f"MoE CPU offload: ย้าย routed experts ~{int(expert_fraction * 100)}% "
-                "ไป System RAM · เหลือ attention/shared/embeddings + KV cache บน VRAM"
-            )
-        elif gpu_total_mib and vram * 1024 > gpu_total_mib:
-            data["note"] = "ค่าประมาณเกิน VRAM การ์ด — อาจต้องลด context หรือใช้ RAM ช่วย"
-        elif gpu_frac < 1.0:
-            data["note"] = (
-                f"GPU layers {gpu_layers}/{total_layers} — ส่วนที่เหลือคำนวณไว้ใน System RAM"
-            )
-        else:
-            data["note"] = "ค่าประมาณจากขนาดไฟล์ GGUF + KV cache ตามชนิด cache/context"
+        expert_fraction = 0.0
+    gpu_frac = (
+        1.0
+        if gpu_layers >= total_layers
+        else max(0.0, min(1.0, gpu_layers / float(total_layers)))
+    )
+    resident_fraction = 1.0 - expert_fraction
+    weights_vram = (
+        size_gib * resident_fraction * gpu_frac * 1.06
+    )
+    weights_ram = (
+        size_gib * resident_fraction * (1.0 - gpu_frac) * 1.06
+        + size_gib * expert_fraction
+    )
+    kv_total, kv_meta = _kv_cache_estimate_gib(ctx, ctk, ctv, meta)
+    kv_vram = kv_total * gpu_frac
+    kv_ram = kv_total * (1.0 - gpu_frac)
+    vram = weights_vram + kv_vram + aux_overhead
+    ram = weights_ram + kv_ram
+    total = vram + ram
+    data.update(
+        {
+            "gpu_gib": round(vram, 2),
+            "vram_gib": round(vram, 2),
+            "ram_gib": round(ram, 2),
+            "estimated_ram_gib": round(ram, 2),
+            "total_gib": round(total, 2),
+            "size_gib": round(size_gib, 2),
+            "params_string": reg_m.get("params_string"),
+            "quantization": (reg_m.get("quantization") or {}).get("name")
+            or reg_m.get("quant"),
+            "flags": reg_m.get("flags"),
+            "config_context_length": reg_m.get("context_length"),
+            "max_context_length": reg_m.get("max_context_length"),
+            "moe": moe,
+            "moe_cpu_offload": cpu_moe_offload,
+            "moe_offload_reasons": reasons,
+            "moe_expert_fraction": round(expert_fraction, 2) if moe else 0.0,
+            "moe_cpu_layers": moe_cpu_layers if cpu_moe_offload else 0,
+            "gpu_offload_fraction": round(gpu_frac, 3),
+            "total_layers": total_layers,
+            "weights_vram_gib": round(weights_vram, 2),
+            "weights_ram_gib": round(weights_ram, 2),
+            "kv_gib": round(kv_total, 2),
+            "kv_vram_gib": round(kv_vram, 2),
+            "kv_ram_gib": round(kv_ram, 2),
+            **kv_meta,
+        }
+    )
     with _estimate_lock:
         if len(_estimate_cache) > 300:
             _estimate_cache.clear()
-        _estimate_cache[key] = {"t": now, "data": data}
-    return data
+        _estimate_cache[key] = {"t": now, "data": dict(data)}
+    return _finalize_estimate(data)
 
 
 # --------------------------------------------------------------------------
@@ -5709,17 +6107,24 @@ def load_defaults_for_model(model: str, reg_m: dict | None = None) -> dict:
         or reg_m.get("max_context_length")
         or 16384
     )
+    meta = _estimate_meta_for_reg(reg_m)
     plan = plan_memory_offload(
         reg_m.get("size_bytes"),
         params_b=params_b,
-        block_count=reg_m.get("block_count"),
-        expert_count=reg_m.get("expert_count"),
+        block_count=meta.get("block_count") or reg_m.get("block_count"),
+        expert_count=meta.get("expert_count") or reg_m.get("expert_count"),
         architecture=reg_m.get("architecture"),
         context=int(ctx),
         aux_overhead_gib=_aux_overhead_gib(reg_m),
         model_name=" ".join(
             str(reg_m.get(k) or "") for k in ("id", "family_key", "path")
         ),
+        embedding_length=meta.get("embedding_length"),
+        head_count=meta.get("head_count"),
+        head_count_kv=meta.get("head_count_kv"),
+        key_length=meta.get("key_length"),
+        value_length=meta.get("value_length"),
+        rope_dimension_count=meta.get("rope_dimension_count"),
     )
     out = {
         "context_length": int(ctx),

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="th">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -9,17 +9,13 @@
       try {
         var t = localStorage.getItem("lmstudio.theme");
         // The "industrial" theme was removed — fall back to the original default.
-        if (t === "industrial") {
-          t = "minimal";
-          localStorage.setItem("lmstudio.theme", t);
-        }
-        if (t !== "classic") t = "minimal";
+        var legacy = { "deepseek": "sky", "deepseek-light": "sky-light" }; if (legacy[t]) { t = legacy[t]; localStorage.setItem("lmstudio.theme", t); } if (["sky", "sky-light", "minimal", "classic"].indexOf(t) < 0) t = "sky";
         document.documentElement.setAttribute("data-theme", t);
-        var lang = localStorage.getItem("lmstudio.lang") === "en" ? "en" : "th";
+        var lang = localStorage.getItem("lmstudio.lang") === "th" ? "th" : "en";
         document.documentElement.setAttribute("lang", lang);
       } catch (e) {
-        document.documentElement.setAttribute("data-theme", "minimal");
-        document.documentElement.setAttribute("lang", "th");
+        document.documentElement.setAttribute("data-theme", "sky");
+        document.documentElement.setAttribute("lang", "en");
       }
     })();
   </script>
@@ -33,7 +29,7 @@
 <body class="login-body">
 <main class="login-wrap">
   <section class="login-card panel" aria-labelledby="loginTitle">
-    <button id="loginLang" class="btn ghost small icon-btn login-lang" type="button" title="Language" aria-label="Language"><span id="loginLangLabel" class="mono" style="font-size:11px;letter-spacing:.06em">TH</span></button>
+    <button id="loginLang" class="btn ghost small icon-btn login-lang" type="button" title="Language" aria-label="Language"><span id="loginLangLabel" class="mono" style="font-size:11px;letter-spacing:.06em">EN</span></button>
     <div class="login-logo" aria-hidden="true">AL</div>
     <h1 id="loginTitle">Arch Local AI <em>Dashboard</em></h1>
 
@@ -135,7 +131,7 @@
       "err.firstRun": "First-run setup is required",
     },
   };
-  function lang() { return document.documentElement.getAttribute("lang") === "en" ? "en" : "th"; }
+  function lang() { return document.documentElement.getAttribute("lang") === "th" ? "th" : "en"; }
   function t(key, vars) {
     let text = ((I18N[lang()] || I18N.th)[key] || key);
     if (vars) {

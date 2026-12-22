@@ -262,9 +262,9 @@
   }
 
   // ------------------------------------------------------------------ theme
-  const THEME_LABELS = { minimal: "Minimal", classic: "Classic" };
-  const THEME_COLORS = { minimal: "#08080a", classic: "#09090b" };
-  const DEFAULT_THEME = "minimal";
+  const THEME_LABELS = { sky: "Sky", "sky-light": "Sky Light", minimal: "Minimal", classic: "Classic" };
+  const THEME_COLORS = { sky: "#161618", "sky-light": "#f3f5fc", minimal: "#08080a", classic: "#09090b" };
+  const DEFAULT_THEME = "sky";
 
   function currentTheme() {
     const t = document.documentElement.getAttribute("data-theme");
@@ -272,7 +272,9 @@
   }
 
   function applyTheme(name, persist = true) {
-    const theme = THEME_LABELS[name] ? name : DEFAULT_THEME;
+    const legacyTheme = { deepseek: "sky", "deepseek-light": "sky-light" };
+    const wanted = legacyTheme[name] || name;
+    const theme = THEME_LABELS[wanted] ? wanted : DEFAULT_THEME;
     document.documentElement.setAttribute("data-theme", theme);
     if (persist) {
       try { localStorage.setItem("lmstudio.theme", theme); } catch {}
@@ -375,6 +377,26 @@
     settings: "ตั้งค่า",
   };
 
+  const TAB_NAMES = Object.keys(TAB_TITLES);
+  // page descriptions were removed for a cleaner UI
+  const TAB_HINTS = {};
+  // keyboard shortcut: press "g" then the letter (e.g. g m = Models)
+  const TAB_KEYS = {
+    overview: "o", models: "m", chat: "c", images: "i", downloads: "d",
+    api: "a", logs: "l", terminal: "t", tailscale: "v", setup: "u", settings: "s",
+  };
+
+  function tabFromHash() {
+    const h = String(location.hash || "").replace(/^#/, "");
+    return TAB_NAMES.includes(h) ? h : null;
+  }
+
+  function syncTabHash(name) {
+    try {
+      if (location.hash !== `#${name}`) history.pushState(null, "", `#${name}`);
+    } catch {}
+  }
+
   function setSidebarOpen(open) {
     const isOpen = !!open;
     document.body.classList.toggle("sidebar-open", isOpen);
@@ -406,22 +428,24 @@
     setSidebarOpen(false);
     document.body.classList.toggle("chat-active", name === "chat");
     let activeTab = null;
+    // no scrollIntoView here: the menu is an off-canvas drawer on phones/iPad, and
+    // scrolling to a button inside it shoves the whole page (chat composer jumps up)
     document.querySelectorAll(".tab").forEach((b) => {
       const on = b.dataset.tab === name;
       b.classList.toggle("active", on);
       if (on) activeTab = b;
-      if (on && b.scrollIntoView) {
-        try { b.scrollIntoView({ block: "nearest", inline: "center" }); } catch {}
-      }
     });
     const title = $("pageTitle");
     if (title && activeTab) {
       title.textContent = TAB_TITLES[name] || activeTab.textContent;
     }
+    const hint = $("pageHint");
+    if (hint) hint.textContent = TAB_HINTS[name] || "";
     document.querySelectorAll(".tab-panel").forEach((p) => {
       p.classList.toggle("active", p.id === `tab-${name}`);
     });
     try { localStorage.setItem("lmstudio.tab", name); } catch {}
+    syncTabHash(name);
     if (name === "overview") { refreshStatus(); pollLiveFromUsage(); loadPower(); }
     if (name === "models" || name === "chat") refreshModels();
     if (name === "chat") {
@@ -485,7 +509,7 @@
     const len = values.length;
 
     // baseline
-    ctx.strokeStyle = "rgba(255,255,255,.055)";
+    ctx.strokeStyle = themeColor("--chart-grid", "rgba(255,255,255,.055)");
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, h - 0.5);
@@ -682,15 +706,8 @@
     $("lmJit").textContent = s.config?.auto_load ? "auto (request แรก)" : "off";
     $("uptime").textContent = fmtUptime(s.uptime);
 
-    const hero = $("heroStatus");
-    if (hero) {
-      const strataRunning = !!s.strata?.running;
-      hero.textContent = lm.ok
-        ? `พร้อมใช้งาน • llama-swap ${lm.version?.version ? lm.version.version : "online"} • โหลดอยู่ ${activeEntries.length} โมเดล${strataRunning ? " (รวม Strata)" : ""} • มี ${fmtNum(lm.models)} โมเดลใน registry`
-        : "llama-swap ไม่ตอบสนอง — ตรวจสอบ service ก่อนใช้งาน";
-    }
-
     renderLoaded(activeEntries);
+    try { renderStatusStrip(s, lm, g, activeEntries); } catch { /* never block status rendering */ }
     renderService();
 
     const loadedSig = JSON.stringify([
@@ -3531,6 +3548,29 @@
     estimateVram("load");
   }
 
+  function renderEstimateSpec(el, parts) {
+    if (!el) return;
+    el.textContent = "";
+    const list = (parts || []).filter((part) => part != null && part !== "");
+    list.forEach((part, i) => {
+      if (i) el.appendChild(document.createTextNode(" · "));
+      const span = document.createElement("span");
+      span.textContent = String(part);
+      el.appendChild(span);
+    });
+  }
+
+  function renderEstimateBreakdown(el, lines) {
+    if (!el) return;
+    el.textContent = "";
+    for (const line of lines || []) {
+      const row = document.createElement("div");
+      row.className = "estimate-line";
+      row.textContent = line;
+      el.appendChild(row);
+    }
+  }
+
   function estimateIds(mode) {
     return mode === "ms"
       ? {
@@ -3539,10 +3579,12 @@
           bar: "msVramEstimateBar",
           hint: "msVramEstimateHint",
           pct: "msVramEstimatePct",
+          vramSpec: "msVramEstimateSpec",
           ramText: "msRamEstimateText",
           ramBar: "msRamEstimateBar",
           ramHint: "msRamEstimateHint",
           ramPct: "msRamEstimatePct",
+          ramSpec: "msRamEstimateSpec",
           breakdown: "msEstimateBreakdown",
         }
       : {
@@ -3551,10 +3593,12 @@
           bar: "vramEstimateBar",
           hint: "vramEstimateHint",
           pct: "vramEstimatePct",
+          vramSpec: "vramEstimateSpec",
           ramText: "ramEstimateText",
           ramBar: "ramEstimateBar",
           ramHint: "ramEstimateHint",
           ramPct: "ramEstimatePct",
+          ramSpec: "ramEstimateSpec",
           breakdown: "estimateBreakdown",
         };
   }
@@ -3617,14 +3661,18 @@
     const ids = estimateIds(mode);
     const seq = ++state.estimateSeq;
     const box = $(ids.box);
+    const vramSpecEl = $(ids.vramSpec);
+    const ramSpecEl = $(ids.ramSpec);
     if (box) box.classList.remove("hidden");
     $(ids.text).textContent = "กำลังคำนวณ…";
-    $(ids.hint).textContent = "เทียบกับการ์ด 12 GB";
+    $(ids.hint).textContent = "เทียบกับ VRAM ที่ใช้ได้";
     $(ids.pct).textContent = "—";
+    renderEstimateSpec(vramSpecEl, ["กำลังอ่านความจุการ์ดและ RAM…"]);
     $(ids.ramText).textContent = "กำลังคำนวณ…";
     $(ids.ramHint).textContent = "รวมน้ำหนักที่ offload ไป CPU + KV cache";
     $(ids.ramPct).textContent = "—";
-    $(ids.breakdown).textContent = "";
+    renderEstimateSpec(ramSpecEl, []);
+    renderEstimateBreakdown($(ids.breakdown), []);
     setBar($(ids.bar), 0);
     setBar($(ids.ramBar), 0);
     const q = new URLSearchParams({
@@ -3642,63 +3690,170 @@
     try {
       const res = await api(`/api/estimate?${q.toString()}`);
       if (seq !== state.estimateSeq) return;
-      const gpuGib = res.gpu_gib;
-      const total = Number(res.gpu_total_gib || 12);
-      if (gpuGib == null) {
+      const gpuGib = Number(res.gpu_gib ?? res.vram_gib);
+      if (!Number.isFinite(gpuGib)) {
         $(ids.text).textContent = "ประเมินไม่ได้";
         $(ids.hint).textContent = res.error || "ลองกดคำนวณอีกครั้ง";
         $(ids.ramText).textContent = "—";
         $(ids.ramHint).textContent = res.error || "—";
+        renderEstimateSpec(vramSpecEl, []);
+        renderEstimateSpec(ramSpecEl, []);
+        renderEstimateBreakdown($(ids.breakdown), []);
+        setBar($(ids.bar), 0);
+        setBar($(ids.ramBar), 0);
         return;
       }
-      const pct = total ? (Number(gpuGib) / total) * 100 : 0;
-      $(ids.text).textContent = `${Number(gpuGib).toFixed(2)} / ${total.toFixed(1)} GB`;
-      $(ids.pct).textContent = `${pct.toFixed(0)}%`;
-      setBar($(ids.bar), pct, 82, 96);
-      let hint;
-      if (res.fits_vram === false || pct > 96) hint = "เสี่ยงเกิน VRAM — ค่าประมาณอาจเกินการ์ด";
-      else if (pct > 82) hint = "ใกล้เต็ม — อาจใช้ RAM ช่วย";
-      else hint = "พอดีกับการ์ด";
-      if (res.note) hint = res.note;
-      $(ids.hint).textContent = hint;
+
+      // Compare against usable free memory (minus a small system reserve),
+      // and show the card/machine total + live free memory separately.
+      const vramTotal = res.gpu_total_gib != null ? Number(res.gpu_total_gib) : null;
+      const vramFree = res.gpu_free_gib != null ? Number(res.gpu_free_gib) : null;
+      let vramCap = Number(res.vram_usable_gib);
+      if (!Number.isFinite(vramCap) || vramCap <= 0) {
+        vramCap = Number.isFinite(vramTotal) && vramTotal > 0
+          ? vramTotal
+          : (Number(res.vram_budget_gib) || 12);
+      }
+      const vramPct = vramCap > 0 ? (gpuGib / vramCap) * 100 : 0;
+      const vramShortage = gpuGib - vramCap;
+      const vramHeadroom = res.vram_headroom_gib != null
+        ? Number(res.vram_headroom_gib)
+        : Math.max(0, -vramShortage);
+      $(ids.text).textContent = `${gpuGib.toFixed(2)} / ${vramCap.toFixed(1)} GB`;
+      $(ids.pct).textContent = `${vramPct.toFixed(0)}%`;
+      setBar($(ids.bar), vramPct, 82, 96);
+      let vramHint;
+      if (res.fits_vram === false || vramPct > 100) {
+        vramHint = `ไม่พอ — ขาด ${Math.max(0, vramShortage).toFixed(2)} GB`;
+      } else if (vramPct >= 90) {
+        vramHint = `ใกล้เต็ม — เหลือ ${vramHeadroom.toFixed(2)} GB`;
+      } else if (res.note) {
+        vramHint = res.note;
+      } else {
+        vramHint = "พอดีกับ VRAM ที่ใช้ได้";
+      }
+      $(ids.hint).textContent = vramHint;
+      const vramSpecParts = [];
+      if (Number.isFinite(vramTotal) && vramTotal > 0) {
+        vramSpecParts.push(`การ์ด ${vramTotal.toFixed(1)} GB`);
+      }
+      if (Number.isFinite(vramFree)) {
+        vramSpecParts.push(`ว่าง ${vramFree.toFixed(1)} GB`);
+      }
+      const vramReserve = Number(res.vram_reserve_gib);
+      if (Number.isFinite(vramReserve) && vramReserve > 0) {
+        vramSpecParts.push(`เผื่อระบบ ${vramReserve.toFixed(1)} GB`);
+      }
+      vramSpecParts.push(`ใช้ได้ ${vramCap.toFixed(1)} GB`);
+      vramSpecParts.push(
+        vramShortage > 0
+          ? `ขาด ${vramShortage.toFixed(2)} GB`
+          : `เหลือหลังโหลด ${vramHeadroom.toFixed(2)} GB`
+      );
+      renderEstimateSpec(vramSpecEl, vramSpecParts);
 
       const ramGib = Number(res.ram_gib ?? res.estimated_ram_gib ?? 0);
-      const sysRam = Number(res.system_ram_gib || 0);
-      const ramBase = sysRam || Math.max(ramGib, 1);
-      const ramPct = ramBase ? (ramGib / ramBase) * 100 : 0;
-      $(ids.ramText).textContent = `${ramGib.toFixed(2)} GB${sysRam ? ` / ${sysRam.toFixed(1)} GB` : ""}`;
-      $(ids.ramPct).textContent = sysRam ? `${ramPct.toFixed(0)}%` : "—";
-      setBar($(ids.ramBar), sysRam ? ramPct : Math.min(100, ramPct), 82, 96);
-      if (res.fits_ram === false) {
-        $(ids.ramHint).textContent = `เสี่ยงเกิน RAM เครื่อง (${sysRam.toFixed(1)} GB)`;
-      } else if (res.moe_cpu_offload) {
-        $(ids.ramHint).textContent = `MoE CPU offload: ~${Math.round((Number(res.moe_expert_fraction) || 0) * 100)}% routed experts ไป System RAM`;
-      } else {
-        $(ids.ramHint).textContent = "รวมน้ำหนักที่ offload ไป CPU + KV cache";
+      const ramTotal = Number(res.system_ram_gib || 0);
+      const ramFree = res.system_ram_available_gib != null ? Number(res.system_ram_available_gib) : null;
+      let ramCap = Number(res.ram_usable_gib);
+      if (!Number.isFinite(ramCap) || ramCap < 0) {
+        ramCap = Number.isFinite(ramFree) && ramFree > 0
+          ? ramFree
+          : (ramTotal || Math.max(ramGib, 1));
       }
+      const ramShortage = ramGib - ramCap;
+      const ramHeadroom = res.ram_headroom_gib != null
+        ? Number(res.ram_headroom_gib)
+        : Math.max(0, -ramShortage);
+      const ramPct = ramCap > 0 ? (ramGib / ramCap) * 100 : 0;
+      $(ids.ramText).textContent = ramCap > 0
+        ? `${ramGib.toFixed(2)} / ${ramCap.toFixed(1)} GB`
+        : `${ramGib.toFixed(2)} GB`;
+      $(ids.ramPct).textContent = ramCap > 0 ? `${ramPct.toFixed(0)}%` : "—";
+      setBar($(ids.ramBar), ramCap > 0 ? ramPct : 0, 82, 96);
+      let ramHint;
+      if (res.fits_ram === false || (ramCap > 0 && ramPct > 100)) {
+        ramHint = `RAM ไม่พอ — ขาด ${Math.max(0, ramShortage).toFixed(2)} GB`;
+      } else if (res.moe_cpu_offload) {
+        ramHint = `MoE CPU offload: ~${Math.round((Number(res.moe_expert_fraction) || 0) * 100)}% routed experts ไป System RAM`;
+      } else if (ramGib <= 0.005) {
+        ramHint = "ไม่ได้ใช้ RAM เพิ่ม — น้ำหนักและ KV cache อยู่บน VRAM ทั้งหมด";
+      } else {
+        ramHint = "รวมน้ำหนักที่ offload ไป CPU + KV cache";
+      }
+      $(ids.ramHint).textContent = ramHint;
+      const ramSpecParts = [];
+      if (ramTotal > 0) ramSpecParts.push(`RAM ${ramTotal.toFixed(1)} GB`);
+      if (Number.isFinite(ramFree)) ramSpecParts.push(`ว่าง ${ramFree.toFixed(1)} GB`);
+      const ramReserve = Number(res.ram_reserve_gib);
+      if (Number.isFinite(ramReserve) && ramReserve > 0) {
+        ramSpecParts.push(`เผื่อระบบ ${ramReserve.toFixed(1)} GB`);
+      }
+      if (ramCap > 0) {
+        ramSpecParts.push(`ใช้ได้ ${ramCap.toFixed(1)} GB`);
+        ramSpecParts.push(
+          ramShortage > 0
+            ? `ขาด ${ramShortage.toFixed(2)} GB`
+            : `เหลือหลังโหลด ${ramHeadroom.toFixed(2)} GB`
+        );
+      }
+      renderEstimateSpec(ramSpecEl, ramSpecParts);
 
-      const parts = [];
+      const lines = [];
+      lines.push(
+        `Weights: ไฟล์ ${Number(res.size_gib || 0).toFixed(2)} GB → VRAM ${Number(res.weights_vram_gib || 0).toFixed(2)} GB · RAM ${Number(res.weights_ram_gib || 0).toFixed(2)} GB`
+      );
+      const kvLine = [`KV cache: ${Number(res.kv_gib || 0).toFixed(2)} GB`];
+      if (res.kv_source === "gguf" && res.kv_layers) {
+        kvLine.push(`${res.kv_layers} layers × ${res.kv_heads || "?"} KV heads × ${res.kv_head_dim || "?"} dim`);
+        if (res.kv_bytes_per_token) kvLine.push(`${fmtNum(res.kv_bytes_per_token)} B/token`);
+      } else if (res.kv_source === "fallback") {
+        kvLine.push("fallback heuristic (ไม่พบ metadata)");
+      }
+      kvLine.push(`${res.cache_type_k || "?"}/${res.cache_type_v || "?"}`);
+      if (Number(res.kv_vram_gib || 0) > 0 || Number(res.kv_ram_gib || 0) > 0) {
+        kvLine.push(`VRAM ${Number(res.kv_vram_gib || 0).toFixed(2)} GB · RAM ${Number(res.kv_ram_gib || 0).toFixed(2)} GB`);
+      }
+      lines.push(kvLine.join(" · "));
+      if (Number(res.aux_overhead_gib || 0) > 0) {
+        const auxItems = Array.isArray(res.aux_overhead_items) ? res.aux_overhead_items : [];
+        const auxText = auxItems.length
+          ? auxItems.map((x) => `${String(x.kind || "").toUpperCase()} ${Number(x.overhead_gib || 0).toFixed(2)} GB`).join(" + ")
+          : `+${Number(res.aux_overhead_gib || 0).toFixed(2)} GB`;
+        lines.push(`Companion overhead (VRAM): ${auxText}`);
+      }
       if (res.moe_cpu_offload) {
         const why = (res.moe_offload_reasons || []).join(", ");
-        parts.push(`MoE CPU offload${why ? ` (${why})` : ""}: ~${Math.round((Number(res.moe_expert_fraction) || 0) * 100)}% routed experts อยู่บน RAM`);
+        const layers = res.moe_cpu_layers != null && res.total_layers
+          ? ` (${res.moe_cpu_layers}/${res.total_layers} layers)`
+          : "";
+        lines.push(
+          `MoE CPU offload${layers}${why ? ` (${why})` : ""}: ~${Math.round((Number(res.moe_expert_fraction) || 0) * 100)}% routed experts อยู่บน RAM`
+        );
       } else if (res.moe) {
-        parts.push("MoE model — ยังไม่เปิด CPU offload (ทุกลูกถ่วงอยู่บน VRAM)");
+        lines.push("MoE model — ยังไม่เปิด CPU offload (tensors ทั้งหมดอยู่บน VRAM)");
       }
-      parts.push(`Weights: VRAM ${Number(res.weights_vram_gib || 0).toFixed(2)} GB · RAM ${Number(res.weights_ram_gib || 0).toFixed(2)} GB`);
-      parts.push(`KV cache: ${Number(res.kv_gib || 0).toFixed(2)} GB (${res.cache_type_k || "?"}/${res.cache_type_v || "?"}, FA ${res.flash_attention || "?"})`);
       if (res.gpu_offload_fraction != null && Number(res.gpu_offload_fraction) < 1) {
-        parts.push(`GPU layers ${res.gpu_layers}: ${Math.round(Number(res.gpu_offload_fraction) * 100)}% ของ layers`);
+        lines.push(`GPU layers ${res.gpu_layers}/${res.total_layers || "?"}: ${Math.round(Number(res.gpu_offload_fraction) * 100)}% ของ layers`);
       }
       if (Number(res.dot_lookalikes_fixed) > 0) {
-        parts.push(`แปลงอักขระคล้ายจุดใน Extra flags ${res.dot_lookalikes_fixed} ตัวเป็น . แล้ว`);
+        lines.push(`แปลงอักขระคล้ายจุดใน Extra flags ${res.dot_lookalikes_fixed} ตัวเป็น . แล้ว`);
       }
-      $(ids.breakdown).textContent = parts.join(" · ");
+      if (res.flash_attention && res.flash_attention !== "on") {
+        lines.push(`Flash attention: ${res.flash_attention} (ไม่มีผลต่อขนาด KV cache)`);
+      }
+      renderEstimateBreakdown($(ids.breakdown), lines);
     } catch (e) {
       if (seq !== state.estimateSeq) return;
       $(ids.text).textContent = "ประเมินไม่ได้";
       $(ids.hint).textContent = e.message;
       $(ids.ramText).textContent = "—";
       $(ids.ramHint).textContent = e.message;
+      renderEstimateSpec(vramSpecEl, []);
+      renderEstimateSpec(ramSpecEl, []);
+      renderEstimateBreakdown($(ids.breakdown), []);
+      setBar($(ids.bar), 0);
+      setBar($(ids.ramBar), 0);
     }
   }
 
@@ -4845,7 +5000,7 @@
         if (m.strata_fallback_port != null) extra.push(`fallback ${m.strata_fallback_port}`);
         sub.textContent = `Strata · แยกพอร์ต ${port} · ${status}${extra.length ? ` · ${extra.join(" · ")}` : ""}`;
       } else {
-        sub.textContent = "llama-swap · โหลดทีละโมเดลและคืน VRAM อัตโนมัติ";
+        sub.textContent = "";
       }
     }
     updateChatEmptyModel();
@@ -6118,8 +6273,8 @@
       const lines = [
         `mode        : single admin password`,
         `password    : ${d.pin ? "PIN (numeric keypad)" : "text"}`,
-        `remember    : ${d.remember_days} วัน`,
-        `fallback    : ${d.remember_hours} ชั่วโมง (ไม่เลือกจำ)`,
+        `remember    : ${d.remember_days} days`,
+        `fallback    : ${d.remember_hours} hours (when "remember me" is off)`,
         `cookie      : HttpOnly · SameSite=Lax · Secure=${location.protocol === "https:" ? "true" : "false"}`,
         `source      : dashboard/.env`,
       ];
@@ -6201,16 +6356,6 @@
       if (sel.value !== selected) sel.value = "all";
     }
 
-    const note = $("usageScopeNote");
-    if (note) {
-      if (selected === "all") {
-        note.textContent = "กราฟและตัวเลขด้านบนแสดงแบบรวมทุก API / key — เลือกคีย์จากเมนูเพื่อดูเฉพาะคีย์นั้น";
-      } else {
-        const hit = keys.find((k) => k.id === selected);
-        const label = hit?.label || hit?.key_name || selected;
-        note.textContent = `กำลังแสดงเฉพาะ “${label}” — ตาราง By API / key ยังแสดงทุกคีย์เพื่อเปรียบเทียบ`;
-      }
-    }
     const title = $("usageChartTitle");
     if (title) {
       const hit = keys.find((k) => k.id === selected);
@@ -6414,9 +6559,8 @@
     });
     const cp = state.hf.kind === "checkpoint";
     $("hfSearchTitle").textContent = cp ? "ค้นหาโมเดลภาพจาก Hugging Face" : "ค้นหาโมเดล LLM จาก Hugging Face";
-    $("hfSearchHint").textContent = cp
-      ? "กรองเฉพาะไฟล์ .safetensors ระดับบนสุด • ดาวน์โหลดลง ComfyUI/models/checkpoints • SDXL fp16 ~7 GB"
-      : "กรองไฟล์ .gguf / .strata • แสดงขนาดรวมและความเข้ากันได้กับ VRAM 12 GB • รองรับ GGUF แบบแบ่งส่วน";
+    const hfHint = $("hfSearchHint");
+    if (hfHint) hfHint.textContent = "";
     $("hfQuery").placeholder = cp
       ? "ค้นหา เช่น sdxl, pony, illustrious, juggernaut…"
       : "ค้นหา เช่น gemma, qwen, llama, deepseek…";
@@ -6428,9 +6572,7 @@
     state.hf.files = [];
     $("hfResults").innerHTML = "";
     $("hfRepoTitle").textContent = cp ? "ไฟล์โมเดลภาพ" : "ไฟล์โมเดล";
-    $("hfRepoHint").textContent = cp
-      ? "เลือก repo เพื่อดูไฟล์ .safetensors ที่ใช้ได้"
-      : "เลือก repo จากผลค้นหาเพื่อดูไฟล์ .gguf / .strata";
+    $("hfRepoHint").textContent = "";
     $("hfFiles").innerHTML = `<p class="muted">ยังไม่ได้เลือก repo</p>`;
     $("hfRepoLink").classList.add("hidden");
     $("hfRepoPanel")?.classList.add("hidden");
@@ -7868,7 +8010,7 @@
     ctx.clearRect(0, 0, cw, ch);
     const css = getComputedStyle(document.documentElement);
     const accent = (css.getPropertyValue("--accent") || "#e9e7f0").trim() || "#e9e7f0";
-    const grid = "rgba(255,255,255,.07)";
+    const grid = (css.getPropertyValue("--chart-grid") || "").trim() || "rgba(255,255,255,.07)";
     const muted = (css.getPropertyValue("--muted-2") || "#70707a").trim() || "#70707a";
     if (!pts.length) {
       ctx.fillStyle = muted;
@@ -10893,13 +11035,403 @@
     }
   }
 
+  // ------------------------------------------------------------------ navigation extras
+  // status strip on Overview, "go to" palette (Ctrl+K), g-key shortcuts, collapsible power panel
+  let stripAction = null;
+
+  function stripSet(el, text) {
+    if (!el || el.dataset.v === text) return;
+    el.dataset.v = text;
+    el.textContent = text;
+  }
+
+  function renderStatusStrip(s, lm, g, entries) {
+    const strip = $("statusStrip");
+    if (!strip) return;
+    const mem = s.mem || {};
+    const disk = s.disk || {};
+    const vramPct = g && g.mem_total ? (g.mem_used / g.mem_total) * 100 : null;
+    const ramPct = mem.percent == null ? null : Number(mem.percent);
+    const diskPct = disk.percent == null ? null : Number(disk.percent);
+    const hotVram = vramPct != null && vramPct >= 93;
+    const hotRam = ramPct != null && ramPct >= 93;
+    const hotDisk = diskPct != null && diskPct >= 94;
+
+    let level = "good";
+    let title = "พร้อมใช้งาน";
+    let model = "";
+    let msg = "";
+    let action = null;
+    if (!lm.ok) {
+      level = "bad";
+      title = "ระบบ AI ยังไม่พร้อมใช้งาน";
+      msg = "";
+      action = { label: "ดู Log", tab: "logs" };
+    } else if (hotVram || hotRam) {
+      level = "warn";
+      title = "ทรัพยากรใกล้เต็ม";
+      msg = "";
+      action = { label: "คืน VRAM", run: () => unloadAllModels() };
+    } else if (hotDisk) {
+      level = "warn";
+      title = "ทรัพยากรใกล้เต็ม";
+      msg = "พื้นที่ดิสก์เหลือน้อย";
+      action = { label: "ไปที่ตั้งค่า", tab: "settings" };
+    } else if (!entries.length) {
+      if (lm.models != null && Number(lm.models) === 0) {
+        level = "warn";
+        title = "ยังไม่มีโมเดลในเครื่อง";
+        msg = "";
+        action = { label: "ดาวน์โหลดโมเดล", tab: "downloads" };
+      } else {
+        title = "พร้อมใช้งาน — ยังไม่มีโมเดลที่โหลด";
+        msg = "";
+        action = { label: "เลือกโมเดล", tab: "models" };
+      }
+    } else {
+      const first = entries[0] || {};
+      model = String(first.display_name || first.model || first.id || "");
+      if (entries.length > 1) model += ` +${entries.length - 1}`;
+      action = { label: "ไปที่แชท", tab: "chat" };
+    }
+
+    strip.classList.toggle("good", level === "good");
+    strip.classList.toggle("warn", level === "warn");
+    strip.classList.toggle("bad", level === "bad");
+    stripSet($("statusStripTitle"), title);
+    stripSet($("statusStripModel"), model);
+    const msgEl = $("statusStripMsg");
+    if (msgEl) {
+      msgEl.classList.toggle("hidden", !msg);
+      stripSet(msgEl, msg);
+    }
+    const chip = (id, val, hot) => {
+      const el = $(id);
+      if (!el) return;
+      el.classList.toggle("hidden", val == null);
+      el.classList.toggle("hot", !!hot);
+      const b = el.querySelector("b");
+      if (b && val != null) stripSet(b, val);
+    };
+    chip("stripVram", vramPct == null ? null : `${vramPct.toFixed(0)}%`, hotVram);
+    chip("stripRam", ramPct == null ? null : `${ramPct.toFixed(0)}%`, hotRam);
+    chip("stripDisk", disk.free == null ? null : fmtBytes(disk.free), hotDisk);
+    stripAction = action;
+    const btn = $("statusStripAction");
+    if (btn) {
+      btn.classList.toggle("hidden", !action);
+      if (action) stripSet(btn, action.label);
+    }
+  }
+
+  function isTypingTarget(el) {
+    if (!el || !el.tagName) return false;
+    const tag = el.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+    if (el.isContentEditable) return true;
+    return !!(el.closest && el.closest(".xterm"));
+  }
+
+  // English search keywords so the palette also works when the UI language is EN
+  const CMD_KW = {
+    overview: "overview home dashboard status",
+    models: "models load unload gguf context",
+    chat: "chat generate playground",
+    images: "images comfyui sdxl flux",
+    downloads: "downloads huggingface hf gguf",
+    api: "api keys usage gateway",
+    logs: "logs log errors",
+    terminal: "terminal shell ssh",
+    tailscale: "tailscale vpn network",
+    setup: "setup install components",
+    settings: "settings security update backup reboot shutdown password 2fa",
+  };
+  const cmd = { open: false, items: [], shown: [], sel: 0, prevFocus: null };
+
+  function cmdBuildItems() {
+    const pages = TAB_NAMES.map((name) => ({
+      label: TAB_TITLES[name],
+      hint: TAB_HINTS[name] || "",
+      key: `g ${TAB_KEYS[name]}`,
+      kw: `${name} ${CMD_KW[name] || ""}`,
+      run: () => setTab(name),
+    }));
+    const actions = [
+      {
+        label: "รีเฟรชข้อมูล",
+        hint: "",
+        kw: "refresh reload update",
+        run: () => { refreshStatus(); refreshModels(); },
+      },
+      {
+        label: "คืน VRAM ทั้งหมด",
+        hint: "",
+        kw: "unload free vram eject",
+        run: () => unloadAllModels(),
+      },
+      {
+        label: "สลับธีม",
+        hint: "",
+        kw: "theme dark light sky classic minimal",
+        run: () => {
+          const order = Object.keys(THEME_LABELS);
+          applyTheme(order[(order.indexOf(currentTheme()) + 1) % order.length]);
+          toast(`ใช้ธีม ${THEME_LABELS[currentTheme()]} แล้ว`);
+        },
+      },
+      {
+        label: "สลับภาษา (TH/EN)",
+        hint: "",
+        kw: "language thai english",
+        run: () => $("langBtn")?.click(),
+      },
+      {
+        label: "เปิดคอมโพเนนต์เสริม",
+        hint: "",
+        kw: "components optional strata openwebui comfyui ollama",
+        run: () => document.querySelector("[data-open-components]")?.click(),
+      },
+    ];
+    return pages.concat(actions);
+  }
+
+  function cmdHighlight() {
+    const list = $("cmdList");
+    if (!list) return;
+    list.querySelectorAll(".cmd-item").forEach((li, i) => {
+      const on = i === cmd.sel;
+      li.classList.toggle("active", on);
+      li.setAttribute("aria-selected", on ? "true" : "false");
+      if (on && li.scrollIntoView) li.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  function cmdRender() {
+    const list = $("cmdList");
+    if (!list) return;
+    const q = String($("cmdInput")?.value || "").trim().toLowerCase();
+    const terms = q.split(/\s+/).filter(Boolean);
+    cmd.shown = cmd.items.filter((it) => {
+      if (!terms.length) return true;
+      const hay = `${it.label} ${it.hint} ${it.kw || ""} ${it.key || ""}`.toLowerCase();
+      return terms.every((t) => hay.includes(t));
+    });
+    if (cmd.sel >= cmd.shown.length) cmd.sel = Math.max(0, cmd.shown.length - 1);
+    list.textContent = "";
+    if (!cmd.shown.length) {
+      const li = document.createElement("li");
+      li.className = "cmd-empty";
+      li.textContent = "ไม่พบรายการที่ตรงกัน";
+      list.appendChild(li);
+      return;
+    }
+    cmd.shown.forEach((it, i) => {
+      const li = document.createElement("li");
+      li.className = "cmd-item";
+      li.setAttribute("role", "option");
+      li.dataset.idx = String(i);
+      const main = document.createElement("span");
+      main.className = "cmd-main";
+      const label = document.createElement("span");
+      label.className = "cmd-label";
+      label.textContent = it.label;
+      main.appendChild(label);
+      if (it.hint) {
+        const hint = document.createElement("span");
+        hint.className = "cmd-hint";
+        hint.textContent = it.hint;
+        main.appendChild(hint);
+      }
+      li.appendChild(main);
+      if (it.key) {
+        const k = document.createElement("kbd");
+        k.textContent = it.key;
+        li.appendChild(k);
+      }
+      list.appendChild(li);
+    });
+    cmdHighlight();
+  }
+
+  function cmdOpen() {
+    const root = $("cmdPalette");
+    if (!root || cmd.open) return;
+    cmd.items = cmdBuildItems();
+    cmd.sel = 0;
+    cmd.prevFocus = document.activeElement;
+    cmd.open = true;
+    setSidebarOpen(false);
+    root.classList.remove("hidden");
+    const input = $("cmdInput");
+    if (input) input.value = "";
+    cmdRender();
+    requestAnimationFrame(() => { if (input) input.focus(); });
+  }
+
+  function cmdClose(restoreFocus = true) {
+    const root = $("cmdPalette");
+    if (!root || !cmd.open) return;
+    root.classList.add("hidden");
+    cmd.open = false;
+    const back = cmd.prevFocus;
+    cmd.prevFocus = null;
+    if (restoreFocus && back && back.focus) { try { back.focus(); } catch {} }
+  }
+
+  function cmdRun(idx) {
+    const it = cmd.shown[idx];
+    if (!it) return;
+    cmdClose(false);
+    try { it.run(); } catch (e) { toast(String((e && e.message) || e), true); }
+  }
+
+  function initPowerCollapse() {
+    const btn = $("powerToggle");
+    const body = $("powerBody");
+    if (!btn || !body) return;
+    let collapsed = false;
+    try {
+      const saved = localStorage.getItem("lmstudio.power.collapsed");
+      collapsed = saved === null
+        ? !!(window.matchMedia && window.matchMedia("(max-width: 820px)").matches)
+        : saved === "1";
+    } catch {}
+    const apply = () => {
+      body.classList.toggle("hidden", collapsed);
+      $("powerPeriods")?.classList.toggle("hidden", collapsed);
+      btn.textContent = collapsed ? "แสดงกราฟ" : "ซ่อนกราฟ";
+      btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    };
+    apply();
+    btn.addEventListener("click", () => {
+      collapsed = !collapsed;
+      try { localStorage.setItem("lmstudio.power.collapsed", collapsed ? "1" : "0"); } catch {}
+      apply();
+      if (!collapsed) requestAnimationFrame(() => { drawPowerChart(); });
+    });
+  }
+
+  // keeps the chat glued to the visible area when the on-screen keyboard opens (iOS / iPadOS)
+  function initMobileViewport() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const root = document.documentElement;
+    let last = 0;
+    const inChat = () => document.body.classList.contains("chat-active");
+    const apply = () => {
+      if (vv.scale > 1.01) return; // pinch-zoom shrinks the visual viewport — ignore it
+      const h = Math.round(vv.height);
+      if (!h || h === last) return;
+      last = h;
+      root.style.setProperty("--app-h", `${h}px`);
+      if (inChat()) {
+        if (window.scrollY || vv.offsetTop) window.scrollTo(0, 0);
+        try { scrollChatToEnd(); } catch { /* chat not ready */ }
+      }
+    };
+    vv.addEventListener("resize", apply);
+    vv.addEventListener("scroll", () => {
+      if (inChat() && vv.offsetTop > 0 && vv.scale <= 1.01) window.scrollTo(0, 0);
+    });
+    apply();
+  }
+
+  function initNavExtras() {
+    // sidebar tooltips show the shortcut
+    document.querySelectorAll(".sidebar .tab[data-tab]").forEach((b) => {
+      const k = TAB_KEYS[b.dataset.tab];
+      if (k) b.title = `${TAB_TITLES[b.dataset.tab] || b.textContent.trim()} (g ${k})`;
+    });
+
+    // browser Back/Forward and manual #hash edits switch tabs
+    window.addEventListener("hashchange", () => {
+      const t = tabFromHash();
+      if (t && t !== state.activeTab) setTab(t);
+    });
+
+    // status strip action
+    $("statusStripAction")?.addEventListener("click", () => {
+      const a = stripAction;
+      if (!a) return;
+      if (a.tab) setTab(a.tab);
+      else if (a.run) a.run();
+    });
+
+    // palette
+    $("cmdOpenBtn")?.addEventListener("click", cmdOpen);
+    document.querySelectorAll("[data-cmd-close]").forEach((el) => el.addEventListener("click", () => cmdClose()));
+    const input = $("cmdInput");
+    input?.addEventListener("input", () => { cmd.sel = 0; cmdRender(); });
+    input?.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!cmd.shown.length) return;
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        cmd.sel = (cmd.sel + step + cmd.shown.length) % cmd.shown.length;
+        cmdHighlight();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        cmdRun(cmd.sel);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        cmdClose();
+      }
+    });
+    const list = $("cmdList");
+    list?.addEventListener("click", (e) => {
+      const li = e.target.closest && e.target.closest(".cmd-item");
+      if (li) cmdRun(Number(li.dataset.idx));
+    });
+    list?.addEventListener("mousemove", (e) => {
+      const li = e.target.closest && e.target.closest(".cmd-item");
+      if (!li) return;
+      const i = Number(li.dataset.idx);
+      if (i !== cmd.sel) { cmd.sel = i; cmdHighlight(); }
+    });
+
+    // global shortcuts: Ctrl/Cmd+K or "/" = palette, "g" then a letter = go to tab
+    let gAt = 0;
+    document.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (cmd.open) {
+        if (e.key === "Escape") { e.preventDefault(); cmdClose(); }
+        else if (e.key === "Tab") { e.preventDefault(); $("cmdInput")?.focus(); }
+        return;
+      }
+      const inTerminal = !!(e.target && e.target.closest && e.target.closest(".xterm"));
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && String(e.key).toLowerCase() === "k") {
+        if (inTerminal) return; // Ctrl+K is "kill line" in a shell
+        e.preventDefault();
+        cmdOpen();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+      if (isTypingTarget(e.target)) return;
+      const key = String(e.key || "").toLowerCase();
+      if (key === "/") { e.preventDefault(); cmdOpen(); return; }
+      if (gAt && Date.now() - gAt < 1500) {
+        gAt = 0;
+        const name = TAB_NAMES.find((n) => TAB_KEYS[n] === key);
+        if (name) { e.preventDefault(); setTab(name); }
+        return;
+      }
+      if (key === "g") gAt = Date.now();
+    });
+
+    initPowerCollapse();
+    initMobileViewport();
+    $("navUnloadAll")?.addEventListener("click", () => { setSidebarOpen(false); unloadAllModels(); });
+  }
+
   function bind() {
     applyTheme(currentTheme(), false);
+    initNavExtras();
     if (window.LMI18N) window.LMI18N.init();
     $("langBtn")?.addEventListener("click", () => {
       const next = window.LMI18N && window.LMI18N.getLang() === "en" ? "th" : "en";
       if (window.LMI18N) window.LMI18N.setLang(next);
-      toast(next === "en" ? "Language: English" : "ภาษา: ไทย");
+      toast(next === "en" ? "Language: English" : "Language: Thai");
     });
     $("confirmOk")?.addEventListener("click", () => settleConfirm(true));
     $("confirmCancel")?.addEventListener("click", () => settleConfirm(false));
@@ -11482,7 +12014,8 @@
     initChatHistory();
     let savedTab = null;
     try { savedTab = localStorage.getItem("lmstudio.tab"); } catch {}
-    const initial = ["overview", "models", "chat", "images", "downloads", "api", "logs", "terminal", "tailscale", "setup", "settings"].includes(savedTab) ? savedTab : "overview";
+    const initial = tabFromHash() || (TAB_NAMES.includes(savedTab) ? savedTab : "overview");
+    try { history.replaceState(null, "", `#${initial}`); } catch {}
     setTab(initial);
 
     await Promise.allSettled([

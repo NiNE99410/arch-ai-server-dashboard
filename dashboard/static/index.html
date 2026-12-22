@@ -1,23 +1,26 @@
 <!doctype html>
-<html lang="th">
+<html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0c0d10">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#161618">
   <script>
     (function () {
+      var root = document.documentElement;
       try {
         var t = localStorage.getItem("lmstudio.theme");
-        // The "industrial" theme was removed — anyone who had it selected
-        // falls back to the original default.
-        if (t === "industrial") {
-          t = "minimal";
-          localStorage.setItem("lmstudio.theme", t);
+        var legacy = { "deepseek": "sky", "deepseek-light": "sky-light" }; if (legacy[t]) { t = legacy[t]; localStorage.setItem("lmstudio.theme", t); } if (["sky", "sky-light", "minimal", "classic"].indexOf(t) < 0) t = "sky";
+        root.setAttribute("data-theme", t);
+        var lang = localStorage.getItem("lmstudio.lang") === "th" ? "th" : "en";
+        root.setAttribute("lang", lang);
+        if (lang === "en") {
+          // hide the Thai source text until the translator has run
+          root.classList.add("i18n-pending");
+          setTimeout(function () { root.classList.remove("i18n-pending"); }, 2500);
         }
-        if (t !== "classic") t = "minimal";
-        document.documentElement.setAttribute("data-theme", t);
       } catch (e) {
-        document.documentElement.setAttribute("data-theme", "minimal");
+        root.setAttribute("data-theme", "sky");
+        root.setAttribute("lang", "en");
       }
     })();
   </script>
@@ -55,6 +58,7 @@
     <symbol id="i-wrench" viewBox="0 0 16 16"><path d="M10.4 2.6a3.1 3.1 0 0 0-3.8 3.9L2.8 10.3a1.5 1.5 0 1 0 2.1 2.1l3.8-3.8a3.1 3.1 0 0 0 3.9-3.8l-1.9 1.9-1.7-.5-.5-1.7z"/></symbol>
     <symbol id="i-settings" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.4M8 12.4v1.4M2.2 8h1.4M12.4 8h1.4M3.9 3.9l1 1M11.1 11.1l1 1M12.1 3.9l-1 1M4.9 11.1l-1 1"/></symbol>
     <symbol id="i-components" viewBox="0 0 16 16"><path d="M8 2.2 13 4.8v4.8L8 12.2 3 9.6V4.8z"/><path d="M3 4.8 8 7.4l5-2.6"/><path d="M8 7.4v4.8"/><path d="M10.4 10.8v2.6"/><path d="M9.1 12.1h2.6"/></symbol>
+    <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="m10.2 10.2 3.4 3.4"/></symbol>
     <symbol id="i-doc" viewBox="0 0 16 16"><path d="M4 2.4h5l3 3v8.2H4z"/><path d="M9 2.4v3h3"/><path d="M5.8 8h4.4M5.8 10.4h4.4"/></symbol>
     <symbol id="i-tailscale" viewBox="0 0 16 16"><circle cx="4" cy="4" r="1.2"/><circle cx="8" cy="4" r="1.2"/><circle cx="12" cy="4" r="1.2"/><circle cx="4" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12" cy="8" r="1.2"/><circle cx="4" cy="12" r="1.2"/><circle cx="8" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/></symbol>
   </defs>
@@ -68,14 +72,26 @@
         <h1>Arch Local AI <em>Dashboard</em></h1>
       </div>
     </div>
+    <button id="cmdOpenBtn" class="nav-search" type="button" aria-haspopup="dialog" aria-controls="cmdPalette">
+      <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+      <span>ไปที่หน้า…</span>
+      <kbd>Ctrl K</kbd>
+    </button>
     <nav class="tabs" id="tabs" role="tablist">
       <div class="nav-group nav-primary">
+        <p class="nav-label">ใช้งานหลัก</p>
         <button class="tab active" data-tab="overview" type="button"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><span>ภาพรวม</span></button>
         <button class="tab" data-tab="models" type="button"><svg class="ic" aria-hidden="true"><use href="#i-cube"/></svg><span>โมเดล</span></button>
         <button class="tab" data-tab="chat" type="button"><svg class="ic" aria-hidden="true"><use href="#i-chat"/></svg><span>แชท / Generate</span></button>
         <button class="tab" data-tab="images" type="button"><svg class="ic" aria-hidden="true"><use href="#i-image"/></svg><span>รูปภาพ</span></button>
+      </div>
+      <div class="nav-group nav-manage">
+        <p class="nav-label">จัดการข้อมูล</p>
         <button class="tab" data-tab="downloads" type="button"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>ดาวน์โหลด</span></button>
         <button class="tab" data-tab="api" type="button"><svg class="ic" aria-hidden="true"><use href="#i-code"/></svg><span>API &amp; การใช้</span></button>
+      </div>
+      <div class="nav-group nav-system">
+        <p class="nav-label">ดูแลระบบ</p>
         <button class="tab" data-tab="logs" type="button"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg><span>Log</span></button>
         <button class="tab" data-tab="terminal" type="button"><svg class="ic" aria-hidden="true"><use href="#i-terminal"/></svg><span>Terminal</span></button>
         <button class="tab" data-tab="tailscale" type="button"><svg class="ic" aria-hidden="true"><use href="#i-tailscale"/></svg><span>Tailscale</span></button>
@@ -84,32 +100,50 @@
       <div class="nav-group nav-secondary">
         <button class="tab" data-tab="settings" type="button"><svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg><span>ตั้งค่า</span></button>
         <button class="nav-action" type="button" data-open-components><svg class="ic" aria-hidden="true"><use href="#i-components"/></svg><span>คอมโพเนนต์เสริม</span></button>
-        <button class="nav-action" type="button" data-goto="overview"><svg class="ic" aria-hidden="true"><use href="#i-doc"/></svg><span>Docs / Status</span></button>
+        <button class="nav-action nav-only-small" id="navUnloadAll" type="button"><svg class="ic" aria-hidden="true"><use href="#i-eject"/></svg><span>คืน VRAM ทั้งหมด</span></button>
         <button class="nav-action" type="button" data-logout><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg><span>ออกจากระบบ</span></button>
       </div>
     </nav>
   </aside>
   <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
+  <div id="cmdPalette" class="cmd-palette hidden" role="dialog" aria-modal="true" aria-label="ไปที่หน้า…">
+    <div class="cmd-backdrop" data-cmd-close></div>
+    <div class="cmd-card">
+      <input id="cmdInput" class="cmd-input" type="text" autocomplete="off" spellcheck="false" placeholder="พิมพ์เพื่อค้นหาหน้าหรือคำสั่ง…" aria-label="พิมพ์เพื่อค้นหาหน้าหรือคำสั่ง…" aria-controls="cmdList">
+      <ul id="cmdList" class="cmd-list" role="listbox"></ul>
+      <p class="cmd-foot"><span><kbd>↑</kbd><kbd>↓</kbd> เลื่อนเลือกรายการ</span><span><kbd>Enter</kbd> เปิดรายการที่เลือก</span><span><kbd>Esc</kbd> ปิดหน้าต่างนี้</span></p>
+    </div>
+  </div>
 
   <div class="app-body">
     <header class="topbar">
       <div class="topbar-left">
         <button id="sidebarToggle" class="btn ghost icon-btn sidebar-toggle" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Menu" title="Menu"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
-        <h2 id="pageTitle" class="topbar-title">ภาพรวม</h2>
+        <div class="topbar-titles"><h2 id="pageTitle" class="topbar-title">ภาพรวม</h2><p id="pageHint" class="topbar-hint"></p></div>
       </div>
       <div class="topstatus">
         <span id="serverBadge" class="badge down">llama-swap: ?</span>
         <span id="gpuBadge" class="badge">GPU: ?</span>
-        <button id="langBtn" class="btn ghost small icon-btn" type="button" title="Language / ภาษา" aria-label="Language"><span id="langLabel" class="mono" style="font-size:11px;letter-spacing:.06em">TH</span></button>
+        <button id="langBtn" class="btn ghost small icon-btn" type="button" title="Language / ภาษา" aria-label="Language"><span id="langLabel" class="mono" style="font-size:11px;letter-spacing:.06em">EN</span></button>
         <div class="theme-menu" id="themeMenu">
           <button id="themeBtn" class="btn ghost small" type="button" aria-haspopup="menu" aria-expanded="false" title="Theme / เปลี่ยนธีม">
             <span class="theme-dot" aria-hidden="true"></span>
-            <span id="themeLabel">Minimal</span>
+            <span id="themeLabel">Sky</span>
             <svg class="ic ic-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
           </button>
           <div class="theme-pop hidden" id="themePop" role="menu" aria-label="ธีม · Theme">
             <p class="theme-pop-title">ธีม · Theme</p>
-            <button class="theme-opt" type="button" role="menuitemradio" data-theme-choice="minimal" aria-checked="true">
+            <button class="theme-opt" type="button" role="menuitemradio" data-theme-choice="sky" aria-checked="true">
+              <span class="swatch swatch-sky" aria-hidden="true"></span>
+              <span class="theme-opt-text"><b>Sky</b></span>
+              <svg class="ic theme-check" aria-hidden="true"><use href="#i-check"/></svg>
+            </button>
+            <button class="theme-opt" type="button" role="menuitemradio" data-theme-choice="sky-light" aria-checked="false">
+              <span class="swatch swatch-sky-light" aria-hidden="true"></span>
+              <span class="theme-opt-text"><b>Sky Light</b></span>
+              <svg class="ic theme-check" aria-hidden="true"><use href="#i-check"/></svg>
+            </button>
+            <button class="theme-opt" type="button" role="menuitemradio" data-theme-choice="minimal" aria-checked="false">
               <span class="swatch swatch-minimal" aria-hidden="true"></span>
               <span class="theme-opt-text"><b>Minimal</b></span>
               <svg class="ic theme-check" aria-hidden="true"><use href="#i-check"/></svg>
@@ -121,7 +155,7 @@
             </button>
           </div>
         </div>
-        <button id="unloadAllBtn" class="btn danger-ghost small" type="button" title="Unload every model and free VRAM"><svg class="ic" aria-hidden="true"><use href="#i-eject"/></svg><span>Unload All</span></button>
+        <button id="unloadAllBtn" class="btn danger-ghost small" type="button" title="ปลดโมเดลทั้งหมดและคืน VRAM"><svg class="ic" aria-hidden="true"><use href="#i-eject"/></svg><span>คืน VRAM ทั้งหมด</span></button>
         <a id="openWebuiBtn" class="btn ghost small hide-sm hidden" href="http://127.0.0.1:3000" target="_blank" rel="noopener">Open WebUI</a>
         <button id="refreshBtn" class="btn ghost small icon-btn" type="button" title="Refresh" aria-label="Refresh"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button>
         <button id="topLogoutBtn" class="btn ghost small" type="button" title="ออกจากระบบ" aria-label="ออกจากระบบ"><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg><span class="hide-sm">ออกจากระบบ</span></button>
@@ -132,10 +166,24 @@
   <!-- ================= OVERVIEW ================= -->
   <section id="tab-overview" class="tab-panel active">
     <div class="bento">
+      <article class="panel span-12 status-strip good" id="statusStrip" role="status" aria-live="polite">
+        <span class="strip-dot" aria-hidden="true"></span>
+        <div class="strip-main">
+          <div class="strip-title"><span id="statusStripTitle">กำลังตรวจสอบสถานะ…</span> <b id="statusStripModel" class="mono"></b></div>
+          <p id="statusStripMsg" class="strip-msg"></p>
+        </div>
+        <div class="strip-chips">
+          <span class="strip-chip hidden" id="stripVram"><span>VRAM</span><b>—</b></span>
+          <span class="strip-chip hidden" id="stripRam"><span>RAM</span><b>—</b></span>
+          <span class="strip-chip hidden" id="stripDisk"><span>ดิสก์ว่าง</span><b>—</b></span>
+        </div>
+        <button id="statusStripAction" class="btn ghost small hidden" type="button"></button>
+      </article>
+
       <article class="panel span-8 preset-panel">
         <div class="panel-head wrap">
           <div>
-            <h2>Quick Switch <span class="help-tip" title="กดปุ่มเดียว — โหลดโมเดลและตั้ง Temperature อัตโนมัติ">?</span></h2>
+            <h2>สลับโมเดลด่วน</h2>
           </div>
           <button id="presetManageBtn" class="btn ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg> จัดการ presets</button>
         </div>
@@ -151,12 +199,11 @@
           <button class="btn ghost" data-open-strata type="button">Strata</button>
           <button class="btn ghost" data-open-components type="button">คอมโพเนนต์เสริม</button>
         </div>
-        <div class="hero-status muted"><span id="heroStatus">กำลังตรวจสอบสถานะ…</span></div>
       </article>
 
       <article class="panel span-4 runtime-card metric-card">
         <div class="panel-head">
-          <h2>Active Model <span class="help-tip" title="โมเดลที่โหลดอยู่ใน llama-swap ขณะนี้ — ระบบคืน VRAM อัตโนมัติเมื่อสลับโมเดล">?</span></h2>
+          <h2>โมเดลที่ใช้อยู่</h2>
           <span id="lmStatus" class="badge down">?</span>
         </div>
         <div class="big metric-model mono" id="overviewActiveModel">—</div>
@@ -166,16 +213,17 @@
         </div>
         <div class="kv"><span>Backend</span><b id="overviewActiveBackend" class="mono">—</b></div>
         <div class="kv hidden" id="overviewStrataResRow"><span>Strata RAM / VRAM</span><b id="overviewStrataRes" class="mono">—</b></div>
-        <div class="kv"><span>Models on disk</span><b id="lmModels" class="mono">—</b></div>
-        <div class="kv"><span>Loaded now</span><b id="lmLoaded" class="mono">—</b></div>
-        <div class="kv"><span>Auto-load</span><b id="lmJit" class="mono">—</b></div>
-        <div class="kv"><span>Uptime</span><b id="uptime" class="mono">—</b></div>
+        <div class="kv"><span>โมเดลในเครื่อง</span><b id="lmModels" class="mono">—</b></div>
+        <div class="kv"><span>โหลดอยู่ตอนนี้</span><b id="lmLoaded" class="mono">—</b></div>
+        <div class="kv"><span>โหลดอัตโนมัติ</span><b id="lmJit" class="mono">—</b></div>
+        <div class="kv"><span>ทำงานมาแล้ว</span><b id="uptime" class="mono">—</b></div>
         <div class="quick">
-          <button id="abortBtnOverview" class="btn danger-ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg> Abort generation</button>
+          <button id="abortBtnOverview" class="btn danger-ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg> หยุดการตอบ</button>
           <button id="unloadAllBtn2" class="btn ghost small" type="button">คืน VRAM</button>
         </div>
       </article>
 
+      <h3 class="bento-label">ทรัพยากรเครื่องแบบสด</h3>
       <article class="card span-4 glow metric-card" id="gpuCard">
         <div class="card-title"><span>GPU / Temp</span><span id="gpuName" class="muted mono">—</span></div>
         <div class="big mono"><span id="gpuUtil">—</span><small>%</small></div>
@@ -235,8 +283,8 @@
 
       <article class="panel span-8">
         <div class="panel-head">
-          <h2>Loaded models</h2>
-          <button class="btn ghost small" id="overviewRefresh" type="button">Refresh</button>
+          <h2>โมเดลที่โหลดอยู่</h2>
+          <button class="btn ghost small" id="overviewRefresh" type="button">รีเฟรช</button>
         </div>
         <div id="loadedList" class="loaded-list"><p class="muted">No models loaded.</p></div>
       </article>
@@ -256,7 +304,7 @@
       <article class="panel span-12 power-panel" id="powerPanel">
         <div class="panel-head wrap">
           <div>
-            <h2>Power Usage <span id="powerStatus" class="badge">…</span></h2>
+            <h2>การใช้ไฟ <span id="powerStatus" class="badge">…</span></h2>
             <p class="muted small" id="powerMeta">กำลังโหลดข้อมูลการใช้ไฟ…</p>
           </div>
           <div class="seg" id="powerPeriods" role="tablist" aria-label="ช่วงเวลา Power">
@@ -267,7 +315,9 @@
             <button class="seg-btn" data-power-period="month" type="button">Month</button>
             <button class="seg-btn" data-power-period="year" type="button">Year</button>
           </div>
+          <button id="powerToggle" class="btn ghost small" type="button" aria-expanded="true" aria-controls="powerBody">ซ่อนกราฟ</button>
         </div>
+        <div id="powerBody">
         <div class="stats-grid power-stats">
           <div class="stat"><span>Total</span><b id="powerTotal" class="mono">—</b></div>
           <div class="stat"><span>GPU</span><b id="powerGpu" class="mono">—</b></div>
@@ -291,6 +341,7 @@
           <summary>Raw JSON</summary>
           <pre id="powerRawJson" class="logbox small"></pre>
         </details>
+        </div>
       </article>
 
     </div>
@@ -352,7 +403,6 @@
       <div class="panel-head wrap">
         <h2>ไฟล์ .strata <span id="strataFilesCount" class="badge">0</span></h2>
       </div>
-      <p class="hint">ไฟล์ .strata ที่ดาวน์โหลดไว้ในโฟลเดอร์โมเดล (แสดงสถานะและลบได้)</p>
       <div id="strataFilesList" class="aux-list"><p class="muted">ยังไม่มีไฟล์ .strata</p></div>
     </div>
   </section>
@@ -370,7 +420,7 @@
             <span id="chatInstance" class="badge">no model</span>
             <span id="chatPhase" class="chat-phase">idle</span>
           </div>
-          <p class="chat-sub" id="chatBackendSub">llama-swap · โหลดทีละโมเดลและคืน VRAM อัตโนมัติ</p>
+          <p class="chat-sub" id="chatBackendSub"></p>
         </div>
         <div class="chat-history">
           <div class="chat-history-head">
@@ -441,11 +491,11 @@
             </label>
           </div>
         </details>
-        <label class="check chat-owui-toggle hidden" title="ซ่อนปุ่ม/link และการ์ดตั้งค่า Open WebUI">
+        <label class="check chat-owui-toggle hidden">
           <input id="hideOpenWebuiChk" type="checkbox"> ซ่อน Open WebUI
         </label>
         <div class="quick">
-          <button id="chatBenchmark" class="btn ghost small" type="button" title="รัน prompt มาตรฐานและวัด TTFT / tok/s / peak VRAM"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg> Run Benchmark</button>
+          <button id="chatBenchmark" class="btn ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg> Run Benchmark</button>
         </div>
         <details class="req-preview">
           <summary>API request</summary>
@@ -453,7 +503,7 @@
           <button id="chatCopyCurl" class="btn ghost small" type="button">Copy cURL</button>
         </details>
         <details class="chat-telemetry">
-          <summary><span>Telemetry</span><span class="chat-telemetry-hint">load · TTFT · tok/s · tokens</span></summary>
+          <summary><span>Telemetry</span></summary>
           <div class="progress-row">
             <div class="progress-box">
               <div class="progress-label"><span>Model load</span><b id="statLoad" class="mono">—</b></div>
@@ -522,7 +572,7 @@
               </div>
               <input id="chatTextFiles" class="hidden" type="file" multiple accept=".txt,.md,.json,.csv,.log,.js,.ts,.py,.html,.css,.xml,.yaml,.yml,.ini,.sh,.sql">
               <input id="chatImageFiles" class="hidden" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif">
-              <textarea id="chatInput" class="input" rows="1" placeholder="พิมพ์ข้อความ… (Enter ส่ง, Shift+Enter ขึ้นบรรทัดใหม่)"></textarea>
+              <textarea id="chatInput" class="input" rows="1" placeholder="พิมพ์ข้อความ…"></textarea>
               <div class="composer-actions">
                 <button id="chatSend" class="hidden" type="button">Generate</button>
                 <button id="chatStop" class="btn danger composer-stop" type="button" disabled title="หยุด" aria-label="หยุด">
@@ -772,7 +822,6 @@
       <div class="panel-head wrap">
         <div>
           <h2>โมเดลภาพในเครื่อง <span id="imgModelsCount" class="muted mono"></span></h2>
-          <p class="hint">ไฟล์ใน <code id="imgModelsDir">…</code> • โหลดเพิ่มหรือลบเพื่อคืนพื้นที่ได้จากเว็บ</p>
         </div>
         <div class="toolbar">
           <button class="btn ghost" id="imgModelsRefresh" type="button">Refresh</button>
@@ -826,7 +875,7 @@
       <div class="panel-head wrap">
         <div>
           <h2 id="hfSearchTitle">ค้นหาโมเดล LLM จาก Hugging Face</h2>
-          <p class="hint" id="hfSearchHint">รองรับไฟล์ .gguf / .strata • เช็คขนาดเทียบ VRAM 12 GB</p>
+          <p class="hint" id="hfSearchHint"></p>
         </div>
         <div class="seg" id="hfKind">
           <button class="seg-btn active" data-kind="model" type="button">LLM (.gguf / .strata)</button>
@@ -860,7 +909,7 @@
     <div id="dlPaneStrata" class="dl-pane hidden">
       <div class="panel" id="strataCatalogPanel">
         <div class="panel-head wrap">
-          <h2>Strata Models <span id="strataCatalogCount" class="muted mono"></span> <span class="help-tip" title="แคตตาล็อก Strata — ติดตั้งผ่าน strata install (ไม่ใช้ sudo)">?</span></h2>
+          <h2>Strata Models <span id="strataCatalogCount" class="muted mono"></span></h2>
           <div class="toolbar">
             <span id="strataCatalogDisk" class="pill mono">—</span>
             <button class="btn ghost" id="strataCatalogRefresh" type="button">Refresh</button>
@@ -947,7 +996,6 @@
       <div class="panel-head wrap">
         <div>
           <h2>Terminal <span id="termStatus" class="badge down">ยังไม่เชื่อมต่อ</span></h2>
-          <p class="hint">เชลล์ของเครื่องนี้ผ่านเว็บ — ต้องเข้าสู่ระบบ และเปิดได้สูงสุด 3 เซสชัน</p>
         </div>
         <div class="toolbar">
           <button class="btn" id="termNewTab" type="button">＋ Tab ใหม่</button>
@@ -966,7 +1014,7 @@
   <section id="tab-api" class="tab-panel">
     <div class="panel">
       <div class="panel-head wrap">
-        <h2>API gateway <span class="help-tip" title="เรียก llama-swap (OpenAI-compatible :1234) ผ่านแดชบอร์ดเพื่อวัด token, ความเร็ว, TTFT และเวลาโหลด — นับ usage เมื่อเรียกผ่าน URL ด้านบนเท่านั้น">?</span></h2>
+        <h2>API gateway</h2>
         <div class="toolbar">
           <label class="switch"><input id="apiEnabled" type="checkbox"> <span>Enabled</span></label>
           <label class="switch"><input id="apiRequireKey" type="checkbox"> <span>Require API key</span></label>
@@ -1021,7 +1069,7 @@
             <button class="seg-btn" data-range="30d" type="button">30 days</button>
             <button class="seg-btn" data-range="all" type="button">All</button>
           </div>
-          <label class="usage-key-pick" title="เลือกกราฟ/สถิติแบบรวมทุกคีย์ หรือเฉพาะคีย์เดียว">
+          <label class="usage-key-pick">
             <span>API / key</span>
             <select id="usageKey" class="input">
               <option value="all">ทุก API / key (รวม)</option>
@@ -1031,7 +1079,6 @@
           <button id="usageClear" class="btn danger small" type="button">Clear</button>
         </div>
       </div>
-      <p class="hint" id="usageScopeNote">กราฟและตัวเลขด้านบนแสดงแบบรวมทุก API / key — เลือกคีย์จากเมนูเพื่อดูเฉพาะคีย์นั้น</p>
       <div class="usage-cards">
         <div class="stat"><span>Requests</span><b id="usageRequests" class="mono">—</b></div>
         <div class="stat"><span>Input tokens</span><b id="usageIn" class="mono">—</b></div>
@@ -1280,7 +1327,6 @@
 
       <div id="tailscaleInstallBox" class="panel hidden">
         <h3>ยังไม่ได้ติดตั้ง Tailscale</h3>
-        <p class="hint" id="tailscaleInstallHint">Tailscale เป็นคอมโพเนนต์เสริม (ไม่บังคับ) — ติดตั้งเพื่อเชื่อมต่อเครื่องนี้เข้ากับ tailnet แบบส่วนตัว</p>
         <div class="quick">
           <button id="tailscaleInstallBtn" class="btn" type="button">ติดตั้ง Tailscale</button>
         </div>
@@ -1671,14 +1717,13 @@
             <button id="strataLoadBtn" class="btn small" type="button">โหลดผ่าน Strata</button>
             <button id="strataStopBtn" class="btn danger-ghost small hidden" type="button">หยุด Strata</button>
           </div>
-          <p class="hint" id="strataLoadHint">ตั้ง backend เป็น Strata ให้โมเดลที่เลือกแล้วเริ่มเซิร์ฟเวอร์แยกพอร์ต — ไม่แตะ llama-swap</p>
         </div>
       </div>
     </div>
 
     <div class="panel hidden" id="owuiPanel">
       <div class="panel-head wrap">
-        <h2 title="มีผลกับหน้าแชท Open WebUI. ถ้าเพิ่ม/ลบโมเดลภาพ ให้กดซิงก์โมเดลภาพ">Open WebUI — สร้างรูปภาพ</h2>
+        <h2>Open WebUI — สร้างรูปภาพ</h2>
         <span id="owImagesStatus" class="badge">…</span>
       </div>
       <div class="settings-grid">
@@ -1736,7 +1781,7 @@
 
     <div class="panel hidden" id="rgbPanel">
       <div class="panel-head wrap">
-        <h2 title="ควบคุมผ่าน OpenRGB — ตรวจพบ Corsair Vengeance RGB (RAM). ไฟเคสที่ต่อกับ header เมนบอร์ดอาจต้องตั้งใน BIOS">ไฟ RGB (RAM / เคส)</h2>
+        <h2>ไฟ RGB (RAM / เคส)</h2>
         <span id="rgbBootStatus" class="badge">…</span>
       </div>
       <div class="quick">
@@ -1848,7 +1893,6 @@
         <div class="panel-head wrap">
           <div>
             <h2>Power — Reboot / Shutdown</h2>
-            <p class="hint">ปิด/รีบูตอย่างปลอดภัย — พิมพ์คำยืนยัน ติ๊กยืนยัน แล้วยืนยันในหน้าต่างอีกครั้ง • ต้องมี sudoers จาก installer</p>
           </div>
         </div>
         <div class="row2">
@@ -2088,9 +2132,10 @@
         </div>
         <div class="bar big-bar"><i id="vramEstimateBar" style="width:0%"></i></div>
         <div class="vram-estimate-foot">
-          <span id="vramEstimateHint" class="muted small">เทียบกับการ์ด 12 GB</span>
+          <span id="vramEstimateHint" class="muted small">เทียบกับ VRAM ที่ใช้ได้</span>
           <span class="mono small" id="vramEstimatePct">—</span>
         </div>
+        <div id="vramEstimateSpec" class="estimate-spec mono"></div>
         <div class="vram-estimate-sep"></div>
         <div class="vram-estimate-head">
           <div>
@@ -2103,6 +2148,7 @@
           <span id="ramEstimateHint" class="muted small">รวมน้ำหนักที่ offload ไป CPU + KV cache</span>
           <span class="mono small" id="ramEstimatePct">—</span>
         </div>
+        <div id="ramEstimateSpec" class="estimate-spec mono"></div>
         <div id="estimateBreakdown" class="muted small mono estimate-breakdown"></div>
         <div class="vram-estimate-foot" style="margin-top:8px">
           <span id="loadFlagsPreview" class="muted small mono"></span>
@@ -2168,7 +2214,7 @@
       </div>
 
       <div id="msGgufLoadSection">
-      <h3>การโหลดโมเดล <span class="help-tip" tabindex="0" aria-label="ตั้งค่า context, GPU layers, flash, KV cache ต่อโมเดล — บันทึกแล้ว resync config ทันที" title="ตั้งค่า context, GPU layers, flash, KV cache ต่อโมเดล — บันทึกแล้ว resync config ทันที">?</span></h3>
+      <h3>การโหลดโมเดล</h3>
       <div class="row2">
         <label class="field">
           <span>Context</span>
@@ -2305,9 +2351,10 @@
         </div>
         <div class="bar big-bar"><i id="msVramEstimateBar" style="width:0%"></i></div>
         <div class="vram-estimate-foot">
-          <span id="msVramEstimateHint" class="muted small">เทียบกับการ์ด 12 GB</span>
+          <span id="msVramEstimateHint" class="muted small">เทียบกับ VRAM ที่ใช้ได้</span>
           <span class="mono small" id="msVramEstimatePct">—</span>
         </div>
+        <div id="msVramEstimateSpec" class="estimate-spec mono"></div>
         <div class="vram-estimate-sep"></div>
         <div class="vram-estimate-head">
           <div>
@@ -2320,6 +2367,7 @@
           <span id="msRamEstimateHint" class="muted small">รวมน้ำหนักที่ offload ไป CPU + KV cache</span>
           <span class="mono small" id="msRamEstimatePct">—</span>
         </div>
+        <div id="msRamEstimateSpec" class="estimate-spec mono"></div>
         <div id="msEstimateBreakdown" class="muted small mono estimate-breakdown"></div>
       </div>
       </div>

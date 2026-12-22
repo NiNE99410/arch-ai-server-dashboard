@@ -1312,6 +1312,65 @@
     "งานล็อกอิน Tailscale นี้จบแล้ว": "This Tailscale login job has already finished",
     "ต้องสิทธิ์ root สำหรับสั่ง Tailscale — กรุณากรอกรหัส sudo หรือตั้ง operator ด้วย: sudo tailscale set --operator=$USER":
       "Root privileges are required to run Tailscale — enter the sudo password or configure the operator with: sudo tailscale set --operator=$USER",
+
+    /* --- usability pass: navigation, palette, overview status --- */
+    "ใช้งานหลัก": "Main",
+    "จัดการข้อมูล": "Manage",
+    "ดูแลระบบ": "System",
+    "ไปที่หน้า…": "Go to…",
+    "พิมพ์เพื่อค้นหาหน้าหรือคำสั่ง…": "Type to search pages or commands…",
+    "เลื่อนเลือกรายการ": "Select",
+    "เปิดรายการที่เลือก": "Open",
+    "ปิดหน้าต่างนี้": "Close",
+    "ไม่พบรายการที่ตรงกัน": "No matching items",
+    "รีเฟรชข้อมูล": "Refresh data",
+    "โหลดสถานะและรายการโมเดลใหม่": "Reload status and the model list",
+    "ปลดโมเดลที่โหลดอยู่ทั้งหมด": "Unload every loaded model",
+    "สลับธีม": "Switch theme",
+    "สลับระหว่าง Minimal และ Classic": "Switch between Minimal and Classic",
+    "สลับภาษา (TH/EN)": "Switch language (TH/EN)",
+    "สลับระหว่างไทยและอังกฤษ": "Switch between Thai and English",
+    "เปิดคอมโพเนนต์เสริม": "Open optional components",
+    "จัดการ Ollama, Open WebUI, ComfyUI, Strata และอื่น ๆ": "Manage Ollama, Open WebUI, ComfyUI, Strata and more",
+    "ดูสถานะเครื่อง สลับโมเดลด่วน และตรวจทรัพยากรแบบสด": "Machine status, quick model switch and live resources",
+    "โหลด/ปลดโมเดล ตั้งค่า context และ GPU ก่อนใช้งาน": "Load/unload models and set context and GPU options before use",
+    "ทดลองคุยกับโมเดลที่โหลดอยู่ พร้อมดูความเร็วแบบสด": "Chat with the loaded model and watch live speed",
+    "สร้างรูปด้วย ComfyUI (SDXL/FLUX) และดูแกลเลอรี": "Generate images with ComfyUI (SDXL/FLUX) and browse the gallery",
+    "ค้นหาและดาวน์โหลดโมเดลจาก Hugging Face หรือ URL": "Search and download models from Hugging Face or a URL",
+    "จัดการ API key เปิด/ปิด gateway และดูสถิติการใช้งาน": "Manage API keys, toggle the gateway and view usage stats",
+    "ดู log ของระบบ บริการ โมเดล และ API": "View system, service, model and API logs",
+    "เปิด shell ของเครื่องผ่านเบราว์เซอร์ (สูงสุด 3 แท็บ)": "Open a shell on this machine in the browser (up to 3 tabs)",
+    "เชื่อมต่อเครื่องเข้าเครือข่ายส่วนตัว (VPN) เพื่อเข้าถึงจากภายนอกอย่างปลอดภัย": "Join a private network (VPN) to reach this machine safely from outside",
+    "ตรวจและติดตั้งคอมโพเนนต์ของระบบ AI": "Check and install the components of the AI stack",
+    "ความปลอดภัย การอัปเดต สำรอง/กู้คืน และการปิด/รีบูตเครื่อง": "Security, updates, backup/restore and shutdown/reboot",
+    "ระบบ AI ยังไม่พร้อมใช้งาน": "The AI system is not ready",
+    "llama-swap ไม่ตอบสนอง — เปิดดู Log เพื่อหาสาเหตุ หรือรีสตาร์ตจากแท็บตั้งค่า": "llama-swap is not responding — check the logs for the cause, or restart it from Settings",
+    "ดู Log": "View logs",
+    "ทรัพยากรใกล้เต็ม": "Resources almost full",
+    "พิจารณาคืน VRAM หรือลดขนาดโมเดลที่ใช้": "Consider freeing VRAM or using a smaller model",
+    "พื้นที่ดิสก์เหลือน้อย — ลบโมเดลที่ไม่ใช้หรือเคลียร์แคชในแท็บตั้งค่า": "Disk space is low — delete unused models or clear the cache in Settings",
+    "ไปที่ตั้งค่า": "Go to Settings",
+    "ยังไม่มีโมเดลในเครื่อง": "No models on this machine yet",
+    "ไปที่ดาวน์โหลดเพื่อค้นหาและโหลดไฟล์ GGUF ก่อน": "Go to Downloads to find and download a GGUF file first",
+    "พร้อมใช้งาน — ยังไม่มีโมเดลที่โหลด": "Ready — no model loaded yet",
+    "เลือกโมเดลจากส่วนสลับโมเดลด่วนด้านล่าง หรือส่งข้อความในแชทเพื่อให้โหลดอัตโนมัติ": "Pick a model in Quick switch below, or send a chat message to load one automatically",
+    "เลือกโมเดลจากส่วนสลับโมเดลด่วนด้านล่าง หรือไปที่แท็บโมเดลแล้วกด Load": "Pick a model in Quick switch below, or open the Models tab and press Load",
+    "ดิสก์ว่าง": "Disk free",
+    "ซ่อนกราฟ": "Hide chart",
+    "แสดงกราฟ": "Show chart",
+    "สลับโมเดลด่วน": "Quick switch",
+    "โมเดลที่ใช้อยู่": "Active model",
+    "โมเดลในเครื่อง": "Models on disk",
+    "โหลดอยู่ตอนนี้": "Loaded now",
+    "โหลดอัตโนมัติ": "Auto-load",
+    "ทำงานมาแล้ว": "Uptime",
+    "หยุดการตอบ": "Stop generating",
+    "โมเดลที่โหลดอยู่": "Loaded models",
+    "รีเฟรช": "Refresh",
+    "การใช้ไฟ": "Power usage",
+    "ทรัพยากรเครื่องแบบสด": "Live machine resources",
+    "ปลดโมเดลทั้งหมดและคืน VRAM": "Unload every model and free VRAM",
+    "พิมพ์ข้อความ…": "Type a message…",
   };
 
   /* ------------------------------------------------------------------------
@@ -1319,6 +1378,12 @@
      Each entry: [RegExp, replacement function].
      ---------------------------------------------------------------------- */
   var RULES = [
+    /* --- PLE / MTP support line --- */
+    [/^PLE: (.+) · MTP: (.+)$/,
+      function (m) { return "PLE: " + trPart(m[1]) + " · MTP: " + trPart(m[2]); }],
+    /* --- sidebar tab tooltips with a shortcut hint --- */
+    [/^(.+) \(g ([a-z])\)$/,
+      function (m) { return trPart(m[1]) + " (g " + m[2] + ")"; }],
     /* --- Strata catalog / download UI --- */
     [/^โหลดรายการไฟล์ repo ไม่สำเร็จ: (.+)$/,
       function (m) { return "Could not load repo file list: " + trPart(m[1]); }],
@@ -2016,7 +2081,207 @@
       function (m) { return "Confirmation required before running Tailscale (" + m[1] + ") (confirm: true)"; }]
   ];
 
-  var lang = "th";
+  /* ------------------------------------------------------------------------
+     Additional phrases (files panel, system update, dashboard restart, …).
+     EXTRA_RULES_FIRST run before the main rules, EXTRA_RULES_LAST after them
+     (generic catch-alls that must not shadow a more specific rule).
+     ---------------------------------------------------------------------- */
+  var EXTRA_EXACT = {
+    "ยังไม่พบไฟล์ PLE/MTP": "No PLE/MTP files found",
+    "ไฟล์ .strata": ".strata files",
+    "ยังไม่มีไฟล์ .strata": "No .strata files yet",
+    "อัปเดตนี้มีการเปลี่ยนแปลงระดับระบบ แนะนำให้รัน ./install.sh": "This update changes system files — run ./install.sh",
+    "คัดลอกคำสั่ง": "Copy command",
+    "ทำเครื่องหมายว่าติดตั้งแล้ว": "Mark as installed",
+    "ทำเครื่องหมายว่าติดตั้งแล้ว?": "Mark as installed?",
+    "เป้าหมาย Rollback (tag / commit)": "Rollback target (tag / commit)",
+    "Restart Dashboard หลังอัปเดต / rollback": "Restart Dashboard after update / rollback",
+    "รีสตาร์ตแดชบอร์ด": "Restart dashboard",
+    "รีสตาร์ตแดชบอร์ด?": "Restart dashboard?",
+    "กำลังรีสตาร์ตแดชบอร์ด...": "Restarting dashboard...",
+    "แดชบอร์ดกลับมาแล้ว — กำลังโหลดหน้าใหม่...": "Dashboard is back — reloading...",
+    "รีสตาร์ตแดชบอร์ดใช้เวลานานกว่าปกติ — กดโหลดหน้าใหม่เมื่อพร้อม": "Dashboard restart is taking longer than usual — reload the page when ready",
+    "ระบบจะรีสตาร์ต arch-ai-dashboard.service หลัง 1 วินาที — หน้าเว็บจะตัดชั่วครู่แล้วโหลดใหม่อัตโนมัติ": "arch-ai-dashboard.service will restart in 1 second — the page disconnects briefly and reloads automatically",
+    "ไม่สามารถตั้งเวลารีสตาร์ตได้": "Could not schedule the restart",
+    "ซ่อนแบนเนอร์เตือน ./install.sh จนกว่าจะมีการอัปเดตที่เปลี่ยนไฟล์ระดับระบบครั้งถัดไป": "Hide the ./install.sh warning until the next update that changes system files",
+    "https://huggingface.co/user/repo/resolve/main/model-Q4_K_M.gguf หรือ .strata": "https://huggingface.co/user/repo/resolve/main/model-Q4_K_M.gguf or .strata",
+    "ไฟล์แพ็ก Strata — แสดงใน Models แล้ว แต่ยังไม่ใช่โมเดล llama-swap (ต้องติดตั้ง/Prepare ผ่าน Strata backend)": "Strata pack file — listed in Models but not a llama-swap model yet (install/Prepare via the Strata backend)",
+    "ไม่โหลดผ่าน llama-swap โดยตรง": "Not loaded directly by llama-swap",
+    "รอ Prepare/ติดตั้ง": "Waiting for Prepare/install",
+    "ลบไฟล์ .strata ออกจากดิสก์": "Delete .strata file from disk",
+    "บันทึกการจับคู่ PLE/MTP แล้ว — llama-swap resync config ใหม่": "PLE/MTP pairing saved — llama-swap re-synced its config",
+    "เปิดใช้": "Enable",
+    "ไม่พบไฟล์ที่เลือก": "Selected file not found",
+    "ไม่ได้ส่ง flag": "Flag not sent",
+    "ไม่รองรับ": "Unsupported",
+    "ยังไม่จับคู่กับโมเดลใด": "Not paired with any model",
+    "กำลังใช้": "In use",
+    "ลบไฟล์": "Delete file",
+    "ยังไม่ครบ": "incomplete",
+    "ครบ": "complete",
+    "ดูไฟล์ .gguf / .strata": "View .gguf / .strata files",
+    "ไม่พบไฟล์ .gguf / .strata ใน repo นี้": "No .gguf / .strata files in this repo",
+    "repo ขาดไฟล์บางส่วน — ไม่สามารถดาวน์โหลดครบชุดได้": "Repo is missing some parts — the full set cannot be downloaded",
+    "ไม่มีชื่อไฟล์ใน URL — เลือกไฟล์ .gguf / .strata จากรายการ": "No file name in the URL — pick a .gguf / .strata file from the list",
+    "ออกจาก Tailscale": "Sign out of Tailscale",
+    "จาก rollback": "from rollback",
+    "ไม่ restart llama-swap": "no llama-swap restart",
+    "ไม่ restart Dashboard": "no Dashboard restart",
+    "restart llama-swap แล้ว": "llama-swap restarted",
+    "ต้องรัน ./install.sh": "Run ./install.sh",
+    "พื้นที่ดิสก์เหลือน้อย": "Low disk space",
+
+    /* --- Companion / GGUF split management --- */
+    "ไฟล์ Companion ถูกซ่อนจากรายการโมเดลหลัก — Draft (dspark-/draft-/eagle-/mtp-) และ Vision (mmproj) จับคู่กับโมเดลตระกูลเดียวกันโดยอัตโนมัติ; ไฟล์ที่ยังไม่จับคู่จะแสดงที่นี่เพื่อจับคู่แบบ manual":
+      "Companion files are hidden from the main model list — Draft (dspark-/draft-/eagle-/mtp-) and Vision (mmproj) are auto-paired with models of the same family; unpaired files are shown here for manual pairing",
+    "ยังไม่พบไฟล์ Companion ที่ยังไม่จับคู่": "No unpaired Companion files yet",
+    "Load ตั้งค่าการโหลด/ประมาณ VRAM • ปุ่ม sliders แก้ค่าต่อโมเดล • รองรับ .gguf, .strata และ GGUF แบบแบ่งส่วน (sharded) • Draft/Vision/PLE/MTP ถูกซ่อนไว้ใน Companion panel":
+      "Load configures loading and estimates VRAM • the sliders button edits per-model settings • supports .gguf, .strata and sharded GGUF • Draft/Vision/PLE/MTP are hidden in the Companion panel",
+    "Companion (Draft/Vision/PLE/MTP) ที่ยังไม่ถูกจับคู่กับโมเดลหลัก — จับคู่เองได้จากรายการนี้ หรือเปิด/ปิดและเลือกรุ่นได้ใน Companion panel ของการ์ดโมเดล":
+      "Companions (Draft/Vision/PLE/MTP) not paired with a main model — pair them manually here, or enable/disable and pick a variant in the model card's Companion panel",
+    "บันทึก Companion แล้ว — llama-swap reload/restart ทันที": "Companion saved — llama-swap reloads/restarts immediately",
+    "· ยังไม่จับคู่": "· unpaired",
+    "ไม่พบไฟล์ companion ที่ยังไม่จับคู่ (missing/orphan)": "No unpaired companion files (missing/orphan)",
+    "ยังไม่จับคู่กับโมเดลใด (missing / orphan)": "Not paired with any model (missing / orphan)",
+    "เลือกโมเดลหลักเพื่อจับคู่ companion นี้": "Choose a main model to pair this companion with",
+    "จับคู่": "Pair",
+    "จับคู่ companion นี้กับโมเดลที่เลือก": "Pair this companion with the selected model",
+    "Split GGUF parts (ซ่อนไว้ — อ้างอิง/ลบแต่ละส่วน)": "Split GGUF parts (hidden — reference/delete individual parts)",
+    "ลบส่วน": "Delete part",
+
+    /* --- Strata prepare flow --- */
+    "ไม่พบงาน Prepare": "Prepare job not found",
+    "ยังไม่ได้ติดตั้ง Strata — เริ่มขั้นตอนติดตั้ง Strata ก่อน": "Strata is not installed — starting the Strata installation first",
+    "ยังไม่ได้ติดตั้ง Strata backend — กด “ติดตั้ง Strata” เพื่อเริ่มติดตั้ง": "Strata backend is not installed — click “Install Strata” to start",
+    "ไฟล์แพ็ก Strata — กด Prepare เพื่อเตรียม run config ก่อนโหลดผ่าน llama-swap": "Strata pack file — click Prepare to build the run config before loading via llama-swap",
+    "Prepare แล้ว — รอซิงก์ llama-swap หรือกด Prepare อีกครั้งเพื่อซิงก์": "Prepared — waiting for llama-swap sync, or click Prepare again to sync",
+    "กำลัง Prepare": "Preparing",
+    "Prepare เสร็จแล้ว": "Prepare finished",
+    "Prepare ไม่สำเร็จ": "Prepare failed",
+    "ต้องติดตั้ง Strata backend ก่อน": "Strata backend must be installed first",
+    "กำลังเตรียมโมเดล…": "Preparing model…",
+    "ยังไม่ Prepare": "Not prepared",
+    "รอซิงก์ llama-swap": "Waiting for llama-swap sync",
+    "Prepare แล้ว": "Prepared",
+    "ติดตั้ง Strata Terminal (~/.local/bin/strata)": "Install Strata Terminal (~/.local/bin/strata)",
+    "กำลัง Prepare…": "Preparing…",
+    "Prepare (ซิงก์)": "Prepare (sync)",
+    "Prepare ไฟล์ .strata และสร้าง run config สำหรับ llama-swap": "Prepare the .strata file and create a run config for llama-swap",
+    "ยังไม่พบโมเดลใน registry — กด Refresh": "Model not found in the registry — click Refresh",
+
+    /* --- VRAM/RAM estimate --- */
+    "เทียบกับ VRAM ที่ใช้ได้": "vs usable VRAM",
+    "กำลังอ่านความจุการ์ดและ RAM…": "Reading GPU/RAM capacity…",
+    "พอดีกับ VRAM ที่ใช้ได้": "Fits usable VRAM",
+    "ไม่ได้ใช้ RAM เพิ่ม — น้ำหนักและ KV cache อยู่บน VRAM ทั้งหมด": "No extra RAM — weights and KV cache are all on VRAM",
+    "MoE model — ยังไม่เปิด CPU offload (tensors ทั้งหมดอยู่บน VRAM)": "MoE model — CPU offload is off (all tensors on VRAM)",
+    "fallback heuristic (ไม่พบ metadata)": "fallback heuristic (metadata unavailable)",
+    "คำนวณจาก metadata ของ GGUF (layers/heads/KV) + ขนาดไฟล์จริง": "Calculated from GGUF metadata (layers/heads/KV) + actual file size",
+    "ค่าประมาณจากขนาดไฟล์ GGUF + KV cache (ไม่พบ metadata heads/layers)": "Estimated from GGUF file size + KV cache (heads/layers metadata unavailable)"
+  };
+
+  var EXTRA_RULES_FIRST = [
+    [/^สแกนโมเดลไม่สำเร็จ: (.+)$/, function (m) { return "Model scan failed: " + m[1]; }],
+    [/^บันทึก PLE\/MTP แล้ว แต่ resync llama-swap ไม่สำเร็จ: (.+)$/, function (m) { return "PLE/MTP saved, but llama-swap resync failed: " + m[1]; }],
+    [/^บันทึก PLE\/MTP ไม่สำเร็จ: (.+)$/, function (m) { return "Cannot save PLE/MTP: " + m[1]; }],
+    [/^เลือกไฟล์ (.+?) ที่จะส่งให้ llama-server$/, function (m) { return "Choose the " + m[1] + " file to pass to llama-server"; }],
+    [/^อัตโนมัติ(?: \((.+)\))?$/, function (m) { return "Auto" + (m[1] ? " (" + m[1] + ")" : ""); }],
+    [/^(.+?) \(ไม่พบไฟล์\)$/, function (m) { return m[1] + " (file not found)"; }],
+    [/^ไม่พบไฟล์ (.+?) สำหรับเปิดใช้$/, function (m) { return "No " + m[1] + " file available to enable"; }],
+    [/^llama-server ไม่รองรับ flag (.+?) — จะไม่ถูกส่ง$/, function (m) { return "llama-server does not support the " + m[1] + " flag — it will not be sent"; }],
+    [/^ลบ (.+?) แล้ว · คืนพื้นที่ (.+)$/, function (m) { return "Deleted " + m[1] + " · freed " + m[2]; }],
+    [/^ลบไฟล์ PLE\/MTP ไม่สำเร็จ: (.+)$/, function (m) { return "Cannot delete PLE/MTP file: " + m[1]; }],
+    [/^ลบไฟล์ \.strata ไม่สำเร็จ: (.+)$/, function (m) { return "Cannot delete .strata file: " + m[1]; }],
+    [/^จับคู่: (.+)$/, function (m) { return "Paired: " + m[1]; }],
+    [/^⚠ ชุดไฟล์ไม่ครบ — ขาด (.+?) ส่วน(?:: (.+))?$/, function (m) { return "⚠ Incomplete file set — missing " + m[1] + " part(s)" + (m[2] ? ": " + m[2] : ""); }],
+    [/^(.+?) ส่วน · (ยังไม่ครบ|ครบ)$/, function (m) { return m[1] + " part(s) · " + (m[2] === "ครบ" ? "complete" : "incomplete"); }],
+    [/^ชุดไฟล์ GGUF ยังไม่ครบ — ขาด: (.+)$/, function (m) { return "GGUF file set is incomplete — missing: " + m[1]; }],
+    [/^(.+?) รายการ \.gguf \/ \.strata \(รวมชุดแบ่งส่วน\) · เทียบ VRAM (.+?) GB$/, function (m) { return m[1] + " .gguf / .strata item(s) (including split sets) · vs " + m[2] + " GB VRAM"; }],
+    [/^sharded · (.+?) ส่วน \(ขนาดรวม\)$/, function (m) { return "sharded · " + m[1] + " parts (total size)"; }],
+    [/^⚠ repo ขาดส่วน: (.+)$/, function (m) { return "⚠ Repo is missing parts: " + m[1]; }],
+    [/^ดาวน์โหลดทั้งชุด \((.+?) ส่วน\)$/, function (m) { return "Download full set (" + m[1] + " parts)"; }],
+    [/^\((.+?) ส่วน\)$/, function (m) { return "(" + m[1] + " parts)"; }],
+    [/^· (.+?) ส่วน$/, function (m) { return "· " + m[1] + " parts"; }],
+    [/^· กำลังโหลดส่วน (.+)$/, function (m) { return "· downloading part " + m[1]; }],
+    [/^ส่วน (\d+)\/(\d+)(.*)$/, function (m) { return "Part " + m[1] + "/" + m[2] + trPart(m[3]); }],
+    [/^… และอีก (.+?) ไฟล์$/, function (m) { return "… and " + m[1] + " more file(s)"; }],
+    [/^รีสตาร์ตแดชบอร์ดไม่สำเร็จ: (.+)$/, function (m) { return "Dashboard restart failed: " + m[1]; }],
+    [/^ล้างสถานะไม่สำเร็จ: (.+)$/, function (m) { return "Could not clear status: " + m[1]; }],
+    [/^มีไฟล์แก้ค้าง (.+?) ไฟล์$/, function (m) { return m[1] + " dirty file(s)"; }],
+    [/^(.+?) — ต้อง commit\/stash ก่อนอัปเดต$/, function (m) { return trPart(m[1]) + " — commit/stash before updating"; }],
+    [/^(.+?) · กำลังรีสตาร์ตแดชบอร์ด\.\.\.$/, function (m) { return trPart(m[1]) + " · restarting dashboard..."; }],
+
+    /* --- Strata prepare messages --- */
+    [/^Prepare (.+?) เสร็จแล้ว — พร้อมโหลดผ่าน llama-swap$/,
+      function (m) { return "Prepare " + m[1] + " finished — ready to load via llama-swap"; }],
+    [/^Prepare ไว้อยู่แล้ว \((.+)\)$/,
+      function (m) { return "Already prepared (" + m[1] + ")"; }],
+    [/^เริ่ม Prepare (.+?)…$/,
+      function (m) { return "Starting Prepare " + m[1] + "…"; }],
+    [/^เริ่ม Prepare ไม่สำเร็จ: (.+)$/,
+      function (m) { return "Failed to start Prepare: " + m[1]; }],
+    [/^พร้อมโหลดผ่าน llama-swap\s*(.*)$/,
+      function (m) { return "Ready to load via llama-swap" + (m[1] ? " " + m[1] : ""); }],
+    [/^Prepare \((.+)\)$/,
+      function (m) { return "Prepare (" + m[1] + ")"; }],
+
+    /* --- Companion messages --- */
+    [/^บันทึก Companion แล้ว แต่ resync\/restart llama-swap ไม่สำเร็จ: (.+)$/,
+      function (m) { return "Companion saved, but llama-swap resync/restart failed: " + trPart(m[1]); }],
+    [/^บันทึก Companion ไม่สำเร็จ: (.+)$/,
+      function (m) { return "Failed to save Companion: " + trPart(m[1]); }],
+    [/^เลือกรุ่น\/ไฟล์ (.+?) ที่จะส่งให้ llama-server$/,
+      function (m) { return "Choose the " + trPart(m[1]) + " variant/file to pass to llama-server"; }],
+    [/^อัตโนมัติ ?(.*)$/,
+      function (m) { return "Auto" + (m[1] ? " " + m[1] : ""); }],
+    [/^ลบไฟล์ companion ไม่สำเร็จ: (.+)$/,
+      function (m) { return "Failed to delete companion file: " + trPart(m[1]); }],
+
+    /* --- GGUF split/part controls --- */
+    [/^⚠ ชุดไฟล์ไม่ครบ — ขาด (.+?) ส่วน(?::?\s*(.*))?$/,
+      function (m) { return "⚠ Incomplete file set — missing " + m[1] + " part(s)" + (m[2] ? ": " + m[2] : ""); }],
+    [/^ลบ (.+?) ออกจากดิสก์$/,
+      function (m) { return "Delete " + trPart(m[1]) + " from disk"; }],
+    [/^ลบส่วน GGUF “(.+?)” \((.+?)\) ออกจากดิสก์ถาวร\?\s*ไม่สามารถกู้คืนได้$/,
+      function (m) { return "Permanently delete GGUF part “" + m[1] + "” (" + m[2] + ") from disk?\n\nThis cannot be undone"; }],
+    [/^ลบส่วน (.+?) แล้ว · คืนพื้นที่ (.+)$/,
+      function (m) { return "Deleted part " + m[1] + " · freed " + m[2]; }],
+    [/^ลบส่วน GGUF ไม่สำเร็จ: (.+)$/,
+      function (m) { return "Failed to delete GGUF part: " + trPart(m[1]); }],
+
+    /* --- VRAM/RAM estimate specs, hints, and breakdown lines --- */
+    [/^ไม่พอ — ขาด (.+?) GB$/, function (m) { return "Not enough — short by " + m[1] + " GB"; }],
+    [/^ใกล้เต็ม — เหลือ (.+?) GB$/, function (m) { return "Nearly full — " + m[1] + " GB left"; }],
+    [/^RAM ไม่พอ — ขาด (.+?) GB$/, function (m) { return "Not enough RAM — short by " + m[1] + " GB"; }],
+    [/^การ์ด (.+?) GB$/, function (m) { return "Card " + m[1] + " GB"; }],
+    [/^ว่าง (.+?) GB$/, function (m) { return "Free " + m[1] + " GB"; }],
+    [/^เผื่อระบบ (.+?) GB$/, function (m) { return "Reserve " + m[1] + " GB"; }],
+    [/^ใช้ได้ (.+?) GB$/, function (m) { return "Usable " + m[1] + " GB"; }],
+    [/^ขาด (.+?) GB$/, function (m) { return "Short " + m[1] + " GB"; }],
+    [/^เหลือหลังโหลด (.+?) GB$/, function (m) { return "Left after load " + m[1] + " GB"; }],
+    [/^Weights: ไฟล์ (.+?) GB → VRAM (.+?) GB · RAM (.+?) GB$/,
+      function (m) { return "Weights: file " + m[1] + " GB → VRAM " + m[2] + " GB · RAM " + m[3] + " GB"; }],
+    [/^KV cache: (.*?)fallback heuristic \(ไม่พบ metadata\)(.*)$/,
+      function (m) { return "KV cache: " + m[1] + "fallback heuristic (metadata unavailable)" + m[2]; }],
+    [/^MoE CPU offload(.*?): ~(.+?)% routed experts อยู่บน RAM$/,
+      function (m) { return "MoE CPU offload" + m[1] + ": ~" + m[2] + "% of routed experts in system RAM"; }],
+    [/^MoE CPU offload(?: \((.+?)\))?: ย้าย routed experts ~(.+?)% ไป System RAM · เหลือ attention\/shared\/embeddings \+ KV cache บน VRAM$/,
+      function (m) { return "MoE CPU offload" + (m[1] ? " (" + m[1] + ")" : "") + ": moves ~" + m[2] + "% of routed experts to System RAM · attention/shared/embeddings + KV cache stay on VRAM"; }],
+    [/^ค่าประมาณเกิน VRAM ที่ใช้ได้ \((.+?)\) — ลองลด context, ลด GPU layers หรือเปิด CPU MoE offload$/,
+      function (m) { return "Estimate exceeds usable VRAM (" + m[1] + ") — try lowering context, reducing GPU layers or enabling CPU MoE offload"; }],
+    [/^Flash attention: (.+?) \(ไม่มีผลต่อขนาด KV cache\)$/,
+      function (m) { return "Flash attention: " + m[1] + " (does not change KV cache size)"; }]
+  ];
+
+  var EXTRA_RULES_LAST = [
+    [/^(.+?) ไม่สำเร็จ: (.+)$/, function (m) { return trPart(m[1]) + " failed: " + m[2]; }],
+    [/^จาก (.+)$/, function (m) { return "from " + m[1]; }]
+  ];
+
+  Object.keys(EXTRA_EXACT).forEach(function (k) { EXACT[k] = EXTRA_EXACT[k]; });
+  RULES = EXTRA_RULES_FIRST.concat(RULES, EXTRA_RULES_LAST);
+
+  var lang = "en";
   var textOriginals = new WeakMap();
   var attrOriginals = new WeakMap();
   var missing = new Set();
@@ -2219,11 +2484,12 @@
 
   function init() {
     try {
-      lang = localStorage.getItem(STORAGE_KEY) === "en" ? "en" : "th";
+      lang = localStorage.getItem(STORAGE_KEY) === "th" ? "th" : "en";
     } catch (e) {
-      lang = "th";
+      lang = "en";
     }
     applyAll();
+    document.documentElement.classList.remove("i18n-pending");
     startObserver();
   }
 
