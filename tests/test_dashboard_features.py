@@ -1471,6 +1471,13 @@ class FrontendCompanionUiTests(unittest.TestCase):
             "auxChoicesFor",
             "aux-flag-note",
             "-ngld 99",
+            "expandedCompanions",
+            "modelsListSignature",
+            "isCompanionUiBusy",
+            "forceRender: true",
+            "details.open = expandedCompanions.has(modelKey)",
+            'addEventListener("toggle"',
+            "stopPropagation",
         ):
             self.assertIn(marker, app)
         for marker in (

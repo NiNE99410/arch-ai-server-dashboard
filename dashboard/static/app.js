@@ -1409,9 +1409,23 @@
           pollStrataPrepare(key, job.id);
         }
       }
-      renderModels();
-      renderModelSelects();
-      applyPendingChatModel();
+      const nextSignature = JSON.stringify({
+        models: state.models,
+        auxiliary: state.auxiliary,
+        aux_supported: state.auxSupported,
+        strata_files: state.strataFiles,
+      });
+      const changed = nextSignature !== modelsListSignature;
+      const forceRender = !!(options && options.forceRender);
+      // Skip rebuilding the model list when polling returns identical data,
+      // and defer rebuilds while the user is focused inside / has opened a
+      // Companion panel.  The next poll after it closes will pick up changes.
+      if (rescan || (changed && (forceRender || !isCompanionUiBusy()))) {
+        modelsListSignature = nextSignature;
+        renderModels();
+        renderModelSelects();
+        applyPendingChatModel();
+      }
       if (rescan && data.resync && data.resync.ok === false) {
         const detail = data.resync.error || data.resync.sudo_error || data.resync.output || "unknown";
         toast(`สแกนโมเดลไม่สำเร็จ: ${detail}`, true);
@@ -1762,6 +1776,27 @@
   }
 
   const AUX_KINDS = ["draft", "vision", "ple", "mtp"];
+  // Survive renderModels() rebuilds: keep the Companion <details> panel open
+  // for each model the user expanded instead of letting polling close it.
+  const expandedCompanions = new Set();
+  let modelsListSignature = "";
+
+  function companionCardKey(m) {
+    return String((m && (m.key || m.id || m.display_name)) || "");
+  }
+
+  function isCompanionUiBusy() {
+    if (state.activeTab !== "models") return false;
+    const active = document.activeElement;
+    if (
+      active &&
+      typeof active.closest === "function" &&
+      active.closest("#modelsBody .aux-controls, #modelsBody .model-details-body")
+    ) {
+      return true;
+    }
+    return !!document.querySelector("#modelsBody details.model-details[open]");
+  }
 
   function auxKindLabel(kind) {
     const map = { draft: "Draft", vision: "Vision", ple: "PLE", mtp: "MTP" };
@@ -1822,10 +1857,10 @@
       } else {
         toast("บันทึก Companion แล้ว — llama-swap reload/restart ทันที");
       }
-      await refreshModels();
+      await refreshModels({ forceRender: true });
     } catch (e) {
       toast(`บันทึก Companion ไม่สำเร็จ: ${e.message}`, true);
-      await refreshModels();
+      await refreshModels({ forceRender: true });
     }
   }
 
@@ -1873,6 +1908,10 @@
       }
       select.value = val;
       if (![...select.options].some((o) => o.value === val)) select.value = "__auto__";
+      select.dataset.auxSelect = kind;
+      const stopBubble = (ev) => ev.stopPropagation();
+      select.addEventListener("click", stopBubble);
+      select.addEventListener("mousedown", stopBubble);
       const toggle = document.createElement("label");
       toggle.className = "check aux-toggle";
       const cb = document.createElement("input");
@@ -1882,6 +1921,9 @@
       const cbText = document.createElement("span");
       cbText.textContent = cb.checked ? "ON" : "OFF";
       toggle.append(cb, cbText);
+      cb.addEventListener("click", stopBubble);
+      cb.addEventListener("mousedown", stopBubble);
+      toggle.addEventListener("click", stopBubble);
       cb.addEventListener("change", () => { cbText.textContent = cb.checked ? "ON" : "OFF"; });
       select.addEventListener("change", () => {
         const v = select.value;
@@ -1909,6 +1951,8 @@
         }
         saveModelAux(m, { [kind]: { path, enabled: checked } });
       });
+      row.addEventListener("click", stopBubble);
+      row.addEventListener("mousedown", stopBubble);
       row.append(label, toggle, select);
       const applied = appliedMap[kind];
       const warnBits = [];
@@ -2182,9 +2226,17 @@
       const shardParts = Array.isArray(m.shard_parts) ? m.shard_parts.filter(Boolean) : [];
       const hasAuxControls = AUX_KINDS.some((kind) => modelAuxState(m, kind).present);
       if (hasAuxControls || shardParts.length || (m.sharded && m.shard_complete === false)) {
+        const modelKey = companionCardKey(m);
         const details = document.createElement("details");
         details.className = "model-details";
+        details.dataset.modelKey = modelKey;
+        details.open = expandedCompanions.has(modelKey);
+        details.addEventListener("toggle", () => {
+          if (details.open) expandedCompanions.add(modelKey);
+          else expandedCompanions.delete(modelKey);
+        });
         const summary = document.createElement("summary");
+        summary.addEventListener("click", (ev) => ev.stopPropagation());
         const summaryBits = ["Companions"];
         if (shardParts.length) summaryBits.push(`${shardParts.length} parts`);
         summary.textContent = summaryBits.join(" · ");
@@ -11458,7 +11510,13 @@
 
     setInterval(refreshStatus, 1000);
     setInterval(() => {
-      if (!document.hidden && ["models", "chat"].includes(state.activeTab)) refreshModels();
+      if (
+        !document.hidden &&
+        ["models", "chat"].includes(state.activeTab) &&
+        !isCompanionUiBusy()
+      ) {
+        refreshModels();
+      }
     }, 5000);
     setInterval(() => {
       if (!document.hidden && state.activeTab === "logs" && $("logAuto").checked) loadLogs();
