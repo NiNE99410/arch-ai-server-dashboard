@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -1734,6 +1735,149 @@ class VramEstimateAccuracyTests(unittest.TestCase):
                 SERVER.gpu_info = old_gpu
                 SERVER._system_ram_gib = old_ram
                 SERVER._system_ram_available_gib = old_avail
+
+
+class LlamaSwapUpdateTests(unittest.TestCase):
+    def test_llama_swap_is_core_component_with_update_source(self):
+        self.assertIn("llama_swap", SERVER.COMPONENT_IDS)
+        self.assertEqual(
+            SERVER._COMPONENT_UPDATE_SOURCES.get("llama_swap"),
+            ("github", "mostlygeek/llama-swap"),
+        )
+        self.assertEqual(
+            SERVER._COMPONENT_UPDATE_FLAGS.get("llama_swap"), "UPDATE_LLAMA_SWAP"
+        )
+        self.assertEqual(SERVER.COMPONENT_LABELS.get("llama_swap"), "llama-swap")
+        self.assertTrue((ROOT / "scripts" / "update-llama-swap.sh").is_file())
+
+    def test_llama_swap_detector_reads_version_and_service_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "llama-swap"
+            binary.write_text("#!/bin/sh\necho 'llama-swap version v285'\n")
+            binary.chmod(0o755)
+            with mock.patch.dict(os.environ, {"LLAMA_SWAP_BIN": str(binary)}):
+                with mock.patch.object(SERVER, "http_json", return_value=(0, None)):
+                    offline = SERVER._component_llama_swap()
+            self.assertTrue(offline["installed"])
+            self.assertFalse(offline["running"])
+            self.assertIn("v285", offline["version"])
+            self.assertEqual(offline["path"], str(binary))
+
+        with mock.patch.object(SERVER, "_llama_swap_binary_path", return_value=""), \
+             mock.patch.object(
+                 SERVER, "http_json", return_value=(200, {"version": "v286"})
+             ):
+            live = SERVER._component_llama_swap()
+        self.assertTrue(live["installed"])
+        self.assertTrue(live["running"])
+        self.assertEqual(live["version"], "v286")
+
+    def test_llama_swap_update_check_and_job_environment(self):
+        fake_status = {
+            "components": {
+                "llama_swap": {
+                    "installed": True,
+                    "running": True,
+                    "version": "v285",
+                    "path": "/usr/local/bin/llama-swap",
+                }
+            }
+        }
+        with mock.patch.object(SERVER, "components_status", return_value=fake_status), \
+             mock.patch.object(
+                 SERVER,
+                 "_component_latest_versions",
+                 return_value=({"llama_swap": "v286"}, {}, 123.0, False),
+             ):
+            newer = SERVER.components_updates(refresh=True)["components"]["llama_swap"]
+        self.assertTrue(newer["update_available"])
+        self.assertEqual(newer["status"], "update_available")
+        self.assertEqual(newer["current"], "285")
+        self.assertEqual(newer["latest"], "286")
+        with mock.patch.object(SERVER, "components_status", return_value=fake_status), \
+             mock.patch.object(
+                 SERVER,
+                 "_component_latest_versions",
+                 return_value=({"llama_swap": "v285"}, {}, 123.0, False),
+             ):
+            same = SERVER.components_updates(refresh=True)["components"]["llama_swap"]
+        self.assertFalse(same["update_available"])
+        self.assertEqual(same["status"], "up_to_date")
+
+        env = SERVER._component_job_env("llama_swap", False, action="update")
+        self.assertEqual(env["UPDATE_LLAMA_SWAP"], "1")
+        self.assertEqual(env["UPDATE_OLLAMA"], "0")
+        self.assertIn("LLAMA_SWAP_URL", env)
+        # llama-swap ships with the installer: only update is supported.
+        self.assertEqual(
+            SERVER.component_install_start("llama_swap", dry_run=True, action="install")[0],
+            400,
+        )
+        self.assertEqual(
+            SERVER.component_install_start("llama_swap", dry_run=True, action="uninstall")[0],
+            400,
+        )
+
+    def test_llama_swap_update_dry_run_job_uses_dedicated_script(self):
+        fake_status = {
+            "components": {
+                "llama_swap": {
+                    "installed": True,
+                    "running": True,
+                    "version": "v285",
+                    "path": "/usr/local/bin/llama-swap",
+                }
+            }
+        }
+        with mock.patch.object(SERVER, "components_status", return_value=fake_status):
+            code, payload = SERVER.component_install_start(
+                "llama_swap", dry_run=True, action="update"
+            )
+        self.assertEqual(code, 202)
+        self.assertTrue(payload.get("ok"))
+        job_id = payload["job"]["id"]
+        deadline = time.time() + 10
+        job = payload["job"]
+        while job["status"] in ("queued", "running") and time.time() < deadline:
+            _code, status_payload = SERVER.component_install_status(job_id)
+            job = status_payload.get("job") or job
+            time.sleep(0.05)
+        self.assertEqual(job["status"], "done", job.get("output"))
+        self.assertEqual(job["action"], "update")
+        self.assertEqual(job["component"], "llama_swap")
+        output = "\n".join(job.get("output") or [])
+        self.assertIn("llama-swap update", output)
+        self.assertIn("dry-run", output)
+
+    def test_llama_swap_update_ui_and_script_safety_markers(self):
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text()
+        html = (ROOT / "dashboard" / "static" / "index.html").read_text()
+        server_src = (ROOT / "dashboard" / "server.py").read_text()
+        script_src = (ROOT / "scripts" / "update-llama-swap.sh").read_text()
+        self.assertIn('data-component="llama_swap"', html)
+        self.assertIn('id="componentUpdate-llama_swap"', html)
+        self.assertIn('data-component-update="llama_swap"', html)
+        self.assertIn('"llama_swap"', app)
+        self.assertIn("isLlamaSwap", app)
+        for marker in (
+            "update-llama-swap.sh",
+            "_component_llama_swap",
+            "mostlygeek/llama-swap",
+            "UPDATE_LLAMA_SWAP",
+            "llama-swap เป็นคอมโพเนนต์หลัก",
+        ):
+            self.assertIn(marker, server_src)
+        for marker in (
+            "LLAMA_SWAP_RELEASE_API",
+            "sha256sum",
+            "checksum",
+            ".bak",
+            "rollback_llama_swap",
+            "/health",
+            "llama-swap.service",
+            "staged repo binary updated",
+        ):
+            self.assertIn(marker, script_src)
 
 
 class FrontendCompanionUiTests(unittest.TestCase):

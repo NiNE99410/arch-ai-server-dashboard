@@ -1385,6 +1385,10 @@ textarea.mono, input.mono { font-family: var(--mono); font-size: 12px; }
   padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px;
   background: rgba(255, 255, 255, .02); min-width: 0;
 }
+.component-card.core {
+  border-color: rgba(var(--accent-rgb), .35);
+  background: rgba(var(--accent-rgb), .05);
+}
 .component-head { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .component-head b { font-size: 13px; }
 .component-badges { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }

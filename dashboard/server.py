@@ -11084,8 +11084,17 @@ def rgb_devices(timeout: float = 25):
 # Single source of truth for "what is actually installed on this box". The UI
 # hides menu entries and cards for components that are not present, and the
 # settings tab can start a whitelisted installer job.
-COMPONENT_IDS = ("ollama", "openwebui", "comfyui", "openrgb", "strata", "tailscale")
+COMPONENT_IDS = (
+    "llama_swap",
+    "ollama",
+    "openwebui",
+    "comfyui",
+    "openrgb",
+    "strata",
+    "tailscale",
+)
 COMPONENT_LABELS = {
+    "llama_swap": "llama-swap",
     "ollama": "Ollama",
     "openwebui": "Open WebUI",
     "comfyui": "ComfyUI",
@@ -11124,6 +11133,60 @@ def _cmd_out(args, timeout: float = 4.0, extra_env=None):
         return 124, "timeout"
     except Exception as e:  # pragma: no cover - defensive
         return 1, str(e)
+
+
+def _llama_swap_binary_path() -> str:
+    """Best known path to the installed llama-swap binary."""
+    candidates = [
+        str(env("LLAMA_SWAP_BIN") or "").strip(),
+        "/usr/local/bin/llama-swap",
+        os.path.join(LLAMA_SWAP_BASE, "bin", "llama-swap"),
+        os.path.join(INSTALL_ROOT, "bin", "llama-swap"),
+        shutil.which("llama-swap") or "",
+    ]
+    seen = set()
+    for cand in candidates:
+        cand = os.path.expanduser(str(cand or ""))
+        if not cand or cand in seen:
+            continue
+        seen.add(cand)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return ""
+
+
+def _clean_llama_swap_version(value):
+    text = str(value or "").strip()
+    if not text:
+        return None
+    first = text.splitlines()[0].strip()
+    m = re.search(r"v?\d+(?:\.\d+){0,3}\b", first)
+    return (m.group(0) if m else first)[:120]
+
+
+def _component_llama_swap():
+    """Detect the core llama-swap binary/service and its version."""
+    binary = _llama_swap_binary_path()
+    running = False
+    version = None
+    code, data = http_json("GET", LLAMA_SWAP + "/api/version", timeout=2)
+    if code == 200 and isinstance(data, dict):
+        running = True
+        version = _clean_llama_swap_version(
+            data.get("version") or data.get("tag") or data.get("name")
+        )
+    if not version and binary:
+        rc, out = _cmd_out([binary, "-version"], timeout=3)
+        if rc == 0 and out:
+            version = _clean_llama_swap_version(out)
+    return {
+        "installed": bool(binary) or running,
+        "running": running,
+        "version": version,
+        "path": binary or None,
+        "core": True,
+        "url": LLAMA_SWAP,
+    }
 
 
 def _component_ollama():
@@ -13071,6 +13134,7 @@ def components_status(refresh: bool = False) -> dict:
         ):
             return cached
     detectors = {
+        "llama_swap": _component_llama_swap,
         "ollama": _component_ollama,
         "openwebui": _component_openwebui,
         "comfyui": _component_comfyui,
@@ -13096,6 +13160,7 @@ def components_status(refresh: bool = False) -> dict:
 
 # ---- optional component update checks (GitHub / GitLab releases, cached) ----
 _COMPONENT_UPDATE_SOURCES = {
+    "llama_swap": ("github", "mostlygeek/llama-swap"),
     "ollama": ("github", "ollama/ollama"),
     "openwebui": ("github", "open-webui/open-webui"),
     "comfyui": ("github", "comfyanonymous/ComfyUI"),
@@ -13104,6 +13169,7 @@ _COMPONENT_UPDATE_SOURCES = {
     "tailscale": ("github", "tailscale/tailscale"),
 }
 _COMPONENT_UPDATE_FLAGS = {
+    "llama_swap": "UPDATE_LLAMA_SWAP",
     "ollama": "UPDATE_OLLAMA",
     "openwebui": "UPDATE_OPENWEBUI",
     "comfyui": "UPDATE_COMFYUI",
@@ -13145,7 +13211,7 @@ def _version_tuple(raw):
     norm = _normalize_version(raw)
     if not norm:
         return None
-    core = re.split(r"[-+_]", norm, 1)[0]
+    core = re.split(r"[-+_]", norm, maxsplit=1)[0]
     parts = [int(x) for x in core.split(".") if x.isdigit()]
     if not parts:
         return None
@@ -13368,6 +13434,7 @@ def _component_job_env(component: str, dry_run: bool, action: str = "install") -
         "INSTALL_STRATA": "0",
         "INSTALL_TAILSCALE": "0",
         "STRATA_UPDATE": "0",
+        "UPDATE_LLAMA_SWAP": "0",
         "UPDATE_OLLAMA": "0",
         "UPDATE_OPENWEBUI": "0",
         "UPDATE_COMFYUI": "0",
@@ -13383,9 +13450,13 @@ def _component_job_env(component: str, dry_run: bool, action: str = "install") -
     if action == "uninstall":
         job_env[_COMPONENT_UNINSTALL_FLAGS[component]] = "1"
     else:
-        job_env[_COMPONENT_INSTALL_FLAGS[component]] = "1"
+        install_flag = _COMPONENT_INSTALL_FLAGS.get(component)
+        if install_flag:
+            job_env[install_flag] = "1"
         if action == "update":
-            job_env[_COMPONENT_UPDATE_FLAGS[component]] = "1"
+            update_flag = _COMPONENT_UPDATE_FLAGS.get(component)
+            if update_flag:
+                job_env[update_flag] = "1"
             if component == "strata":
                 job_env["STRATA_UPDATE"] = "1"
     for key in (
@@ -13396,12 +13467,17 @@ def _component_job_env(component: str, dry_run: bool, action: str = "install") -
         "STRATA_BIN",
         "STRATA_URL",
         "STRATA_PROFILE",
+        "LLAMA_SWAP_BIN",
+        "LLAMA_SWAP_URL",
+        "LLAMA_SWAP_RELEASE_API",
+        "LLAMA_SWAP_REPO",
     ):
         value = str(env(key) or "").strip()
         if value:
             job_env[key] = value
     job_env.setdefault("STRATA_PORT", str(STRATA_PORT))
     job_env.setdefault("STRATA_BIN", STRATA_BIN)
+    job_env.setdefault("LLAMA_SWAP_URL", LLAMA_SWAP)
     return job_env
 
 
@@ -13490,9 +13566,19 @@ def _component_job_worker(job: dict, argv: list, child_env: dict, sudo_password=
     finally:
         sudo_password = None
         stop.set()
+        try:
+            if proc is not None and proc.stdout is not None:
+                proc.stdout.close()
+        except Exception:
+            pass
         job["finished"] = time.time()
         if job.get("timed_out"):
             job["status"] = "error"
+        if job.get("component") == "llama_swap":
+            try:
+                invalidate_status_cache()
+            except Exception:
+                pass
         if job.get("component") == "strata":
             try:
                 _invalidate_strata_model_caches()
@@ -13530,9 +13616,16 @@ def component_install_start(
         }
     if action not in ("install", "update", "uninstall"):
         return 400, {"ok": False, "error": "action must be install, update or uninstall"}
-    script = os.path.join(INSTALL_ROOT, "scripts", "03_ai_backends.sh")
+    if component == "llama_swap" and action != "update":
+        return 400, {
+            "ok": False,
+            "error": "llama-swap เป็นคอมโพเนนต์หลักที่ติดตั้งพร้อมชุดติดตั้ง — รองรับเฉพาะการอัปเดต",
+            "allowed_actions": ["update"],
+        }
+    script_name = "update-llama-swap.sh" if component == "llama_swap" else "03_ai_backends.sh"
+    script = os.path.join(INSTALL_ROOT, "scripts", script_name)
     if not os.path.isfile(script):
-        return 500, {"ok": False, "error": f"ไม่พบสคริปต์ติดตั้ง: {script}"}
+        return 500, {"ok": False, "error": f"ไม่พบสคริปต์: {script}"}
     status = components_status(refresh=True)["components"][component]
     if action == "install" and status.get("installed") and not dry_run:
         return 409, {
@@ -13640,7 +13733,7 @@ def component_install_start(
 
 
 def component_update_start(component: str, dry_run: bool = False, sudo_password=None):
-    """Update an installed optional component (Ollama/Open WebUI/ComfyUI/OpenRGB/Strata)."""
+    """Update an installed component (llama-swap/Ollama/Open WebUI/ComfyUI/OpenRGB/Strata/Tailscale)."""
     return component_install_start(
         component, dry_run=dry_run, action="update", sudo_password=sudo_password
     )

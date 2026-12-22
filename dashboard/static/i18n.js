@@ -2177,7 +2177,13 @@
     "MoE model — ยังไม่เปิด CPU offload (tensors ทั้งหมดอยู่บน VRAM)": "MoE model — CPU offload is off (all tensors on VRAM)",
     "fallback heuristic (ไม่พบ metadata)": "fallback heuristic (metadata unavailable)",
     "คำนวณจาก metadata ของ GGUF (layers/heads/KV) + ขนาดไฟล์จริง": "Calculated from GGUF metadata (layers/heads/KV) + actual file size",
-    "ค่าประมาณจากขนาดไฟล์ GGUF + KV cache (ไม่พบ metadata heads/layers)": "Estimated from GGUF file size + KV cache (heads/layers metadata unavailable)"
+    "ค่าประมาณจากขนาดไฟล์ GGUF + KV cache (ไม่พบ metadata heads/layers)": "Estimated from GGUF file size + KV cache (heads/layers metadata unavailable)",
+
+    /* --- llama-swap updater --- */
+    "อัปเดต llama-swap binary เป็นเวอร์ชันล่าสุดแล้ว restart บริการ — โมเดลที่โหลดอยู่จะถูก restart":
+      "Update the llama-swap binary to the latest version and restart the service — loaded models will restart",
+    "ต้องมีสิทธิ์ root — ระบบจะดาวน์โหลด release ล่าสุด ตรวจ checksum และ rollback อัตโนมัติหากบริการไม่ตอบสนอง":
+      "Root privileges are required — the latest release is downloaded, checksum-verified and rolled back automatically if the service does not respond"
   };
 
   var EXTRA_RULES_FIRST = [

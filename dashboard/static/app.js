@@ -8628,7 +8628,7 @@
     }
   }
 
-  const COMPONENT_IDS = ["ollama", "openwebui", "comfyui", "openrgb", "strata", "tailscale"];
+  const COMPONENT_IDS = ["llama_swap", "ollama", "openwebui", "comfyui", "openrgb", "strata", "tailscale"];
 
   function renderComponentsPanel() {
     if (!state.components.loaded) return;
@@ -8690,6 +8690,10 @@
           if (info.backend_state) bits.push(String(info.backend_state));
           if (info.ip) bits.push(String(info.ip));
           if (info.hostname) bits.push(String(info.hostname));
+        }
+        if (cid === "llama_swap") {
+          bits.push("core");
+          if (info.url) bits.push(String(info.url));
         }
         if (info.installed) {
           if (cid === "tailscale") {
@@ -8784,6 +8788,9 @@
         }
         const refreshers = [loadComponents(true), loadInstallStatus(), loadComponentUpdates(true), loadStrataFlow(true)];
         if (job.component === "strata") refreshers.push(refreshModels());
+        if (job.component === "llama_swap") {
+          refreshers.push(refreshStatus(), loadLmSettings());
+        }
         if (state.activeTab === "tailscale" || job.component === "tailscale") refreshers.push(loadTailscaleStatus(true));
         await Promise.all(refreshers);
         const verb = job.action === "update" ? "อัปเดต" : job.action === "uninstall" ? "ลบ" : "ติดตั้ง";
@@ -9110,6 +9117,7 @@
     const info = componentInfo(cid) || {};
     const up = componentUpdateInfo(cid) || {};
     const isStrata = cid === "strata";
+    const isLlamaSwap = cid === "llama_swap";
     const label = isStrata ? "Strata Terminal" : (info.name || cid);
     const dry = !!($("componentsDryRun") && $("componentsDryRun").checked);
     const from = up.current || info.version || "";
@@ -9121,10 +9129,16 @@
         ? "โหมด dry-run: ตรวจสอบคำสั่งอัปเดตและแสดงผล โดยไม่เปลี่ยนเครื่อง"
         : (isStrata
             ? "อัปเดต Strata engine/components โดยไม่โหลดโมเดลอัตโนมัติ"
-            : "อัปเดตคอมโพเนนต์นี้เป็นเวอร์ชันล่าสุด — ข้อมูล/การตั้งค่าเดิมถูกเก็บไว้"),
+            : (isLlamaSwap
+                ? "อัปเดต llama-swap binary เป็นเวอร์ชันล่าสุดแล้ว restart บริการ — โมเดลที่โหลดอยู่จะถูก restart"
+                : "อัปเดตคอมโพเนนต์นี้เป็นเวอร์ชันล่าสุด — ข้อมูล/การตั้งค่าเดิมถูกเก็บไว้")),
       detail: dry
         ? (isStrata ? "ไม่มีการดาวน์โหลด/โหลดโมเดล" : undefined)
-        : (isStrata ? undefined : "ต้องมีสิทธิ์ root — ระบบจะขอรหัส sudo ครั้งเดียวหากไม่ได้ตั้ง sudo แบบไม่ถามรหัสผ่าน"),
+        : (isStrata
+            ? undefined
+            : (isLlamaSwap
+                ? "ต้องมีสิทธิ์ root — ระบบจะดาวน์โหลด release ล่าสุด ตรวจ checksum และ rollback อัตโนมัติหากบริการไม่ตอบสนอง"
+                : "ต้องมีสิทธิ์ root — ระบบจะขอรหัส sudo ครั้งเดียวหากไม่ได้ตั้ง sudo แบบไม่ถามรหัสผ่าน")),
       confirmText: dry ? "เริ่ม dry-run" : "อัปเดต",
       danger: false,
     });
