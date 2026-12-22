@@ -923,5 +923,177 @@ printf '%s\\n' '{{"event":"done","exit_code":0,"run_config":"{str(run_cfg)}"}}'
 
 
 
+class StrataPrepareIntegrationTests(unittest.TestCase):
+    def test_scanner_emits_prepared_strata_llama_swap_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            source = root / "packs" / "demo" / "demo.strata"
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(b"strata-pack" * 10)
+            install = Path(tmp) / "strata-install"
+            install.mkdir()
+            run_cfg = install / "strata-demo.json"
+            run_cfg.write_text(
+                json.dumps(
+                    {
+                        "exe": "/bin/true",
+                        "tokenizer": "/tmp/tokenizer.json",
+                        "args": ["--model", str(source)],
+                        "context_length": 32768,
+                    }
+                )
+            )
+            overrides = Path(tmp) / "model-configs"
+            overrides.mkdir()
+            (overrides / "strata-demo.json").write_text(
+                json.dumps(
+                    {
+                        "backend": "llama-swap",
+                        "strata_file": {
+                            "path": str(source),
+                            "key": "stratafile-demo",
+                            "run_config": "strata-demo.json",
+                            "run_config_path": str(run_cfg),
+                            "model_key": "strata-demo",
+                        },
+                        "strata_provision": {
+                            "family": "demo",
+                            "model": "demo",
+                            "run_config": "strata-demo.json",
+                        },
+                    }
+                )
+            )
+            strata_bin = Path(tmp) / "strata"
+            strata_bin.write_text("#!/bin/sh\nexit 0\n")
+            strata_bin.chmod(0o755)
+            files = SCANNER.scan_strata_files(str(root))
+            self.assertEqual(len(files), 1)
+            self.assertFalse(files[0].get("prepared"))
+            models = SCANNER.scan_strata_prepared(
+                files, str(overrides), str(strata_bin), "*"
+            )
+            self.assertTrue(files[0]["prepared"])
+            self.assertTrue(files[0]["ready"])
+            self.assertTrue(files[0]["loadable"])
+            self.assertEqual(files[0]["model_key"], "strata-demo")
+            self.assertEqual(files[0]["run_config"], str(run_cfg))
+            self.assertEqual(len(models), 1)
+            model = models[0]
+            self.assertEqual(model["id"], "strata-demo")
+            self.assertEqual(model["source"], "strata-file")
+            self.assertTrue(model["strata_file"])
+            self.assertEqual(model["max_context_length"], 32768)
+            yaml_text = SCANNER.render_yaml(
+                models, str(Path(tmp) / "models.json"), str(root)
+            )
+            self.assertIn("healthCheckTimeout: 300", yaml_text)
+            self.assertIn("strata-demo", yaml_text)
+            self.assertIn("serve --profile", yaml_text)
+            self.assertIn(str(run_cfg), yaml_text)
+            self.assertIn("--host 127.0.0.1", yaml_text)
+            self.assertIn("'${PORT}'", yaml_text)
+            self.assertIn('env: ["STRATA_ALLOWED_HOSTS=*"]', yaml_text)
+            self.assertIn("checkEndpoint: /health", yaml_text)
+            self.assertIn("ttl: 1800", yaml_text)
+
+    def test_prepared_link_metadata_marks_ready_when_registered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            source = root / "packs" / "demo.strata"
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(b"strata-pack")
+            run_cfg = Path(tmp) / "strata-demo.json"
+            run_cfg.write_text(
+                json.dumps(
+                    {
+                        "exe": "/bin/true",
+                        "tokenizer": "/tmp/tok",
+                        "args": ["--model", "x"],
+                    }
+                )
+            )
+            cfg_dir = Path(tmp) / "model-configs"
+            cfg_dir.mkdir()
+            (cfg_dir / "strata-demo.json").write_text(
+                json.dumps(
+                    {
+                        "backend": "llama-swap",
+                        "strata_file": {
+                            "path": str(source),
+                            "key": "stratafile-demo",
+                            "run_config": "strata-demo.json",
+                            "run_config_path": str(run_cfg),
+                            "model_key": "strata-demo",
+                        },
+                    }
+                )
+            )
+            saved = (
+                SERVER.MODEL_ROOTS,
+                SERVER.MODEL_CONFIG_DIR,
+                SERVER._strata_backend_installed,
+                SERVER._strata_provision_install_dirs,
+            )
+            SERVER.MODEL_ROOTS = [str(root)]
+            SERVER.MODEL_CONFIG_DIR = str(cfg_dir)
+            SERVER._strata_backend_installed = lambda: True
+            SERVER._strata_provision_install_dirs = lambda: [str(Path(tmp))]
+            try:
+                entries = SERVER._merged_strata_files(
+                    {
+                        "strata_files": [],
+                        "models": [{"id": "strata-demo"}],
+                    }
+                )
+            finally:
+                (
+                    SERVER.MODEL_ROOTS,
+                    SERVER.MODEL_CONFIG_DIR,
+                    SERVER._strata_backend_installed,
+                    SERVER._strata_provision_install_dirs,
+                ) = saved
+            self.assertEqual(len(entries), 1)
+            entry = entries[0]
+            self.assertTrue(entry["strata_installed"])
+            self.assertTrue(entry["prepared"])
+            self.assertTrue(entry["llama_swap_registered"])
+            self.assertTrue(entry["ready"])
+            self.assertTrue(entry["loadable"])
+            self.assertEqual(entry["model_key"], "strata-demo")
+            self.assertEqual(entry["run_config"], str(run_cfg))
+
+    def test_frontend_and_scripts_cover_strata_prepare_and_libs(self):
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text()
+        css = (ROOT / "dashboard" / "static" / "style.css").read_text()
+        sync = (ROOT / "llama-swap-sync.sh").read_text()
+        install_root = (ROOT / "install-llama-swap-root.sh").read_text()
+        server_src = (ROOT / "dashboard" / "server.py").read_text()
+        for marker in (
+            "state.strataPrepare",
+            "function startStrataPrepare",
+            "function pollStrataPrepare",
+            "/api/strata-files/prepare",
+            "ติดตั้ง Strata",
+            "Prepare",
+            "openLoadModal(linked)",
+            "openModelSettings(linked)",
+        ):
+            self.assertIn(marker, app)
+        self.assertIn(".strata-prepare-log", css)
+        self.assertIn('elif path == "/api/strata-files/prepare":', server_src)
+        self.assertIn("strata_prepare_start(body)", server_src)
+        for marker in (
+            "strata-lib-path",
+            "STRATA_ALLOWED_HOSTS",
+            "--strata-bin",
+            "arch-ai-strata.conf",
+            "10-arch-ai-libs.conf",
+        ):
+            self.assertIn(marker, sync)
+        for marker in ("strata-lib-path", "arch-ai-strata.conf", "STRATA_BIN"):
+            self.assertIn(marker, install_root)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

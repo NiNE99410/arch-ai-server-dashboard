@@ -82,6 +82,7 @@
     components: { loaded: false, busy: false, data: null, error: null, job: null, poll: null, updates: null, updatesBusy: false, updatesError: null, updatesCheckedAt: 0 },
     tailscale: { loaded: false, busy: false, data: null, error: null, action: "" },
     strataFlow: { data: null, busy: false, error: null, loadedAt: 0 },
+    strataPrepare: { jobs: {}, polls: {}, busy: {} },
     strataCatalog: {
       loaded: false,
       busy: false,
@@ -1401,6 +1402,13 @@
       state.auxiliary = data.auxiliary || [];
       state.auxSupported = data.aux_supported || {};
       state.strataFiles = data.strata_files || [];
+      for (const f of state.strataFiles) {
+        const job = f && f.prepare_job;
+        const key = f && (f.key || f.id);
+        if (key && job && ["queued", "running"].includes(job.status) && !state.strataPrepare.polls[key]) {
+          pollStrataPrepare(key, job.id);
+        }
+      }
       renderModels();
       renderModelSelects();
       applyPendingChatModel();
@@ -1426,7 +1434,13 @@
     const q = ($("modelSearch").value || "").trim().toLowerCase();
     const type = $("modelType").value;
     const loadedOnly = $("modelLoadedOnly").checked;
+    const hiddenByStrata = new Set(
+      filteredStrataFiles()
+        .map((f) => (f && (f.model_key || f.linked_model)) || "")
+        .filter(Boolean),
+    );
     return state.models.filter((m) => {
+      if (hiddenByStrata.has(m.key)) return false;
       if (type !== "all" && m.type !== type) return false;
       if (loadedOnly && !(m.loaded_instances || []).length) return false;
       if (q) {
@@ -1451,24 +1465,169 @@
     });
   }
 
+  function strataPrepareJobFor(f) {
+    if (!f) return null;
+    const key = f.key || f.id || "";
+    const local = (state.strataPrepare.jobs || {})[key] || null;
+    const server = f.prepare_job || null;
+    if (local && server) {
+      return (server.started || 0) > (local.started || 0) ? server : local;
+    }
+    return local || server;
+  }
+
+  async function pollStrataPrepare(fileKey, jobId) {
+    if (!fileKey || !jobId) return;
+    if (state.strataPrepare.polls[fileKey]) {
+      clearTimeout(state.strataPrepare.polls[fileKey]);
+      delete state.strataPrepare.polls[fileKey];
+    }
+    state.strataPrepare.polls[fileKey] = -1;
+    const tick = async () => {
+      try {
+        const res = await api(`/api/strata-files/prepare/status?id=${encodeURIComponent(jobId)}`);
+        const job = res && res.job;
+        if (!job) throw new Error("ไม่พบงาน Prepare");
+        state.strataPrepare.jobs[fileKey] = job;
+        renderModels();
+        if (["queued", "running"].includes(job.status)) {
+          state.strataPrepare.polls[fileKey] = setTimeout(tick, 1000);
+          return;
+        }
+        delete state.strataPrepare.polls[fileKey];
+        await refreshModels();
+        if (job.status === "done") {
+          toast(`Prepare ${job.filename || fileKey} เสร็จแล้ว — พร้อมโหลดผ่าน llama-swap`);
+        } else {
+          toast(`Prepare ไม่สำเร็จ: ${job.error || job.latest_log || job.status}`, true);
+        }
+      } catch (e) {
+        delete state.strataPrepare.polls[fileKey];
+        renderModels();
+        if (e && e.status !== 404) await refreshModels();
+      }
+    };
+    tick();
+  }
+
+  async function startStrataPrepare(f) {
+    if (!f) return;
+    const key = f.key || f.id || "";
+    if (!key) return;
+    if (state.strataPrepare.busy[key]) return;
+    state.strataPrepare.busy[key] = true;
+    renderModels();
+    try {
+      const res = await api("/api/strata-files/prepare", {
+        method: "POST",
+        body: JSON.stringify({ file: key }),
+      });
+      if (res.already_prepared) {
+        toast(`Prepare ไว้อยู่แล้ว (${res.model_key || key})`);
+        await refreshModels();
+        return;
+      }
+      const job = res && res.job;
+      if (job) {
+        state.strataPrepare.jobs[key] = job;
+        toast(`เริ่ม Prepare ${f.filename || f.display_name || key}…`);
+        renderModels();
+        if (job.id) pollStrataPrepare(key, job.id);
+      } else {
+        await refreshModels();
+      }
+    } catch (e) {
+      if (e && e.status === 409 && e.body && e.body.needs_install) {
+        toast("ยังไม่ได้ติดตั้ง Strata — เริ่มขั้นตอนติดตั้ง Strata ก่อน", true);
+        state.strataPrepare.busy[key] = false;
+        renderModels();
+        await startComponentInstall("strata");
+        return;
+      }
+      toast(`เริ่ม Prepare ไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      state.strataPrepare.busy[key] = false;
+      renderModels();
+    }
+  }
+
   function renderStrataFileRow(f) {
+    const key = f.key || f.id || "";
     const tr = document.createElement("tr");
-    tr.dataset.strataFile = f.key || f.id || "";
+    tr.dataset.strataFile = key;
+    const installed = !!f.strata_installed;
+    const prepared = !!f.prepared;
+    const ready = !!f.ready;
+    const linked = ready && f.model_key ? modelByKey(f.model_key) : null;
+    const job = strataPrepareJobFor(f);
+    const active = !!(job && ["queued", "running"].includes(job.status)) || !!f.prepare_active;
+    const failed = !!(job && job.status === "error");
+    const busy = !!state.strataPrepare.busy[key];
+    const loaded = !!(linked && (linked.loaded_instances || []).length);
+
     const tdName = document.createElement("td");
     const nm = document.createElement("div");
     nm.className = "model-name";
-    nm.textContent = f.display_name || f.filename || f.key || "Strata";
+    nm.textContent = f.display_name || f.filename || key || "Strata";
     const sub = document.createElement("div");
     sub.className = "model-sub";
-    const subBits = [f.key || f.id || "", "STRATA"];
+    const subBits = [key, "STRATA"];
     if (f.rel_path) subBits.push(f.rel_path);
     else if (f.filename) subBits.push(f.filename);
+    if (f.model_key) subBits.push(`model ${f.model_key}`);
     sub.textContent = subBits.filter(Boolean).join(" · ");
     tdName.append(nm, sub);
     const hint = document.createElement("div");
     hint.className = "ctx";
-    hint.textContent = "ไฟล์แพ็ก Strata — แสดงใน Models แล้ว แต่ยังไม่ใช่โมเดล llama-swap (ต้องติดตั้ง/Prepare ผ่าน Strata backend)";
+    if (!installed) {
+      hint.textContent = "ยังไม่ได้ติดตั้ง Strata backend — กด “ติดตั้ง Strata” เพื่อเริ่มติดตั้ง";
+    } else if (!prepared) {
+      hint.textContent = "ไฟล์แพ็ก Strata — กด Prepare เพื่อเตรียม run config ก่อนโหลดผ่าน llama-swap";
+    } else if (!ready) {
+      hint.textContent = "Prepare แล้ว — รอซิงก์ llama-swap หรือกด Prepare อีกครั้งเพื่อซิงก์";
+    } else {
+      hint.textContent = `พร้อมโหลดผ่าน llama-swap${f.run_config_name ? ` · ${f.run_config_name}` : ""}`;
+    }
     tdName.appendChild(hint);
+
+    if (job && (active || failed || !ready)) {
+      const prep = document.createElement("div");
+      prep.className = "strata-prepare";
+      const pct = clamp(Number(job.percent ?? (job.progress && job.progress.percent)) || 0, 0, 100);
+      const label = document.createElement("div");
+      label.className = "strata-prepare-label";
+      const titleBits = [];
+      if (active) titleBits.push("กำลัง Prepare");
+      else if (failed) titleBits.push("Prepare ไม่สำเร็จ");
+      else titleBits.push(job.status === "done" ? "Prepare เสร็จแล้ว" : `Prepare (${job.status || "—"})`);
+      if (job.mode && job.mode !== "prepare") titleBits.push(job.mode);
+      titleBits.push(`${Math.round(pct)}%`);
+      label.textContent = titleBits.join(" · ");
+      const track = document.createElement("div");
+      track.className = "strata-progress";
+      const bar = document.createElement("div");
+      bar.className = "strata-progress-bar";
+      bar.style.width = `${pct}%`;
+      track.appendChild(bar);
+      const latest = document.createElement("div");
+      latest.className = "ctx strata-prepare-latest";
+      latest.textContent =
+        job.error ||
+        job.latest_log ||
+        (job.progress && (job.progress.title || job.progress.message)) ||
+        job.status ||
+        "";
+      prep.append(label, track, latest);
+      const lines = Array.isArray(job.output) ? job.output.slice(-10) : [];
+      if (lines.length) {
+        const log = document.createElement("pre");
+        log.className = "strata-prepare-log";
+        log.textContent = lines.join("\n");
+        prep.appendChild(log);
+        requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; });
+      }
+      tdName.appendChild(prep);
+    }
 
     const tdType = document.createElement("td");
     const tp = document.createElement("span");
@@ -1489,20 +1648,106 @@
 
     const tdCtx = document.createElement("td");
     tdCtx.className = "ctx";
-    tdCtx.textContent = "—";
+    const effCtx = linked
+      ? (linked.context_length ?? linked.default_context_length ?? linked.max_context_length)
+      : null;
+    tdCtx.textContent = effCtx != null ? fmtNum(effCtx) : "—";
 
     const tdState = document.createElement("td");
     const pill = document.createElement("span");
-    pill.className = "pill warn";
-    pill.textContent = "strata pack";
+    pill.className = "pill";
     const detail = document.createElement("div");
     detail.className = "ctx";
-    detail.textContent = f.loadable === false ? "ไม่โหลดผ่าน llama-swap โดยตรง" : "รอ Prepare/ติดตั้ง";
-    tdState.append(pill, detail);
+    if (!installed) {
+      pill.classList.add("warn");
+      pill.textContent = "ยังไม่ได้ติดตั้ง Strata";
+      detail.textContent = "ต้องติดตั้ง Strata backend ก่อน";
+    } else if (active) {
+      pill.classList.add("warn");
+      pill.textContent = "กำลัง Prepare";
+      detail.textContent = job && job.latest_log ? job.latest_log : "กำลังเตรียมโมเดล…";
+    } else if (!prepared) {
+      pill.classList.add("warn");
+      pill.textContent = "strata pack";
+      detail.textContent = "ยังไม่ Prepare";
+    } else if (!ready) {
+      pill.classList.add("warn");
+      pill.textContent = "รอซิงก์ llama-swap";
+      detail.textContent = f.model_key ? f.model_key : "Prepare แล้ว";
+    } else if (loaded) {
+      pill.classList.add("loaded");
+      pill.textContent = "loaded";
+      const inst = (linked.loaded_instances || [])[0] || {};
+      const cfg = inst.config || {};
+      const bits = [];
+      if (cfg.context_length != null) bits.push(`ctx ${fmtNum(cfg.context_length)}`);
+      const port = cfg.port ?? parseProxyPort(cfg.proxy);
+      if (port) bits.push(`port ${port}`);
+      bits.push(cfg.flags || "llama-swap");
+      detail.textContent = bits.join(" · ");
+    } else {
+      pill.classList.add("good");
+      pill.textContent = "พร้อมใช้งาน";
+      detail.textContent = f.model_key ? `llama-swap · ${f.model_key}` : "llama-swap";
+    }
+    if (failed && job && job.error) {
+      const err = document.createElement("div");
+      err.className = "ctx error-text";
+      err.textContent = String(job.error);
+      tdState.append(pill, detail, err);
+    } else {
+      tdState.append(pill, detail);
+    }
 
     const tdAct = document.createElement("td");
     const actions = document.createElement("div");
     actions.className = "actions";
+    if (!installed) {
+      const install = document.createElement("button");
+      install.className = "btn small";
+      install.type = "button";
+      install.textContent = "ติดตั้ง Strata";
+      install.title = "ติดตั้ง Strata Terminal (~/.local/bin/strata)";
+      install.addEventListener("click", () => startComponentInstall("strata"));
+      actions.appendChild(install);
+    } else if (!ready) {
+      const prepBtn = document.createElement("button");
+      prepBtn.className = "btn small";
+      prepBtn.type = "button";
+      prepBtn.disabled = active || busy;
+      prepBtn.textContent = active ? "กำลัง Prepare…" : (prepared ? "Prepare (ซิงก์)" : "Prepare");
+      prepBtn.title = "Prepare ไฟล์ .strata และสร้าง run config สำหรับ llama-swap";
+      prepBtn.addEventListener("click", () => startStrataPrepare(f));
+      actions.appendChild(prepBtn);
+    } else {
+      if (linked && loaded) {
+        for (const inst of linked.loaded_instances) {
+          const b = document.createElement("button");
+          b.className = "btn danger small";
+          b.type = "button";
+          b.textContent = "Unload";
+          b.addEventListener("click", () => unloadModel(inst.id));
+          actions.appendChild(b);
+        }
+      } else {
+        const load = document.createElement("button");
+        load.className = "btn small";
+        load.type = "button";
+        load.textContent = "Load";
+        load.disabled = !linked;
+        if (!linked) load.title = "ยังไม่พบโมเดลใน registry — กด Refresh";
+        load.addEventListener("click", () => { if (linked) openLoadModal(linked); });
+        actions.appendChild(load);
+      }
+      const gear = document.createElement("button");
+      gear.className = "btn ghost small";
+      gear.type = "button";
+      gear.disabled = !linked;
+      gear.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg>';
+      gear.title = "ตั้งค่าโมเดล (load: context/flags + thinking/sampling)";
+      gear.addEventListener("click", () => { if (linked) openModelSettings(linked); });
+      actions.appendChild(gear);
+    }
     const del = document.createElement("button");
     del.className = "btn danger-ghost small";
     del.type = "button";
@@ -8181,6 +8426,7 @@
           return;
         }
         const refreshers = [loadComponents(true), loadInstallStatus(), loadComponentUpdates(true), loadStrataFlow(true)];
+        if (job.component === "strata") refreshers.push(refreshModels());
         if (state.activeTab === "tailscale" || job.component === "tailscale") refreshers.push(loadTailscaleStatus(true));
         await Promise.all(refreshers);
         const verb = job.action === "update" ? "อัปเดต" : job.action === "uninstall" ? "ลบ" : "ติดตั้ง";

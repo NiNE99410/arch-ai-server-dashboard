@@ -122,7 +122,83 @@ detect_llama_lib_dir() {
 }
 
 LLAMA_LIB_DIR="$(detect_llama_lib_dir || true)"
+
+# Strata is installed as a per-user CLI (~/.local/bin/strata) with its engine
+# and components under ~/.local/share/strata. Some builds ship shared
+# libraries (libstrata*.so / libggml*.so / etc.) that must be visible to the
+# llama-swap service honoring STRATA_ALLOWED_HOSTS.
+find_strata_bin() {
+  local saved="" cand
+  if [ -r /etc/llama-swap/strata-bin ]; then
+    saved="$(head -n 1 /etc/llama-swap/strata-bin | tr -d '\r')"
+  fi
+  for cand in \
+    "${STRATA_BIN:-}" \
+    "$(env_value_from_dashboard_env STRATA_BIN | head -1)" \
+    "$saved" \
+    "$TARGET_HOME/.local/bin/strata" \
+    "$(command -v strata 2>/dev/null || true)"; do
+    cand="$(expand_home_path "$cand")"
+    [ -n "$cand" ] || continue
+    if [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+dir_has_strata_libs() {
+  local d="$1"
+  [ -n "$d" ] && [ -d "$d" ] || return 1
+  compgen -G "$d/libstrata*.so*" >/dev/null 2>&1 && return 0
+  compgen -G "$d/libggml*.so*" >/dev/null 2>&1 && return 0
+  compgen -G "$d/*.so*" >/dev/null 2>&1 && return 0
+  return 1
+}
+
+detect_strata_lib_dir() {
+  local bin="${1:-}" saved="" d root found realbin
+  if [ -r /etc/llama-swap/strata-lib-path ]; then
+    saved="$(head -n 1 /etc/llama-swap/strata-lib-path | tr -d '\r')"
+  fi
+  root="$TARGET_HOME/.local/share/strata"
+  realbin=""
+  if [ -n "$bin" ]; then
+    realbin="$(readlink -f "$bin" 2>/dev/null || printf '%s' "$bin")"
+  fi
+  for d in \
+    "${STRATA_LIB_DIR:-}" \
+    "$saved" \
+    "$root/lib" \
+    "$root/engine/lib" \
+    "$root/run/lib" \
+    $(if [ -n "$realbin" ]; then dirname "$realbin"; fi) \
+    "$TARGET_HOME/.local/lib" \
+    "$TARGET_HOME/Strata-data/lib"; do
+    d="$(expand_home_path "$d")"
+    if dir_has_strata_libs "$d"; then
+      (cd "$d" && pwd)
+      return 0
+    fi
+  done
+  for root in "$TARGET_HOME/.local/share/strata" "$TARGET_HOME/Strata-data" "$(dirname "${realbin:-/nonexistent}")"; do
+    [ -d "$root" ] || continue
+    found="$(find "$root" -maxdepth 6 -type f \( -name 'libstrata*.so*' -o -name 'lib*.so*' \) -print -quit 2>/dev/null || true)"
+    if [ -n "$found" ]; then
+      dirname "$found"
+      return 0
+    fi
+  done
+  return 1
+}
+
+STRATA_BIN="$(find_strata_bin || true)"
+STRATA_LIB_DIR="$(detect_strata_lib_dir "$STRATA_BIN" || true)"
 LLAMA_LD_PATH="/opt/cuda/lib64:/opt/rocm/lib"
+if [ -n "$STRATA_LIB_DIR" ]; then
+  LLAMA_LD_PATH="$STRATA_LIB_DIR:$LLAMA_LD_PATH"
+fi
 if [ -n "$LLAMA_LIB_DIR" ]; then
   LLAMA_LD_PATH="$LLAMA_LIB_DIR:$LLAMA_LD_PATH"
 fi
@@ -182,6 +258,37 @@ if [ "$(id -u)" -eq 0 ] && [ -d /etc/llama-swap ]; then
     rm -f /etc/ld.so.conf.d/llama-cpp.conf
     ldconfig 2>/dev/null || true
   fi
+  if [ -n "$STRATA_BIN" ]; then
+    printf '%s\n' "$STRATA_BIN" > /etc/llama-swap/strata-bin
+    chmod 644 /etc/llama-swap/strata-bin
+  else
+    rm -f /etc/llama-swap/strata-bin
+  fi
+  if [ -n "$STRATA_LIB_DIR" ]; then
+    printf '%s\n' "$STRATA_LIB_DIR" > /etc/llama-swap/strata-lib-path
+    chmod 644 /etc/llama-swap/strata-lib-path
+    install -d -m 755 /etc/ld.so.conf.d
+    printf '%s\n' "$STRATA_LIB_DIR" > /etc/ld.so.conf.d/arch-ai-strata.conf
+    chmod 644 /etc/ld.so.conf.d/arch-ai-strata.conf
+    ldconfig 2>/dev/null || true
+  else
+    rm -f /etc/llama-swap/strata-lib-path /etc/ld.so.conf.d/arch-ai-strata.conf
+  fi
+  # Keep the systemd service LD_LIBRARY_PATH in sync with detected libs.
+  install -d -m 755 /etc/systemd/system/llama-swap.service.d
+  dropin="/etc/systemd/system/llama-swap.service.d/10-arch-ai-libs.conf"
+  new_dropin="$(mktemp)"
+  {
+    printf '[Service]\n'
+    printf 'Environment=LD_LIBRARY_PATH=%s\n' "$LLAMA_LD_PATH"
+  } > "$new_dropin"
+  if ! cmp -s "$new_dropin" "$dropin" 2>/dev/null; then
+    install -m 644 "$new_dropin" "$dropin"
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+  fi
+  rm -f "$new_dropin"
 fi
 OVERRIDES_DIR="${LLAMA_SWAP_OVERRIDES_DIR:-$BASE/dashboard/state/model-configs}"
 
@@ -208,12 +315,21 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
 mkdir -p "$TMP"
 
-"$SCAN" \
-  --models-root "$MODELS_ROOT" \
-  --runtime "$RUNTIME" \
-  --overrides-dir "$OVERRIDES_DIR" \
-  --config "$TMP/config.yaml" \
-  --registry "$TMP/models.json" >/dev/null
+ENV_STRATA_ALLOWED_HOSTS="$(env_value_from_dashboard_env LLAMA_SWAP_STRATA_ALLOWED_HOSTS | head -1)"
+STRATA_ALLOWED_HOSTS="${LLAMA_SWAP_STRATA_ALLOWED_HOSTS:-${ENV_STRATA_ALLOWED_HOSTS:-*}}"
+
+SCAN_ARGS=(
+  --models-root "$MODELS_ROOT"
+  --runtime "$RUNTIME"
+  --overrides-dir "$OVERRIDES_DIR"
+  --config "$TMP/config.yaml"
+  --registry "$TMP/models.json"
+  --strata-allowed-hosts "$STRATA_ALLOWED_HOSTS"
+)
+if [ -n "$STRATA_BIN" ]; then
+  SCAN_ARGS+=(--strata-bin "$STRATA_BIN")
+fi
+"$SCAN" "${SCAN_ARGS[@]}" >/dev/null
 
 "$BIN" -config "$TMP/config.yaml" -validate >/dev/null
 

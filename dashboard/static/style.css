@@ -2210,3 +2210,11 @@ body.chat-active #tab-chat.active {
 .aux-list { display: grid; gap: 7px; }
 .aux-list .hf-file { align-items: center; }
 #auxPanel, #strataFilesPanel { margin-top: 14px; }
+
+/* ---------- .strata prepare progress/log ---------- */
+.strata-prepare { margin-top: 7px; max-width: 540px; display: grid; gap: 4px; }
+.strata-prepare-label { font-size: 10.5px; color: var(--muted); font-family: var(--mono); }
+.strata-progress { height: 6px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; }
+.strata-progress-bar { height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, var(--accent), #f59e0b); transition: width .35s ease; }
+.strata-prepare-latest { color: var(--muted-2); font-family: var(--mono); font-size: 10.5px; overflow-wrap: anywhere; }
+.strata-prepare-log { margin: 2px 0 0; padding: 7px 9px; max-height: 132px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: rgba(0,0,0,.28); color: var(--muted); font-family: var(--mono); font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }

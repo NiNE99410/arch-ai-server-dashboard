@@ -142,6 +142,90 @@ llama_runtime_works() {
     "$rt" --version >/dev/null 2>&1
 }
 
+# Strata ships as a per-user CLI + engine/components under ~/.local/share/strata.
+# Some builds bundle shared libraries that must be visible to the llama-swap
+# service that runs prepared .strata models.
+find_strata_bin() {
+  local saved="" cand env_bin=""
+  if [ -r "$BASE/dashboard/.env" ]; then
+    env_bin="$(sed -n 's/^[[:space:]]*STRATA_BIN[[:space:]]*=[[:space:]]*//p' "$BASE/dashboard/.env" \
+      | tail -1 | tr -d '\r' \
+      | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+  fi
+  if [ -r /etc/llama-swap/strata-bin ]; then
+    saved="$(head -n 1 /etc/llama-swap/strata-bin | tr -d '\r')"
+  fi
+  for cand in \
+    "${STRATA_BIN:-}" \
+    "$env_bin" \
+    "$saved" \
+    "$TARGET_HOME/.local/bin/strata" \
+    "$(command -v strata 2>/dev/null || true)"; do
+    case "$cand" in
+      "~") cand="$TARGET_HOME" ;;
+      "~/"*) cand="$TARGET_HOME/${cand#\~/}" ;;
+    esac
+    [ -n "$cand" ] || continue
+    if [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+dir_has_strata_libs() {
+  local d="$1"
+  [ -n "$d" ] && [ -d "$d" ] || return 1
+  compgen -G "$d/libstrata*.so*" >/dev/null 2>&1 && return 0
+  compgen -G "$d/libggml*.so*" >/dev/null 2>&1 && return 0
+  compgen -G "$d/*.so*" >/dev/null 2>&1 && return 0
+  return 1
+}
+
+detect_strata_lib_dir() {
+  local bin="${1:-}" saved="" d root found realbin=""
+  if [ -r /etc/llama-swap/strata-lib-path ]; then
+    saved="$(head -n 1 /etc/llama-swap/strata-lib-path | tr -d '\r')"
+  fi
+  if [ -n "$bin" ]; then
+    realbin="$(readlink -f "$bin" 2>/dev/null || printf '%s' "$bin")"
+  fi
+  root="$TARGET_HOME/.local/share/strata"
+  for d in \
+    "${STRATA_LIB_DIR:-}" \
+    "$saved" \
+    "$root/lib" \
+    "$root/engine/lib" \
+    "$root/run/lib" \
+    $(if [ -n "$realbin" ]; then dirname "$realbin"; fi) \
+    "$TARGET_HOME/.local/lib" \
+    "$TARGET_HOME/Strata-data/lib"; do
+    if dir_has_strata_libs "$d"; then
+      (cd "$d" && pwd)
+      return 0
+    fi
+  done
+  for root in "$TARGET_HOME/.local/share/strata" "$TARGET_HOME/Strata-data" "$(dirname "${realbin:-/nonexistent}")"; do
+    [ -d "$root" ] || continue
+    found="$(find "$root" -maxdepth 6 -type f \( -name 'libstrata*.so*' -o -name 'lib*.so*' \) -print -quit 2>/dev/null || true)"
+    if [ -n "$found" ]; then
+      dirname "$found"
+      return 0
+    fi
+  done
+  return 1
+}
+
+register_strata_lib_path() {
+  local libdir="$1"
+  [ -n "$libdir" ] || return 0
+  install -d -m 755 /etc/ld.so.conf.d
+  printf '%s\n' "$libdir" > /etc/ld.so.conf.d/arch-ai-strata.conf
+  chmod 644 /etc/ld.so.conf.d/arch-ai-strata.conf
+  ldconfig 2>/dev/null || true
+}
+
 RUNTIME_CANDIDATES=()
 [ -n "${LLAMA_SWAP_RUNTIME:-}" ] && RUNTIME_CANDIDATES+=("$LLAMA_SWAP_RUNTIME")
 RUNTIME_CANDIDATES+=("$BASE/llama.cpp/llama-server")
@@ -174,7 +258,13 @@ install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 "$MODELS_ROOT"
 install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 755 /etc/llama-swap
 
 LLAMA_LIB_DIR="$(detect_llama_lib_dir || true)"
+STRATA_BIN="$(find_strata_bin || true)"
+STRATA_LIB_DIR="$(detect_strata_lib_dir "$STRATA_BIN" || true)"
 LLAMA_LD_PATH="/opt/cuda/lib64:/opt/rocm/lib"
+if [ -n "$STRATA_LIB_DIR" ]; then
+  LLAMA_LD_PATH="$STRATA_LIB_DIR:$LLAMA_LD_PATH"
+  register_strata_lib_path "$STRATA_LIB_DIR"
+fi
 if [ -n "$LLAMA_LIB_DIR" ]; then
   LLAMA_LD_PATH="$LLAMA_LIB_DIR:$LLAMA_LD_PATH"
   # Register the library directory system-wide as well, so llama-server (and
@@ -219,6 +309,18 @@ if [ -n "$LLAMA_LIB_DIR" ]; then
 else
   rm -f /etc/llama-swap/lib-path
 fi
+if [ -n "$STRATA_BIN" ]; then
+  printf '%s\n' "$STRATA_BIN" > /etc/llama-swap/strata-bin
+  chmod 644 /etc/llama-swap/strata-bin
+else
+  rm -f /etc/llama-swap/strata-bin
+fi
+if [ -n "$STRATA_LIB_DIR" ]; then
+  printf '%s\n' "$STRATA_LIB_DIR" > /etc/llama-swap/strata-lib-path
+  chmod 644 /etc/llama-swap/strata-lib-path
+else
+  rm -f /etc/llama-swap/strata-lib-path
+fi
 chmod 644 /etc/llama-swap/install-path /etc/llama-swap/models-root /etc/llama-swap/runtime
 if [ -f "$BASE/scripts/uninstall_ai_stack.sh" ]; then
   install -m 755 -o root -g root "$BASE/scripts/uninstall_ai_stack.sh" /usr/local/bin/ai-stack-uninstall
@@ -229,6 +331,7 @@ echo "== 2) สร้าง config/registry จากไฟล์ GGUF (scan + v
 LLAMA_SWAP_USER="$TARGET_USER" LLAMA_SWAP_TARGET_HOME="$TARGET_HOME" \
   LLAMA_SWAP_MODELS_ROOT="$MODELS_ROOT" LLAMA_SWAP_RUNTIME="$RUNTIME" \
   LLAMA_SWAP_LIB_DIR="$LLAMA_LIB_DIR" \
+  STRATA_BIN="$STRATA_BIN" STRATA_LIB_DIR="$STRATA_LIB_DIR" \
   LLAMA_SWAP_CONFIG=/etc/llama-swap/config.yaml \
   LLAMA_SWAP_REGISTRY=/etc/llama-swap/models.json \
   /usr/local/bin/llama-swap-sync

@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -1242,25 +1243,366 @@ def scan_strata_files(models_root: str) -> list[dict]:
     return out
 
 
+def _strata_expand_path(raw: str) -> str:
+    value = str(raw or "").strip()
+    if not value:
+        return ""
+    if value == "~":
+        return os.path.expanduser("~")
+    if value.startswith("~/"):
+        return os.path.join(os.path.expanduser("~"), value[2:])
+    return value
+
+
+def detect_strata_bin(explicit: str | None = None) -> str:
+    """Find the installed Strata CLI without requiring it to be on PATH."""
+    candidates = [
+        explicit or "",
+        os.environ.get("STRATA_BIN") or "",
+        os.path.join(os.path.expanduser("~"), ".local", "bin", "strata"),
+        shutil.which("strata") or "",
+    ]
+    seen = set()
+    for cand in candidates:
+        cand = _strata_expand_path(cand)
+        if not cand or cand in seen:
+            continue
+        seen.add(cand)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return os.path.abspath(cand)
+    return ""
+
+
+def _strata_install_dirs(strata_bin: str = "") -> list[str]:
+    dirs: list[str] = []
+    seen: set[str] = set()
+
+    def add(path: str) -> None:
+        if not path:
+            return
+        norm = os.path.normpath(os.path.abspath(_strata_expand_path(path)))
+        key = os.path.normcase(norm)
+        if key in seen:
+            return
+        seen.add(key)
+        dirs.append(norm)
+
+    add(os.environ.get("STRATA_INSTALL_DIR") or "")
+    data_root = _strata_expand_path(os.environ.get("STRATA_DATA_DIR") or "")
+    if data_root:
+        add(os.path.join(data_root, "install"))
+    xdg_data = _strata_expand_path(os.environ.get("XDG_DATA_HOME") or "")
+    data_base = xdg_data or os.path.join(os.path.expanduser("~"), ".local", "share")
+    add(os.path.join(data_base, "strata", "install"))
+    if strata_bin:
+        try:
+            real = os.path.realpath(strata_bin)
+        except OSError:
+            real = strata_bin
+        root = os.path.dirname(os.path.dirname(real))
+        if root and root != os.path.dirname(root):
+            add(root)
+    return dirs
+
+
+def _valid_strata_run_config(path: str) -> dict | None:
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        if os.path.getsize(path) > 1024 * 1024:
+            return None
+        with open(path, "r", encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(cfg, dict):
+        return None
+    if not isinstance(cfg.get("args"), list) or not all(
+        isinstance(arg, str) for arg in cfg.get("args") or []
+    ):
+        return None
+    for key in ("exe", "tokenizer"):
+        if not isinstance(cfg.get(key), str) or not cfg.get(key):
+            return None
+    return cfg
+
+
+def _strata_run_config_context(cfg: dict | None) -> int | None:
+    if not isinstance(cfg, dict):
+        return None
+
+    def number(raw):
+        if isinstance(raw, bool) or raw is None:
+            return None
+        try:
+            value = int(float(str(raw).strip()))
+        except Exception:
+            return None
+        return value if 128 <= value <= 10_000_000 else None
+
+    for field in ("context_length", "max_context_length", "max_context", "context", "ctx"):
+        value = number(cfg.get(field))
+        if value:
+            return value
+    args = cfg.get("args")
+    if isinstance(args, list):
+        flags = ("--ctx", "--max-context", "--context", "--ctx-size", "--max-ctx", "-c")
+        for idx, arg in enumerate(args):
+            if not isinstance(arg, str):
+                continue
+            for flag in flags:
+                if arg == flag and idx + 1 < len(args):
+                    value = number(args[idx + 1])
+                    if value:
+                        return value
+                elif arg.startswith(flag + "="):
+                    value = number(arg[len(flag) + 1:])
+                    if value:
+                        return value
+    return None
+
+
+def _resolve_strata_link_run_config(
+    link: dict, recipe: dict | None, strata_bin: str
+) -> tuple[str | None, dict | None]:
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw) -> None:
+        if not isinstance(raw, str) or not raw.strip():
+            return
+        path = _strata_expand_path(raw.strip())
+        if not path:
+            return
+        if not os.path.isabs(path):
+            path = os.path.join(os.path.expanduser("~"), path)
+        norm = os.path.normpath(os.path.abspath(path))
+        key = os.path.normcase(norm)
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append(norm)
+
+    add(link.get("run_config_path"))
+    add(link.get("run_config"))
+    names: list[str] = []
+    for source in (link, recipe or {}):
+        if not isinstance(source, dict):
+            continue
+        raw_name = source.get("run_config")
+        if isinstance(raw_name, str) and raw_name.strip():
+            names.append(os.path.basename(raw_name.strip()))
+    for name in names:
+        if not (
+            name.startswith("strata-")
+            and name.endswith(".json")
+            and not name.endswith(".shared-settings.json")
+            and len(name) > len("strata-.json")
+        ):
+            continue
+        for directory in _strata_install_dirs(strata_bin):
+            add(os.path.join(directory, name))
+    for path in candidates:
+        cfg = _valid_strata_run_config(path)
+        if cfg is not None:
+            return path, cfg
+    return None, None
+
+
+def read_strata_file_links(overrides_dir: str | None, strata_bin: str = "") -> dict[str, dict]:
+    """Read prepared .strata → llama-swap model links from model configs."""
+    if not overrides_dir:
+        return {}
+    base = os.path.abspath(os.path.expanduser(overrides_dir))
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return {}
+    out: dict[str, dict] = {}
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        model_key = name[:-5]
+        if not model_key.startswith("strata-") or not re.fullmatch(
+            r"[A-Za-z0-9._@\-]+", model_key
+        ):
+            continue
+        try:
+            with open(os.path.join(base, name), "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+        except Exception:
+            continue
+        if not isinstance(cfg, dict):
+            continue
+        link = cfg.get("strata_file")
+        if not isinstance(link, dict):
+            continue
+        source = link.get("path")
+        if not isinstance(source, str) or not source.strip():
+            continue
+        source_path = _strata_expand_path(source)
+        if not os.path.isabs(source_path):
+            source_path = os.path.join(os.path.expanduser("~"), source_path)
+        try:
+            real_key = os.path.normcase(os.path.realpath(source_path))
+        except OSError:
+            real_key = os.path.normcase(os.path.abspath(source_path))
+        if not real_key:
+            continue
+        recipe = cfg.get("strata_provision")
+        run_config_path, run_cfg = _resolve_strata_link_run_config(
+            link, recipe if isinstance(recipe, dict) else None, strata_bin
+        )
+        out[real_key] = {
+            "model_key": model_key,
+            "source_path": source_path,
+            "link": link,
+            "run_config_path": run_config_path,
+            "run_config": run_cfg,
+        }
+    return out
+
+
+def scan_strata_prepared(
+    strata_files: list[dict],
+    overrides_dir: str | None,
+    strata_bin: str = "",
+    allowed_hosts: str = "*",
+) -> list[dict]:
+    """Attach readiness to .strata rows and build llama-swap model entries."""
+    links = read_strata_file_links(overrides_dir, strata_bin)
+    models: list[dict] = []
+    for item in strata_files:
+        if not isinstance(item, dict):
+            continue
+        try:
+            real_key = os.path.normcase(os.path.realpath(str(item.get("path") or "")))
+        except OSError:
+            real_key = os.path.normcase(os.path.abspath(str(item.get("path") or "")))
+        link = links.get(real_key)
+        prepared = bool(link and link.get("run_config_path"))
+        installed = bool(strata_bin)
+        item["strata_installed"] = installed
+        item["prepared"] = prepared
+        item["model_key"] = (link or {}).get("model_key") if prepared else None
+        item["linked_model"] = item.get("model_key")
+        item["run_config"] = (link or {}).get("run_config_path") if prepared else None
+        item["run_config_name"] = (
+            os.path.basename(item["run_config"]) if item.get("run_config") else None
+        )
+        item["ready"] = bool(prepared and installed)
+        item["loadable"] = bool(prepared and installed)
+        if not prepared or not installed or not link:
+            continue
+        run_config_path = link["run_config_path"]
+        run_cfg = link.get("run_config") or {}
+        model_key = link["model_key"]
+        ctx = _strata_run_config_context(run_cfg) or 16384
+        display_name = (
+            str(item.get("display_name") or "").strip()
+            or str(run_cfg.get("model_name") or run_cfg.get("name") or "").strip()
+            or model_key
+        )
+        models.append(
+            {
+                "id": model_key,
+                "key": model_key,
+                "display_name": display_name,
+                "type": "llm",
+                "publisher": item.get("publisher") or "Strata",
+                "quant": "STRATA",
+                "quantization": {"name": "STRATA", "level": "STRATA"},
+                "params_string": "?",
+                "params_b": None,
+                "size_bytes": item.get("size_bytes"),
+                "max_context_length": ctx,
+                "context_length": ctx,
+                "default_context_length": ctx,
+                "size_class": "large",
+                "flags": "strata serve",
+                "default_flags": "strata serve",
+                "load_overrides": {},
+                "load_customized": False,
+                "architecture": "strata-file",
+                "path": item.get("path"),
+                "link_path": item.get("link_path"),
+                "rel_path": item.get("rel_path"),
+                "is_symlink": bool(item.get("is_symlink")),
+                "family_key": None,
+                "sharded": False,
+                "shard_count": 1,
+                "shard_parts": [],
+                "shard_missing": [],
+                "shard_complete": True,
+                "auxiliary": {"ple": [], "mtp": []},
+                "aux_selected": {},
+                "aux_supported": {},
+                "aux_flags_applied": {},
+                "source": "strata-file",
+                "strata_file": True,
+                "strata_file_key": item.get("key") or item.get("id"),
+                "strata_source": item.get("path"),
+                "strata_run_config": run_config_path,
+                "strata_bin": strata_bin,
+                "strata_allowed_hosts": allowed_hosts or "*",
+                "runtime": strata_bin,
+            }
+        )
+    return models
+
+
 def render_yaml(models: list[dict], registry_path: str, models_root: str) -> str:
     loadable = [
         m
         for m in models
         if not (m.get("sharded") and not m.get("shard_complete", True))
     ]
+    has_strata = any(
+        isinstance(m, dict)
+        and (m.get("source") == "strata-file" or m.get("strata_run_config"))
+        for m in loadable
+    )
     lines = [
         "# Generated by llama-swap-scan.py — do not edit by hand.",
         f"# Source models root: {models_root}",
         f"# Registry: {registry_path}",
         f"# Models: {len(loadable)} (one at a time; VRAM is reclaimed on swap/unload)",
-        "models:",
     ]
+    if has_strata:
+        lines.append("healthCheckTimeout: 300")
+    lines.append("models:")
     for m in models:
         if m.get("sharded") and not m.get("shard_complete", True):
             missing = ", ".join(m.get("shard_missing") or [])
             lines.append(
                 f"  # skipped incomplete shard set: {m.get('id')} (missing: {missing})"
             )
+            continue
+        if m.get("source") == "strata-file" or m.get("strata_run_config"):
+            strata_bin = str(m.get("strata_bin") or m.get("runtime") or "").strip()
+            run_config = str(m.get("strata_run_config") or "").strip()
+            if not strata_bin or not run_config:
+                lines.append(f"  # skipped unprepared .strata model: {m.get('id')}")
+                continue
+            cmd_parts = [
+                strata_bin,
+                "serve",
+                "--profile",
+                run_config,
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "${PORT}",
+            ]
+            cmd = " ".join(shlex_quote(p) for p in cmd_parts)
+            allowed = str(m.get("strata_allowed_hosts") or "*").strip() or "*"
+            lines.append(f"  {yaml_quote(m['id'])}:")
+            lines.append(f"    cmd: {yaml_quote(cmd)}")
+            lines.append(
+                f"    env: [{yaml_quote('STRATA_ALLOWED_HOSTS=' + allowed)}]"
+            )
+            lines.append("    checkEndpoint: /health")
+            lines.append("    ttl: 1800")
             continue
         cmd_parts = [
             m["runtime"],
@@ -1303,6 +1645,11 @@ def main(argv=None) -> int:
     ap.add_argument("--registry", default=DEFAULT_REGISTRY)
     ap.add_argument("--runtime", default=DEFAULT_RUNTIME)
     ap.add_argument("--overrides-dir", default=DEFAULT_OVERRIDES_DIR)
+    ap.add_argument("--strata-bin", default=os.environ.get("STRATA_BIN", ""))
+    ap.add_argument(
+        "--strata-allowed-hosts",
+        default=os.environ.get("LLAMA_SWAP_STRATA_ALLOWED_HOSTS", "*"),
+    )
     ap.add_argument("--print-json", action="store_true")
     args = ap.parse_args(argv)
 
@@ -1310,17 +1657,28 @@ def main(argv=None) -> int:
     if not os.path.isdir(root):
         print(f"models root not found: {root}", file=sys.stderr)
         return 1
-    models, skipped, auxiliary = scan_models(
+    gguf_models, skipped, auxiliary = scan_models(
         root, args.runtime, args.overrides_dir, return_extra=True
     )
     strata_files = scan_strata_files(root)
+    strata_bin = detect_strata_bin(args.strata_bin)
+    strata_models = scan_strata_prepared(
+        strata_files,
+        args.overrides_dir,
+        strata_bin,
+        str(args.strata_allowed_hosts or "*"),
+    )
+    models = list(gguf_models) + list(strata_models)
     registry = {
         "generated_at": time.time(),
         "models_root": root,
         "runtime": args.runtime,
+        "strata_bin": strata_bin or None,
+        "strata_allowed_hosts": str(args.strata_allowed_hosts or "*"),
         "overrides_dir": os.path.abspath(os.path.expanduser(args.overrides_dir)) if args.overrides_dir else None,
         "config_path": args.config,
         "models": models,
+        "strata_models": strata_models,
         "skipped": skipped,
         "auxiliary": auxiliary,
         "strata_files": strata_files,
@@ -1334,11 +1692,20 @@ def main(argv=None) -> int:
     if args.print_json:
         print(json.dumps(registry, ensure_ascii=False, indent=2))
     else:
-        print(f"scanned {len(models)} LLM GGUF model(s), skipped {len(skipped)} non-LLM file(s)")
-        for m in models:
+        print(
+            f"scanned {len(gguf_models)} LLM GGUF model(s), "
+            f"{len(strata_models)} prepared .strata model(s), "
+            f"skipped {len(skipped)} non-LLM file(s)"
+        )
+        for m in gguf_models:
             print(
                 f"  {m['id']:<52} {m['params_string']:>6} {m['quant']:<8} "
                 f"{m['size_bytes'] / 1e9:6.2f} GB  ctx={m['context_length']} ({m['size_class']})"
+            )
+        for m in strata_models:
+            print(
+                f"  {m['id']:<52} {'STRATA':>6} {'STRATA':<8} "
+                f"{(m.get('size_bytes') or 0) / 1e9:6.2f} GB  ctx={m['context_length']} (strata-file)"
             )
         print(f"config:   {args.config}")
         print(f"registry: {args.registry}")

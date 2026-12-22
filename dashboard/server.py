@@ -772,6 +772,134 @@ def _scan_strata_files_disk(roots=None) -> list[dict]:
     return out
 
 
+def _strata_file_link_marker(cfg) -> dict | None:
+    """Return the prepared-.strata link marker stored in a model config."""
+    if not isinstance(cfg, dict):
+        return None
+    link = cfg.get("strata_file")
+    if not isinstance(link, dict):
+        return None
+    path = link.get("path")
+    if not isinstance(path, str) or not path.strip():
+        return None
+    return link
+
+
+def _strata_file_link_for_model_key(model_key: str) -> dict | None:
+    """Read a model config's strata-file marker without native coercion."""
+    model_key = str(model_key or "").strip()
+    if not model_key:
+        return None
+    try:
+        cfg_path = model_config_path(model_key)
+    except Exception:
+        return None
+    cfg = read_json(cfg_path, None)
+    return _strata_file_link_marker(cfg)
+
+
+def _strata_file_links_by_real() -> dict[str, dict]:
+    """Map .strata real paths to their prepared llama-swap model configs."""
+    out: dict[str, dict] = {}
+    cfg_dir = MODEL_CONFIG_DIR
+    try:
+        names = sorted(os.listdir(cfg_dir))
+    except OSError:
+        return out
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        model_key = name[:-5]
+        if not model_key or not re.fullmatch(r"[A-Za-z0-9._@\-]+", model_key):
+            continue
+        cfg = read_json(os.path.join(cfg_dir, name), None)
+        if not isinstance(cfg, dict):
+            continue
+        link = _strata_file_link_marker(cfg)
+        if not link:
+            continue
+        source = str(link.get("path") or "").strip()
+        if not source:
+            continue
+        real_key = os.path.normcase(os.path.realpath(source))
+        if not real_key:
+            continue
+        recipe = None
+        if "strata_provision" in cfg:
+            try:
+                recipe, err = _strata_recipe_from_cfg(cfg)
+                if err:
+                    recipe = None
+            except Exception:
+                recipe = None
+        out[real_key] = {
+            "model_key": model_key,
+            "link": link,
+            "recipe": recipe,
+            "source_path": source,
+            "config_path": os.path.join(cfg_dir, name),
+        }
+    return out
+
+
+def _strata_run_config_candidates_for_link(link: dict, recipe: dict | None = None) -> list[str]:
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw) -> None:
+        if not isinstance(raw, str) or not raw.strip():
+            return
+        path = _strata_expand_path(raw.strip())
+        if not path or not os.path.isabs(path):
+            return
+        norm = os.path.normpath(path)
+        key = os.path.normcase(norm)
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append(norm)
+
+    if isinstance(link, dict):
+        add(link.get("run_config_path"))
+        add(link.get("run_config"))
+    names: list[str] = []
+    if isinstance(link, dict):
+        raw_name = link.get("run_config")
+        if isinstance(raw_name, str) and raw_name.strip():
+            names.append(os.path.basename(raw_name.strip()))
+    if isinstance(recipe, dict):
+        raw_name = recipe.get("run_config")
+        if isinstance(raw_name, str) and raw_name.strip():
+            names.append(os.path.basename(raw_name.strip()))
+    names = [n for n in names if _strata_provision_run_config_name_ok(n)]
+    dirs = _strata_provision_install_dirs()
+    for name in names:
+        for directory in dirs:
+            add(os.path.join(directory, name))
+    return candidates
+
+
+def _strata_resolve_link_run_config(link: dict, recipe: dict | None = None) -> str | None:
+    for path in _strata_run_config_candidates_for_link(link, recipe):
+        cfg, err = _strata_validate_run_config(path)
+        if cfg is not None and err is None:
+            return path
+    return None
+
+
+def _strata_backend_installed() -> bool:
+    try:
+        if strata_binary():
+            return True
+    except Exception:
+        pass
+    try:
+        comp = components_status(False)["components"].get("strata", {})
+        return bool(comp.get("installed"))
+    except Exception:
+        return False
+
+
 def _merged_strata_files(reg: dict | None = None) -> list[dict]:
     """Merge registry .strata metadata with a live disk scan under MODEL_ROOTS."""
     if reg is None:
@@ -836,6 +964,55 @@ def _merged_strata_files(reg: dict | None = None) -> list[dict]:
             continue
         seen.add(key)
         out.append(item)
+    if out:
+        links = _strata_file_links_by_real()
+        installed = _strata_backend_installed()
+        raw_index = (reg or {}).get("index")
+        if isinstance(raw_index, dict):
+            reg_index = raw_index
+        else:
+            reg_index = {
+                str(m.get("id")): m
+                for m in ((reg or {}).get("models") or [])
+                if isinstance(m, dict) and m.get("id")
+            }
+        for entry in out:
+            real_key = os.path.normcase(os.path.realpath(str(entry.get("path") or "")))
+            link_row = links.get(real_key)
+            prepared = False
+            run_config = None
+            model_key = None
+            if link_row:
+                model_key = link_row.get("model_key")
+                run_config = _strata_resolve_link_run_config(
+                    link_row.get("link") or {}, link_row.get("recipe")
+                )
+                prepared = bool(model_key and run_config)
+                if not prepared:
+                    model_key = model_key or None
+            registered = bool(model_key and model_key in reg_index)
+            ready = bool(prepared and installed and registered)
+            entry["strata_installed"] = bool(installed)
+            entry["prepared"] = bool(prepared)
+            entry["ready"] = ready
+            entry["llama_swap_registered"] = registered
+            entry["model_key"] = model_key
+            entry["linked_model"] = model_key
+            entry["run_config"] = run_config
+            entry["run_config_name"] = os.path.basename(run_config) if run_config else None
+            entry["loadable"] = bool(ready)
+            try:
+                job = _strata_prepare_latest_job_for_file(
+                    entry.get("key") or entry.get("id"), entry.get("path")
+                )
+            except Exception:
+                job = None
+            if job:
+                entry["prepare_job"] = job
+                entry["prepare_active"] = job.get("status") in _STRATA_PREPARE_ACTIVE_STATUSES
+            else:
+                entry["prepare_job"] = None
+                entry["prepare_active"] = False
     out.sort(key=lambda x: str(x.get("rel_path") or x.get("filename") or "").lower())
     return out
 
@@ -922,8 +1099,10 @@ def _system_sync_supports_overrides() -> bool:
     """Check that installed root helper copies understand per-model overrides."""
     markers = (
         ("/usr/local/bin/llama-swap-sync", "OVERRIDES_DIR"),
+        ("/usr/local/bin/llama-swap-sync", "strata-lib-path"),
         ("/usr/local/bin/llama-swap-scan", "read_load_overrides"),
         ("/usr/local/bin/llama-swap-scan", "read_aux_config"),
+        ("/usr/local/bin/llama-swap-scan", "scan_strata_prepared"),
     )
     for path, marker in markers:
         try:
@@ -951,7 +1130,7 @@ def resync_llama_swap(reason: str = "") -> dict:
             "reason": reason,
             "error": (
                 "ตัวช่วยระบบ llama-swap-sync/scan ยังเป็นเวอร์ชันเก่าที่ยังไม่รองรับ "
-                "per-model load overrides — กรุณารัน: "
+                "per-model overrides และ .strata ผ่าน llama-swap — กรุณารัน: "
                 f"sudo bash {os.path.join(LLAMA_SWAP_BASE, 'install-llama-swap-root.sh')}"
             ),
         }
@@ -1006,20 +1185,30 @@ def resync_llama_swap(reason: str = "") -> dict:
             "sudo_error": sudo_err,
         }
     try:
+        scan_args = [
+            scanner,
+            "--models-root",
+            MODELS_ROOT,
+            "--runtime",
+            LLAMA_SWAP_RUNTIME,
+            "--overrides-dir",
+            os.path.join(STATE_DIR, "model-configs"),
+            "--config",
+            LLAMA_SWAP_CONFIG_STAGE,
+            "--registry",
+            LLAMA_SWAP_REGISTRY_STAGE,
+        ]
+        try:
+            strata_bin = strata_binary()
+        except Exception:
+            strata_bin = ""
+        if strata_bin:
+            scan_args.extend(["--strata-bin", strata_bin])
+        allowed_hosts = str(env("LLAMA_SWAP_STRATA_ALLOWED_HOSTS") or "").strip()
+        if allowed_hosts:
+            scan_args.extend(["--strata-allowed-hosts", allowed_hosts])
         p = subprocess.run(
-            [
-                scanner,
-                "--models-root",
-                MODELS_ROOT,
-                "--runtime",
-                LLAMA_SWAP_RUNTIME,
-                "--overrides-dir",
-                os.path.join(STATE_DIR, "model-configs"),
-                "--config",
-                LLAMA_SWAP_CONFIG_STAGE,
-                "--registry",
-                LLAMA_SWAP_REGISTRY_STAGE,
-            ],
+            scan_args,
             capture_output=True,
             text=True,
             timeout=120,
@@ -3233,12 +3422,27 @@ def delete_model(model_key: str):
         }
     real_path = str(entry.get("path") or "")
     allowed_exts = (".strata",) if str(entry.get("type") or "") == "strata-file" else (".gguf",)
+    linked_model_key = entry.get("model_key") or entry.get("linked_model")
+    if str(entry.get("type") or "") == "strata-file":
+        try:
+            link_row = _strata_file_links_by_real().get(
+                os.path.normcase(os.path.realpath(real_path))
+            )
+            if link_row and link_row.get("model_key"):
+                linked_model_key = link_row["model_key"]
+        except Exception:
+            pass
     real, freed = _safe_delete_file(real_path, allowed_exts, "โมเดล")
     os.remove(real)
     try:
         cfg_path = model_config_path(model_key)
         if os.path.isfile(cfg_path):
             os.remove(cfg_path)
+        if linked_model_key and linked_model_key != model_key:
+            linked_cfg = read_json(model_config_path(linked_model_key), None)
+            link = _strata_file_link_marker(linked_cfg)
+            if link and os.path.normcase(os.path.realpath(str(link.get("path") or ""))) == os.path.normcase(os.path.realpath(real)):
+                os.remove(model_config_path(linked_model_key))
     except Exception:
         pass
     sync = resync_llama_swap(reason=f"delete:{model_key}")
@@ -5157,7 +5361,7 @@ def read_model_config(model: str):
         existing["operation"] = {"fields": []}
     if not isinstance(existing.get("load"), dict):
         existing["load"] = {"fields": []}
-    if str(model).startswith("strata-"):
+    if str(model).startswith("strata-") and not existing.get("strata_file"):
         native = _strata_native_registry_model(model)
         if native:
             existing["backend"] = "strata"
@@ -7019,6 +7223,10 @@ _STRATA_NATIVE_LOCK = threading.Lock()
 _STRATA_NATIVE_CACHE = {"ts": 0.0, "data": None}
 _STRATA_INSTALL_LOCK = threading.RLock()
 _STRATA_INSTALL_JOBS: dict = {}
+_STRATA_PREPARE_LOCK = threading.RLock()
+_STRATA_PREPARE_JOBS: dict = {}
+_STRATA_PREPARE_KEEP = 40
+_STRATA_PREPARE_ACTIVE_STATUSES = ("queued", "running")
 
 _STRATA_CATALOG_PROBE_SCRIPT = r"""
 import importlib.util
@@ -7365,6 +7573,9 @@ def _strata_native_models_raw(refresh: bool = False) -> list[dict]:
         key = "strata-" + tag
         if ".." in key or not re.fullmatch(r"[A-Za-z0-9._@\-]+", key):
             continue
+        if _strata_file_link_for_model_key(key):
+            # This run config is driven through llama-swap as a prepared .strata model.
+            continue
         low_key = key.lower()
         if low_key in seen:
             continue
@@ -7573,6 +7784,8 @@ def _strata_native_registry_model(model: str) -> dict | None:
     reg_index = load_registry().get("index") or {}
     if key in reg_index:
         return None
+    if _strata_file_link_for_model_key(key):
+        return None
     for cand in _strata_native_models_raw():
         if cand.get("key") != key:
             continue
@@ -7588,6 +7801,11 @@ def _strata_native_registry_model(model: str) -> dict | None:
 def _strata_is_native(model: str, reg_m: dict | None = None) -> bool:
     key = str(model or "").strip()
     if not key.startswith("strata-"):
+        return False
+    if isinstance(reg_m, dict) and (
+        reg_m.get("source") == "strata-file"
+        or reg_m.get("strata_file") is True
+    ):
         return False
     if isinstance(reg_m, dict) and (
         reg_m.get("strata_native") is True
@@ -8392,7 +8610,7 @@ def strata_install_cancel(job_id: str = ""):
     return 200, {"ok": True, "cancelled": True, "job": public, "id": public["id"], "job_id": public["id"]}
 
 
-def _strata_provision_install(binary: str, accepted: dict) -> dict:
+def _strata_provision_install(binary: str, accepted: dict, on_event=None) -> dict:
     target = _strata_provision_target_dir()
     try:
         os.makedirs(target, exist_ok=True)
@@ -8422,28 +8640,101 @@ def _strata_provision_install(binary: str, accepted: dict) -> dict:
         "off",
     ]
     envp = _strata_provision_run_env(binary)
-    try:
-        proc = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=STRATA_PROVISION_INSTALL_TIMEOUT,
-            env=envp,
-            stdin=subprocess.DEVNULL,
-            cwd=HOME,
-        )
-    except subprocess.TimeoutExpired:
-        log_event("service", "strata provision install timeout", "ERROR")
-        return {"ok": False, "error": "timeout", "setup_ran": True}
-    except Exception as e:
-        log_event("service", f"strata provision install error: {str(e)[:200]}", "ERROR")
-        return {"ok": False, "error": "exit", "exit_code": 1, "setup_ran": True}
-    stdout = proc.stdout or ""
-    if len(stdout) > 8 * 1024 * 1024:
-        return {"ok": False, "error": "exit", "exit_code": 1, "setup_ran": True}
     done = None
     errors: list[dict] = []
-    for line in stdout.splitlines()[:5000]:
+    returncode = None
+    if on_event is None:
+        try:
+            proc = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                timeout=STRATA_PROVISION_INSTALL_TIMEOUT,
+                env=envp,
+                stdin=subprocess.DEVNULL,
+                cwd=HOME,
+            )
+        except subprocess.TimeoutExpired:
+            log_event("service", "strata provision install timeout", "ERROR")
+            return {"ok": False, "error": "timeout", "setup_ran": True}
+        except Exception as e:
+            log_event("service", f"strata provision install error: {str(e)[:200]}", "ERROR")
+            return {"ok": False, "error": "exit", "exit_code": 1, "setup_ran": True}
+        stdout = proc.stdout or ""
+        returncode = proc.returncode
+        if len(stdout) > 8 * 1024 * 1024:
+            return {"ok": False, "error": "exit", "exit_code": 1, "setup_ran": True}
+        lines = stdout.splitlines()[:5000]
+    else:
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+                env=envp,
+                cwd=HOME,
+            )
+        except Exception as e:
+            log_event("service", f"strata provision install error: {str(e)[:200]}", "ERROR")
+            return {"ok": False, "error": "exit", "exit_code": 1, "setup_ran": True}
+        timed_out = {"value": False}
+
+        def _watch_install():
+            try:
+                proc.wait(timeout=STRATA_PROVISION_INSTALL_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                timed_out["value"] = True
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+        threading.Thread(target=_watch_install, daemon=True).start()
+        lines = []
+        total_chars = 0
+        try:
+            for line in proc.stdout:
+                total_chars += len(line)
+                if len(lines) < 8000:
+                    lines.append(line)
+                if total_chars > 8 * 1024 * 1024:
+                    continue
+                text = line.strip()
+                if not text.startswith("{"):
+                    if text:
+                        try:
+                            on_event({"event": "log", "message": text[:500]})
+                        except Exception:
+                            pass
+                    continue
+                try:
+                    event_obj = json.loads(text)
+                except Exception:
+                    try:
+                        on_event({"event": "log", "message": text[:500]})
+                    except Exception:
+                        pass
+                    continue
+                if isinstance(event_obj, dict):
+                    try:
+                        on_event(event_obj)
+                    except Exception:
+                        pass
+        finally:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+        returncode = proc.wait()
+        if timed_out["value"]:
+            log_event("service", "strata provision install timeout", "ERROR")
+            return {"ok": False, "error": "timeout", "setup_ran": True}
+        if total_chars > 8 * 1024 * 1024:
+            return {"ok": False, "error": "exit", "exit_code": 1, "setup_ran": True}
+    for line in lines:
         text = line.strip()
         if not text.startswith("{"):
             continue
@@ -8463,7 +8754,7 @@ def _strata_provision_install(binary: str, accepted: dict) -> dict:
         raw_exit = done.get("exit_code")
         if type(raw_exit) is int:
             done_exit = raw_exit
-    code = proc.returncode if proc.returncode else done_exit
+    code = returncode if returncode else done_exit
     if code is None:
         code = 0
     if errors or code != 0:
@@ -8501,6 +8792,591 @@ def _strata_provision_save_recipe(model: str, recipe: dict) -> None:
         key: recipe[key] for key in allowed if key in recipe and recipe[key] is not None
     }
     write_json(cfg_path, cfg)
+
+
+def _strata_file_save_link(
+    model_key: str,
+    recipe: dict,
+    file_entry: dict,
+    run_config_path: str,
+) -> dict:
+    """Persist a prepared .strata file as a llama-swap model config."""
+    model_key = str(model_key or "").strip()
+    cfg_path = model_config_path(model_key)
+    existing = read_json(cfg_path, {})
+    cfg = dict(existing) if isinstance(existing, dict) else {}
+    cfg.setdefault("preset", "")
+    if not isinstance(cfg.get("operation"), dict):
+        cfg["operation"] = {"fields": []}
+    if not isinstance(cfg.get("load"), dict):
+        cfg["load"] = {"fields": []}
+    cfg["backend"] = "llama-swap"
+    cfg.pop("strata_profile", None)
+    allowed = ("schema_version", "family", "model", "basename", "dir_name", "run_config")
+    cfg["strata_provision"] = {
+        key: recipe[key]
+        for key in allowed
+        if key in recipe and recipe[key] is not None
+    }
+    source_path = os.path.realpath(str(file_entry.get("path") or ""))
+    link = {
+        "schema_version": 1,
+        "key": file_entry.get("key") or file_entry.get("id"),
+        "id": file_entry.get("id") or file_entry.get("key"),
+        "path": source_path,
+        "link_path": file_entry.get("link_path"),
+        "filename": file_entry.get("filename"),
+        "display_name": file_entry.get("display_name"),
+        "run_config": os.path.basename(run_config_path),
+        "run_config_path": os.path.abspath(run_config_path),
+        "model_key": model_key,
+    }
+    cfg["strata_file"] = link
+    write_json(cfg_path, cfg)
+    return cfg_path
+
+
+def _strata_prepare_log(job: dict, line, max_len: int = 2000) -> None:
+    clean = ANSI.sub("", str(line)).rstrip("\r\n")
+    if not clean.strip():
+        return
+    with _STRATA_PREPARE_LOCK:
+        job["output"].append(clean[:max_len])
+        job["lines"] = len(job["output"])
+        job["latest_log"] = clean[:max_len]
+
+
+def _strata_prepare_handle_event(job: dict, evt: dict) -> None:
+    if not isinstance(evt, dict):
+        return
+    name = str(evt.get("event") or "").strip().lower()
+    if not name:
+        return
+    if name == "step":
+        try:
+            n = int(evt.get("n"))
+        except Exception:
+            n = evt.get("n")
+        title = str(evt.get("title") or "").strip()
+        with _STRATA_PREPARE_LOCK:
+            progress = job.setdefault("progress", {})
+            progress["step"] = n
+            progress["title"] = title
+            job["latest_log"] = f"Step {n}: {title}".strip()
+        _strata_prepare_log(job, f"[step {n}] {title}")
+    elif name == "progress":
+        label = str(evt.get("label") or "").strip()
+        try:
+            done = int(evt.get("done_bytes") or 0)
+        except Exception:
+            done = 0
+        try:
+            total = int(evt.get("total_bytes") or 0)
+        except Exception:
+            total = 0
+        done = max(0, done)
+        total = max(0, total)
+        percent = 100 if total > 0 and done >= total else (
+            int(done * 100 / total) if total > 0 else 0
+        )
+        percent = max(0, min(100, percent))
+        line = (
+            f"{label}: {percent}% ({done / 1e9:.2f} / {total / 1e9:.2f} GB)"
+            if label
+            else f"{percent}% ({done / 1e9:.2f} / {total / 1e9:.2f} GB)"
+        )
+        with _STRATA_PREPARE_LOCK:
+            progress = job.setdefault("progress", {})
+            progress.update(
+                {
+                    "label": label,
+                    "done_bytes": done,
+                    "total_bytes": total,
+                    "percent": percent,
+                }
+            )
+            job["percent"] = percent
+            job["latest_log"] = line[:2000]
+        _strata_prepare_log(job, line)
+    elif name == "ok":
+        msg = str(evt.get("message") or "").strip()
+        _strata_prepare_log(job, f"[ok] {msg}")
+    elif name == "warning":
+        msg = str(evt.get("message") or "").strip()
+        _strata_prepare_log(job, f"[warning] {msg}")
+    elif name == "error":
+        msg = str(evt.get("message") or "").strip()
+        hint = str(evt.get("hint") or "").strip()
+        _strata_prepare_log(job, f"[error] {msg}" + (f" — {hint}" if hint else ""))
+    elif name == "done":
+        if evt.get("exit_code") not in (None, 0):
+            _strata_prepare_log(job, f"[done] exit_code={evt.get('exit_code')}")
+        elif evt.get("run_config"):
+            _strata_prepare_log(job, f"[done] run_config={evt.get('run_config')}")
+    elif name == "log":
+        msg = str(evt.get("message") or "").strip()
+        if msg:
+            _strata_prepare_log(job, msg)
+
+
+def _strata_prepare_prune_locked() -> None:
+    finished = [
+        j
+        for j in _STRATA_PREPARE_JOBS.values()
+        if j.get("status") not in _STRATA_PREPARE_ACTIVE_STATUSES
+    ]
+    excess = len(finished) - _STRATA_PREPARE_KEEP
+    if excess <= 0:
+        return
+    finished.sort(key=lambda j: j.get("finished") or j.get("started") or 0.0)
+    for old in finished[:excess]:
+        _STRATA_PREPARE_JOBS.pop(old.get("id"), None)
+
+
+def _strata_prepare_job_public(job: dict, tail: int = 80) -> dict:
+    with _STRATA_PREPARE_LOCK:
+        out = list(job.get("output") or [])
+        progress = dict(job.get("progress") or {})
+        started = job.get("started")
+        finished = job.get("finished")
+        percent = progress.get("percent")
+        if percent is None:
+            percent = job.get("percent") or 0
+        latest = job.get("latest_log")
+        if not latest and out:
+            latest = out[-1]
+        return {
+            "id": job.get("id"),
+            "job_id": job.get("id"),
+            "job": "strata-prepare",
+            "file_key": job.get("file_key"),
+            "file_id": job.get("file_id"),
+            "filename": job.get("filename"),
+            "path": job.get("path"),
+            "mode": job.get("mode") or "prepare",
+            "status": job.get("status"),
+            "started": started,
+            "finished": finished,
+            "elapsed": round((finished or time.time()) - started, 1)
+            if started
+            else 0,
+            "progress": progress,
+            "percent": percent,
+            "latest_log": latest,
+            "lines": job.get("lines") or len(out),
+            "output": out[-max(1, int(tail)):],
+            "model_key": job.get("model_key"),
+            "run_config": job.get("run_config"),
+            "error": job.get("error"),
+            "error_code": job.get("error_code"),
+            "error_hint": job.get("error_hint"),
+        }
+
+
+def _strata_prepare_matches_file(job: dict, file_key: str, path: str) -> bool:
+    fk = str(file_key or "").strip()
+    if fk and fk in (job.get("file_key"), job.get("file_id")):
+        return True
+    if path:
+        try:
+            p_real = os.path.normcase(os.path.realpath(path))
+        except OSError:
+            p_real = os.path.normcase(os.path.abspath(path))
+        j_path = str(job.get("path") or "")
+        if j_path:
+            try:
+                j_real = os.path.normcase(os.path.realpath(j_path))
+            except OSError:
+                j_real = os.path.normcase(os.path.abspath(j_path))
+            if p_real and p_real == j_real:
+                return True
+    return False
+
+
+def _strata_prepare_latest_job_for_file(file_key, path) -> dict | None:
+    file_key = str(file_key or "").strip()
+    path = str(path or "").strip()
+    with _STRATA_PREPARE_LOCK:
+        matches = [
+            j
+            for j in _STRATA_PREPARE_JOBS.values()
+            if _strata_prepare_matches_file(j, file_key, path)
+        ]
+        if not matches:
+            return None
+        matches.sort(
+            key=lambda j: (
+                1 if j.get("status") in _STRATA_PREPARE_ACTIVE_STATUSES else 0,
+                j.get("started") or 0.0,
+            ),
+            reverse=True,
+        )
+        return _strata_prepare_job_public(matches[0], tail=60)
+
+
+def strata_prepare_status(job_id: str = "", file_ref: str = ""):
+    job_id = str(job_id or "").strip()
+    file_ref = str(file_ref or "").strip()
+    with _STRATA_PREPARE_LOCK:
+        if job_id:
+            job = _STRATA_PREPARE_JOBS.get(job_id)
+            if not job:
+                return 404, {"ok": False, "error": "ไม่พบงาน Prepare นี้"}
+            return 200, {"ok": True, "job": _strata_prepare_job_public(job)}
+        if file_ref:
+            for job in sorted(
+                _STRATA_PREPARE_JOBS.values(),
+                key=lambda j: j.get("started") or 0.0,
+                reverse=True,
+            ):
+                if _strata_prepare_matches_file(job, file_ref, file_ref):
+                    return 200, {"ok": True, "job": _strata_prepare_job_public(job)}
+        return 404, {"ok": False, "error": "ไม่พบงาน Prepare"}
+
+
+def _strata_prepare_worker(job: dict, entry: dict, binary: str) -> None:
+    mode = job.get("mode") or "prepare"
+    file_key = str(entry.get("key") or entry.get("id") or "")
+    source_path = os.path.realpath(str(entry.get("path") or ""))
+    job["status"] = "running"
+
+    def fail(code: str, message: str, hint: str = "") -> None:
+        job["status"] = "error"
+        job["error_code"] = code
+        job["error"] = message
+        if hint:
+            job["error_hint"] = hint
+        _strata_prepare_log(job, f"[error] {message}" + (f" — {hint}" if hint else ""))
+        log_event(
+            "service",
+            f"strata file prepare failed file={file_key} code={code} error={message[:200]}",
+            "ERROR",
+        )
+
+    try:
+        if mode == "resync":
+            link_row = None
+            links = _strata_file_links_by_real()
+            link_row = links.get(os.path.normcase(source_path))
+            model_key = (link_row or {}).get("model_key")
+            if not model_key:
+                fail(
+                    "link_missing",
+                    "ไม่พบข้อมูลโมเดลที่ผูกกับไฟล์ .strata นี้ — กด Prepare ใหม่",
+                )
+                return
+            job["model_key"] = model_key
+            _strata_prepare_log(job, f"กำลังซิงก์ llama-swap สำหรับ {model_key}…")
+            sync = resync_llama_swap(reason=f"strata-file-prepare:{model_key}")
+            load_registry(force=True)
+            if not sync.get("ok"):
+                detail = sync.get("error") or sync.get("sudo_error") or sync.get("output") or ""
+                fail(
+                    "resync_failed",
+                    "ซิงก์ llama-swap ไม่สำเร็จ",
+                    str(detail)[:300],
+                )
+                return
+            reg_m = registry_model(model_key)
+            if not reg_m:
+                fail(
+                    "resync_missing",
+                    "ซิงก์ llama-swap แล้วแต่ไม่พบโมเดลนี้ใน registry",
+                )
+                return
+            job["status"] = "done"
+            job["percent"] = 100
+            job["run_config"] = link_row.get("link", {}).get("run_config_path")
+            _strata_prepare_log(job, f"[done] {model_key} พร้อมใช้งานผ่าน llama-swap")
+            return
+
+        binary = binary or strata_binary()
+        if not binary:
+            fail(
+                "strata_not_installed",
+                "ยังไม่ได้ติดตั้ง Strata — ติดตั้งก่อนแล้วลองใหม่",
+            )
+            return
+        job["progress"] = {"step": 1, "title": "สแกนไฟล์ .strata", "percent": 5}
+        job["percent"] = 5
+        _strata_prepare_log(
+            job,
+            f"[step 1/4] สแกนไฟล์ {entry.get('filename') or os.path.basename(source_path)} ด้วย Strata…",
+        )
+        scan_data, scan_err = _strata_provision_scan(binary, source_path)
+        if scan_err:
+            fail(
+                "scan_failed",
+                "ตรวจสอบไฟล์ .strata ด้วย Strata scan ไม่สำเร็จ",
+                "ลองใหม่ภายหลัง หรือตรวจสอบว่า Strata ทำงานได้",
+            )
+            return
+        accepted = _strata_provision_accept_build(scan_data, source_path)
+        if not accepted:
+            fail(
+                "unsupported",
+                "ไฟล์ .strata นี้ไม่ใช่ build ที่ Strata รองรับครบถ้วน",
+                "ตรวจสอบว่ามีไฟล์ companion (PLE/tokenizer) ครบ หรือติดตั้งผ่าน Strata Setup ด้วยตัวเอง",
+            )
+            return
+        _strata_prepare_log(
+            job,
+            f"[step 1/4] พบ build: family={accepted.get('family')} model={accepted.get('model')}",
+        )
+        job["progress"] = {
+            "step": 2,
+            "title": "ติดตั้ง run config ด้วย Strata",
+            "percent": 15,
+        }
+        job["percent"] = 15
+        _strata_prepare_log(
+            job,
+            f"[step 2/4] สร้าง run config สำหรับ {accepted.get('family')}/{accepted.get('model')}…",
+        )
+
+        def on_event(evt):
+            _strata_prepare_handle_event(job, evt)
+
+        installed = _strata_provision_install(binary, accepted, on_event=on_event)
+        if not installed.get("ok"):
+            kind = installed.get("error")
+            if kind == "timeout":
+                fail(
+                    "timeout",
+                    "ติดตั้ง Strata ไม่ทันเวลา — ลองใหม่ภายหลัง",
+                    "ตรวจสอบ log ของ Strata Setup หรือรัน strata install ด้วยตัวเอง",
+                )
+            elif kind == "no_config":
+                fail(
+                    "no_config",
+                    "ติดตั้ง Strata แล้วแต่ไม่พบ run config ที่สร้างใหม่",
+                    "ตรวจสอบโฟลเดอร์ติดตั้งของ Strata",
+                )
+            elif kind == "mkdir":
+                fail(
+                    "mkdir",
+                    "สร้างโฟลเดอร์ติดตั้ง Strata ไม่สำเร็จ",
+                    "ตรวจสอบสิทธิ์การเขียนโฟลเดอร์ข้อมูลผู้ใช้",
+                )
+            else:
+                code = int(installed.get("exit_code") or 1)
+                fail(
+                    "install_failed",
+                    f"ติดตั้ง Strata ไม่สำเร็จ (exit {code})",
+                    str(installed.get("detail") or "ตรวจสอบ log ด้านบนหรือรัน strata install ด้วยตัวเอง"),
+                )
+            return
+        run_config = str(installed.get("run_config") or "")
+        if not run_config or not os.path.isfile(run_config):
+            fail("no_config", "ไม่พบไฟล์ run config หลังติดตั้ง")
+            return
+        run_config_name = os.path.basename(run_config)
+        if not _strata_provision_run_config_name_ok(run_config_name):
+            fail("invalid_config", "ชื่อ run config ที่สร้างไม่ถูกต้อง")
+            return
+        model_key = run_config_name[:-5]
+        if (
+            not model_key.startswith("strata-")
+            or ".." in model_key
+            or not re.fullmatch(r"[A-Za-z0-9._@\-]+", model_key)
+        ):
+            fail("invalid_model_key", "ชื่อโมเดลที่ได้จาก run config ไม่ถูกต้อง")
+            return
+        job["model_key"] = model_key
+        job["run_config"] = os.path.abspath(run_config)
+        job["progress"] = {
+            "step": 3,
+            "title": "บันทึกสูตรและผูกไฟล์ .strata",
+            "percent": 85,
+        }
+        job["percent"] = max(int(job.get("percent") or 0), 85)
+        _strata_prepare_log(job, f"[step 3/4] บันทึก config โมเดล {model_key}…")
+        recipe = {
+            "schema_version": 1,
+            "family": accepted["family"],
+            "model": accepted["model"],
+            "basename": accepted["basename"],
+            "dir_name": accepted["dir_name"],
+            "run_config": run_config_name,
+        }
+        try:
+            _strata_file_save_link(model_key, recipe, entry, run_config)
+        except Exception as e:
+            fail(
+                "save_failed",
+                "บันทึกข้อมูลโมเดลที่ผูกกับ .strata ไม่สำเร็จ",
+                str(e)[:200],
+            )
+            return
+        _invalidate_strata_model_caches()
+        load_registry(force=True)
+        job["progress"] = {
+            "step": 4,
+            "title": "ซิงก์ llama-swap",
+            "percent": 92,
+        }
+        job["percent"] = 92
+        _strata_prepare_log(job, "[step 4/4] ซิงก์ config llama-swap…")
+        sync = resync_llama_swap(reason=f"strata-file-prepare:{model_key}")
+        load_registry(force=True)
+        if not sync.get("ok"):
+            detail = sync.get("error") or sync.get("sudo_error") or sync.get("output") or ""
+            fail(
+                "resync_failed",
+                "เตรียมไฟล์เสร็จแล้วแต่ซิงก์ llama-swap ไม่สำเร็จ",
+                str(detail)[:300],
+            )
+            return
+        if not registry_model(model_key):
+            fail(
+                "resync_missing",
+                "ซิงก์ llama-swap แล้วแต่ไม่พบโมเดลนี้ใน registry",
+                "ลองกด Prepare/Resync อีกครั้ง",
+            )
+            return
+        job["status"] = "done"
+        job["percent"] = 100
+        job["progress"] = {
+            "step": 4,
+            "title": "พร้อมใช้งาน",
+            "percent": 100,
+        }
+        _strata_prepare_log(
+            job,
+            f"[done] {model_key} พร้อมใช้งานผ่าน llama-swap (run config: {run_config_name})",
+        )
+        log_event(
+            "service",
+            f"strata file prepared file={file_key} model={model_key} config={run_config_name}",
+        )
+    except Exception as e:
+        fail("exception", f"Prepare ไม่สำเร็จ: {str(e)[:200]}")
+    finally:
+        job["finished"] = time.time()
+        try:
+            _invalidate_strata_model_caches()
+        except Exception:
+            pass
+
+
+def strata_prepare_start(body):
+    data = body if isinstance(body, dict) else {"file": str(body or "")}
+    raw_ref = (
+        data.get("file")
+        or data.get("key")
+        or data.get("id")
+        or data.get("path")
+        or ""
+    )
+    ref = str(raw_ref or "").strip()
+    if not ref:
+        return 400, {"ok": False, "error": "file is required"}
+    files = _merged_strata_files()
+    entry = None
+    for item in files:
+        if ref in (
+            str(item.get("key") or ""),
+            str(item.get("id") or ""),
+            str(item.get("path") or ""),
+            str(item.get("link_path") or ""),
+        ):
+            entry = item
+            break
+    if entry is None and os.path.isabs(ref):
+        real = os.path.realpath(ref)
+        for item in files:
+            try:
+                if os.path.realpath(str(item.get("path") or "")) == real:
+                    entry = item
+                    break
+            except OSError:
+                continue
+    if entry is None:
+        return 404, {
+            "ok": False,
+            "error": "ไม่พบไฟล์ .strata นี้ — กด Refresh แล้วลองใหม่",
+        }
+    if not entry.get("strata_installed"):
+        return 409, {
+            "ok": False,
+            "error": "ยังไม่ได้ติดตั้ง Strata — ติดตั้ง Strata ก่อนจึงจะ Prepare ได้",
+            "error_code": "strata_not_installed",
+            "needs_install": True,
+            "component": "strata",
+            "file_key": entry.get("key") or entry.get("id"),
+        }
+    if entry.get("ready"):
+        with _STRATA_PREPARE_LOCK:
+            latest = None
+            for job in sorted(
+                _STRATA_PREPARE_JOBS.values(),
+                key=lambda j: j.get("started") or 0.0,
+                reverse=True,
+            ):
+                if _strata_prepare_matches_file(
+                    job, entry.get("key") or entry.get("id"), entry.get("path")
+                ):
+                    latest = _strata_prepare_job_public(job, tail=40)
+                    break
+        return 200, {
+            "ok": True,
+            "already_prepared": True,
+            "model_key": entry.get("model_key"),
+            "run_config": entry.get("run_config"),
+            **({"job": latest} if latest else {}),
+        }
+    file_key = str(entry.get("key") or entry.get("id") or "")
+    source_path = str(entry.get("path") or "")
+    with _STRATA_PREPARE_LOCK:
+        for existing in _STRATA_PREPARE_JOBS.values():
+            if existing.get("status") not in _STRATA_PREPARE_ACTIVE_STATUSES:
+                continue
+            if _strata_prepare_matches_file(existing, file_key, source_path):
+                return 202, {
+                    "ok": True,
+                    "existing": True,
+                    "job": _strata_prepare_job_public(existing),
+                }
+        mode = "resync" if entry.get("prepared") else "prepare"
+        job = {
+            "id": secrets.token_urlsafe(9),
+            "job": "strata-prepare",
+            "mode": mode,
+            "file_key": file_key,
+            "file_id": entry.get("id") or file_key,
+            "filename": entry.get("filename") or os.path.basename(source_path),
+            "path": source_path,
+            "status": "queued",
+            "started": time.time(),
+            "finished": None,
+            "progress": {
+                "step": 0,
+                "title": "รอเริ่ม Prepare" if mode == "prepare" else "รอซิงก์ llama-swap",
+                "percent": 0,
+            },
+            "percent": 0,
+            "latest_log": "",
+            "output": deque(maxlen=400),
+            "lines": 0,
+            "model_key": entry.get("model_key"),
+            "run_config": entry.get("run_config"),
+            "error": None,
+            "error_code": None,
+            "error_hint": None,
+        }
+        _STRATA_PREPARE_JOBS[job["id"]] = job
+        _strata_prepare_prune_locked()
+        public = _strata_prepare_job_public(job, tail=40)
+    log_event(
+        "service",
+        f"strata file prepare start file={file_key} mode={mode} job={job['id']}",
+    )
+    threading.Thread(
+        target=_strata_prepare_worker,
+        args=(job, dict(entry), strata_binary() if mode != "resync" else ""),
+        daemon=True,
+    ).start()
+    return 202, {"ok": True, "job": public}
 
 
 def _strata_auto_provision(
@@ -11999,6 +12875,18 @@ def _component_job_worker(job: dict, argv: list, child_env: dict, sudo_password=
                 _invalidate_strata_model_caches()
             except Exception:
                 pass
+            try:
+                sync = resync_llama_swap(
+                    reason=f"component-{job.get('action') or 'install'}:strata"
+                )
+                if not sync.get("ok"):
+                    _append_job_line(
+                        job,
+                        "[warn] llama-swap resync: "
+                        + str(sync.get("error") or sync.get("sudo_error") or "unknown")[:200],
+                    )
+            except Exception as e:
+                _append_job_line(job, f"[warn] llama-swap resync failed: {str(e)[:200]}")
         components_status(refresh=True)
 
 
@@ -16804,6 +17692,18 @@ class Handler(BaseHTTPRequestHandler):
             ).strip()
             code, payload = strata_install_status(job_id)
             self.send_json(code, payload)
+        elif path == "/api/strata-files/prepare/status":
+            job_id = str(
+                qs.get("id", [""])[0] or qs.get("job_id", [""])[0] or ""
+            ).strip()
+            file_ref = str(
+                qs.get("file", [""])[0]
+                or qs.get("key", [""])[0]
+                or qs.get("path", [""])[0]
+                or ""
+            ).strip()
+            code, payload = strata_prepare_status(job_id, file_ref)
+            self.send_json(code, payload)
         elif path in (
             "/api/components/updates",
             "/api/components/update-check",
@@ -17134,6 +18034,9 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_strata_stop(body)
         elif path == "/api/strata/install":
             code, payload = strata_install_start(body)
+            self.send_json(code, payload)
+        elif path == "/api/strata-files/prepare":
+            code, payload = strata_prepare_start(body)
             self.send_json(code, payload)
         elif path == "/api/strata/install/cancel":
             body = body if isinstance(body, dict) else {}
