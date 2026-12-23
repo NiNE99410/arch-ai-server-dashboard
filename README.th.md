@@ -16,10 +16,22 @@
 ต้องมี Arch Linux, user ในกลุ่ม `wheel` และพื้นที่ว่างประมาณ 20 GB (ไม่รวมโมเดล)
 
 ```bash
-sudo pacman -S --needed --noconfirm git && git clone https://github.com/NiNE99410/arch-ai-server-dashboard.git ~/arch-ai-server-dashboard
+curl -fsSL https://raw.githubusercontent.com/NiNE99410/arch-ai-server-dashboard/main/bootstrap.sh | bash
+```
+
+สคริปต์ bootstrap จะติดตั้ง `git` ให้ถ้ายังไม่มี, clone repo ไปที่ `~/arch-ai-server-dashboard` (หรืออัปเดตโฟลเดอร์เดิมด้วย `git pull --ff-only`) แล้วรัน `./install.sh` ให้อัตโนมัติ
+
+<details>
+<summary>ทางเลือก: ติดตั้งเองด้วย git clone</summary>
+
+```bash
+sudo pacman -S --needed --noconfirm git
+git clone https://github.com/NiNE99410/arch-ai-server-dashboard.git ~/arch-ai-server-dashboard
 cd ~/arch-ai-server-dashboard
 ./install.sh
 ```
+
+</details>
 
 เสร็จแล้วเปิด `http://<IP>:3001/setup` เพื่อสร้างบัญชี admin
 ไฟล์โมเดลวางไว้ที่ `~/.local/share/arch-local-ai/models`

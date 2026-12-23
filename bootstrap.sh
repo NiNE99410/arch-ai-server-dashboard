@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# One-command first-time installer for arch-ai-server-dashboard.
+# Usage: curl -fsSL https://raw.githubusercontent.com/NiNE99410/arch-ai-server-dashboard/main/bootstrap.sh | bash
+# Extra arguments are forwarded to ./install.sh, e.g. ... | bash -s -- --yes
+set -euo pipefail
+
+REPO_URL="https://github.com/NiNE99410/arch-ai-server-dashboard.git"
+INSTALL_DIR="${HOME}/arch-ai-server-dashboard"
+
+if ! command -v git >/dev/null 2>&1; then
+  echo "==> Installing git..."
+  sudo pacman -S --needed --noconfirm git
+fi
+
+if [ -d "$INSTALL_DIR" ]; then
+  echo "==> Updating existing checkout in ${INSTALL_DIR}..."
+  git -C "$INSTALL_DIR" pull --ff-only
+else
+  echo "==> Cloning ${REPO_URL} into ${INSTALL_DIR}..."
+  git clone "$REPO_URL" "$INSTALL_DIR"
+fi
+
+cd "$INSTALL_DIR"
+exec ./install.sh "$@"

@@ -16,10 +16,22 @@ Tested on Arch Linux (headless) with an RTX 3060 12GB.
 You need Arch Linux, a user in the `wheel` group and about 20 GB of free space (models not included).
 
 ```bash
-sudo pacman -S --needed --noconfirm git && git clone https://github.com/NiNE99410/arch-ai-server-dashboard.git ~/arch-ai-server-dashboard
+curl -fsSL https://raw.githubusercontent.com/NiNE99410/arch-ai-server-dashboard/main/bootstrap.sh | bash
+```
+
+The bootstrap script installs `git` if needed, clones the repository to `~/arch-ai-server-dashboard` (or updates an existing checkout with `git pull --ff-only`), then runs `./install.sh`.
+
+<details>
+<summary>Alternative: manual install with git clone</summary>
+
+```bash
+sudo pacman -S --needed --noconfirm git
+git clone https://github.com/NiNE99410/arch-ai-server-dashboard.git ~/arch-ai-server-dashboard
 cd ~/arch-ai-server-dashboard
 ./install.sh
 ```
+
+</details>
 
 Then open `http://<IP>:3001/setup` to create the admin account.
 Put your models in `~/.local/share/arch-local-ai/models`.
