@@ -251,7 +251,7 @@
       <ul class="setup-list">
         <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint1Title">บัญชีแอดมิน</b><span data-i18n="welcomePoint1Body">ชื่อผู้ใช้และรหัสผ่านสำหรับเข้า Dashboard</span></span></li>
         <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint2Title">Two-Factor (2FA) — ไม่บังคับ</b><span data-i18n="welcomePoint2Body">เปิดตอนนี้หรือภายหลังก็ได้ — สแกน QR และเก็บรหัสกู้คืน</span></span></li>
-        <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint3Title">สรุประบบ</b><span data-i18n="welcomePoint3Body">ตรวจสอบ llama-swap, Strata และ GPU</span></span></li>
+        <li><span class="setup-check">✓</span><span><b data-i18n="welcomePoint3Title">สรุประบบ</b><span data-i18n="welcomePoint3Body">ตรวจสอบ llama-swap, Strata และ GPU (NVIDIA / AMD / Intel)</span></span></li>
       </ul>
       <button id="welcomeStart" class="btn login-btn" type="button" data-i18n="welcomeCta">เริ่มตั้งค่า</button>
     </section>
@@ -376,7 +376,7 @@
       welcomePoint2Title: "Two-Factor (2FA) — ไม่บังคับ",
       welcomePoint2Body: "เปิดตอนนี้หรือภายหลังก็ได้ — สแกน QR และเก็บรหัสกู้คืน",
       welcomePoint3Title: "สรุประบบ",
-      welcomePoint3Body: "ตรวจสอบ llama-swap, Strata และ GPU",
+      welcomePoint3Body: "ตรวจสอบ llama-swap, Strata และ GPU (NVIDIA / AMD / Intel)",
       welcomeLangHint: "เลือกภาษาได้จากปุ่มด้านบน — เปลี่ยนได้ตลอด",
       welcomeCta: "เริ่มตั้งค่า",
       stepWelcome: "ยินดีต้อนรับ", step1: "บัญชี", step2: "2FA", step3: "สรุป", step4: "เสร็จสิ้น",
@@ -409,9 +409,9 @@
       llamaVersion: "เวอร์ชัน {v} · {n} โมเดล", llamaNoVersion: "ไม่พบการตอบสนองที่ {url}",
       strataRunning: "ทำงานอยู่", strataStopped: "ติดตั้งแล้ว", strataMissing: "ยังไม่ได้ติดตั้ง",
       strataInfo: "เวอร์ชัน {v} · พอร์ต {port}", strataMissingText: "ไม่บังคับ — ติดตั้งภายหลังได้จาก Setup",
-      gpuFound: "พร้อมใช้งาน", gpuMissing: "ไม่พบการ์ด",
+      gpuFound: "พร้อมใช้งาน", gpuMissing: "ไม่พบ GPU",
       gpuInfo: "{name} · {used}/{total} GiB", gpuNoMem: "{name}",
-      gpuMissingText: "ไม่พบ GPU NVIDIA ในระบบ (ยังใช้ CPU/backend อื่นได้)",
+      gpuMissingText: "ไม่พบ GPU ที่รองรับ (NVIDIA / AMD / Intel) — ใช้งาน CPU backend ได้ตามปกติ",
       errPasswordLen: "รหัสผ่านต้องยาวอย่างน้อย 10 ตัวอักษร",
       errPasswordMatch: "รหัสผ่านทั้งสองช่องไม่ตรงกัน",
       errCode: "กรอกรหัส 6 หลักจากแอป",
@@ -443,7 +443,7 @@
       welcomePoint2Title: "Two-factor (2FA) — optional",
       welcomePoint2Body: "Enable it now or later — scan a QR and save recovery codes.",
       welcomePoint3Title: "System summary",
-      welcomePoint3Body: "Check llama-swap, Strata and GPU.",
+      welcomePoint3Body: "Check llama-swap, Strata and GPU (NVIDIA / AMD / Intel).",
       welcomeLangHint: "Pick Thai or English above — you can switch anytime.",
       welcomeCta: "Get started",
       stepWelcome: "Welcome", step1: "Account", step2: "2FA", step3: "Summary", step4: "Done",
@@ -476,9 +476,9 @@
       llamaVersion: "Version {v} · {n} models", llamaNoVersion: "No response at {url}",
       strataRunning: "Running", strataStopped: "Installed", strataMissing: "Not installed",
       strataInfo: "Version {v} · port {port}", strataMissingText: "Optional — install it later from Setup",
-      gpuFound: "Ready", gpuMissing: "No GPU found",
+      gpuFound: "Ready", gpuMissing: "No GPU",
       gpuInfo: "{name} · {used}/{total} GiB", gpuNoMem: "{name}",
-      gpuMissingText: "No NVIDIA GPU detected (CPU or another backend can still be used)",
+      gpuMissingText: "No supported GPU detected (NVIDIA / AMD / Intel) — CPU backend still works",
       errPasswordLen: "Password must be at least 10 characters.",
       errPasswordMatch: "Passwords do not match.",
       errCode: "Enter the 6-digit code.",
@@ -701,6 +701,11 @@
     setText("totpSubmit", tr(enable ? "verify" : "verifyNoEnable"));
   }
 
+  var GPU_VENDOR_LABELS = { nvidia: "NVIDIA", amd: "AMD", intel: "Intel" };
+  function gpuVendorLabel(vendor) {
+    return GPU_VENDOR_LABELS[String(vendor || "").trim().toLowerCase()] || "";
+  }
+
   function renderSummary() {
     if (!$("paneDone") || $("paneDone").classList.contains("hidden")) return;
     if (state.summaryError) {
@@ -747,7 +752,7 @@
         ? String(first.name || "GPU") + " +" + (gpus.length - 1)
         : String(first.name || "GPU");
       var hasMem = first.mem_used_gib != null && first.mem_total_gib != null;
-      setBadge("summaryGpuBadge", tr("gpuFound"), "up");
+      setBadge("summaryGpuBadge", gpuVendorLabel(first.vendor) || tr("gpuFound"), "up");
       setText("summaryGpuText", hasMem
         ? tr("gpuInfo", { name: label, used: first.mem_used_gib, total: first.mem_total_gib })
         : tr("gpuNoMem", { name: label }));

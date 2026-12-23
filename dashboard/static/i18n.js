@@ -48,6 +48,8 @@
     "ดาวน์โหลดโมเดล": "Download models",
     "สร้างรูปภาพ": "Generate images",
     "พร้อมใช้งาน": "Ready",
+    "ไม่พบ GPU": "No GPU",
+    "ไม่พบ GPU · ใช้ CPU backend ได้": "No GPU · CPU backend available",
     "auto (request แรก)": "auto (first request)",
     "คืน VRAM": "Free VRAM",
     "จัดการ API": "Manage API",

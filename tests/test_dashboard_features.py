@@ -2375,6 +2375,280 @@ class LlamaSwapUpdateTests(unittest.TestCase):
             self.assertIn(marker, script_src)
 
 
+class GpuDetectionTests(unittest.TestCase):
+    @contextlib.contextmanager
+    def _mock_gpu_tools(self, drm_root, *, check_output=None, run=None, which=None):
+        def no_check(*args, **kwargs):
+            raise FileNotFoundError("nvidia-smi")
+
+        def no_run(*args, **kwargs):
+            raise FileNotFoundError("gpu tool")
+
+        def no_which(name):
+            return None
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.object(SERVER, "GPU_SYSFS_DRM_ROOT", str(drm_root))
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    SERVER.subprocess,
+                    "check_output",
+                    side_effect=check_output or no_check,
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(SERVER.subprocess, "run", side_effect=run or no_run)
+            )
+            stack.enter_context(
+                mock.patch.object(SERVER.shutil, "which", side_effect=which or no_which)
+            )
+            yield
+
+    def test_nvidia_gpu_is_detected_through_nvidia_smi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drm = Path(tmp) / "drm"
+            drm.mkdir()
+            csv = (
+                "0, NVIDIA GeForce RTX 3060, 7, 1024, 12288, 11264, "
+                "45, 80, 120, 30\n"
+            )
+            with self._mock_gpu_tools(drm, check_output=lambda *a, **k: csv):
+                gpus = SERVER.gpu_info()
+        self.assertEqual(len(gpus), 1)
+        g = gpus[0]
+        self.assertEqual(g["vendor"], "nvidia")
+        self.assertEqual(g["source"], "nvidia-smi")
+        self.assertEqual(g["name"], "NVIDIA GeForce RTX 3060")
+        self.assertEqual(g["util"], 7.0)
+        self.assertEqual(g["mem_used"], 1024.0)
+        self.assertEqual(g["mem_total"], 12288.0)
+        self.assertEqual(g["mem_free"], 11264.0)
+        self.assertEqual(g["mem_used_gib"], 1.0)
+        self.assertEqual(g["mem_total_gib"], 12.0)
+        self.assertEqual(g["temp"], 45.0)
+        self.assertEqual(g["power"], 80.0)
+        self.assertEqual(g["power_limit"], 120.0)
+        self.assertEqual(g["fan"], 30.0)
+
+    def test_amd_gpu_sysfs_telemetry_with_tool_failure_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drm = Path(tmp) / "drm"
+            dev = drm / "card1" / "device"
+            hw = dev / "hwmon" / "hwmon0"
+            hw.mkdir(parents=True)
+            (dev / "vendor").write_text("0x1002\n")
+            (dev / "uevent").write_text(
+                "DRIVER=amdgpu\nPCI_SLOT_NAME=0000:03:00.0\nPCI_ID=1002:73FF\n"
+            )
+            (dev / "mem_info_vram_total").write_text(str(8 * 1024 ** 3))
+            (dev / "mem_info_vram_used").write_text(str(2 * 1024 ** 3))
+            (dev / "gpu_busy_percent").write_text("37\n")
+            (hw / "temp1_input").write_text("52000\n")
+            (hw / "power1_average").write_text("45000000\n")
+
+            def fake_which(name):
+                if name in ("rocm-smi", "lspci"):
+                    return "/usr/bin/" + name
+                return None
+
+            def fake_run(cmd, **kwargs):
+                if str(cmd[0]).endswith("rocm-smi"):
+                    raise FileNotFoundError("rocm-smi failed")
+                if str(cmd[0]).endswith("lspci"):
+                    out = (
+                        '0000:03:00.0 "VGA compatible controller" '
+                        '"Advanced Micro Devices, Inc. [AMD/ATI]" '
+                        '"Navi 23 [Radeon RX 6600]" '
+                        '"Advanced Micro Devices, Inc. [AMD/ATI]" "Device 73ff"\n'
+                    )
+                    return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+                raise AssertionError(f"unexpected command: {cmd}")
+
+            with self._mock_gpu_tools(drm, run=fake_run, which=fake_which):
+                gpus = SERVER.gpu_info()
+        self.assertEqual(len(gpus), 1)
+        g = gpus[0]
+        self.assertEqual(g["vendor"], "amd")
+        self.assertEqual(g["source"], "sysfs")
+        self.assertEqual(g["name"], "AMD Navi 23 [Radeon RX 6600]")
+        self.assertEqual(g["util"], 37.0)
+        self.assertEqual(g["mem_total"], 8192.0)
+        self.assertEqual(g["mem_used"], 2048.0)
+        self.assertEqual(g["mem_free"], 6144.0)
+        self.assertEqual(g["mem_used_gib"], 2.0)
+        self.assertEqual(g["mem_total_gib"], 8.0)
+        self.assertEqual(g["temp"], 52.0)
+        self.assertEqual(g["power"], 45.0)
+
+    def test_rocm_smi_json_is_used_before_sysfs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drm = Path(tmp) / "drm"
+            drm.mkdir()
+            payload = json.dumps(
+                {
+                    "card0": {
+                        "Card series": "Radeon RX 6600",
+                        "VRAM Total Memory (B)": str(8 * 1024 ** 3),
+                        "VRAM Total Used Memory (B)": str(2 * 1024 ** 3),
+                        "GPU use (%)": "21",
+                        "Temperature (Sensor edge) (C)": "48.0",
+                        "Average Graphics Package Power (W)": "33.5",
+                    }
+                }
+            )
+
+            def fake_which(name):
+                return "/usr/bin/rocm-smi" if name == "rocm-smi" else None
+
+            def fake_run(cmd, **kwargs):
+                if str(cmd[0]).endswith("rocm-smi"):
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout=payload, stderr=""
+                    )
+                raise AssertionError(f"unexpected command: {cmd}")
+
+            with self._mock_gpu_tools(drm, run=fake_run, which=fake_which):
+                gpus = SERVER.gpu_info()
+        self.assertEqual(len(gpus), 1)
+        g = gpus[0]
+        self.assertEqual(g["vendor"], "amd")
+        self.assertEqual(g["source"], "rocm-smi")
+        self.assertEqual(g["name"], "Radeon RX 6600")
+        self.assertEqual(g["util"], 21.0)
+        self.assertEqual(g["mem_total"], 8192.0)
+        self.assertEqual(g["mem_used"], 2048.0)
+        self.assertEqual(g["temp"], 48.0)
+        self.assertEqual(g["power"], 33.5)
+
+    def test_intel_gpu_sysfs_basic_status_without_vram(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drm = Path(tmp) / "drm"
+            dev = drm / "card0" / "device"
+            dev.mkdir(parents=True)
+            (dev / "vendor").write_text("0x8086\n")
+            (dev / "uevent").write_text(
+                "DRIVER=i915\nPCI_SLOT_NAME=0000:00:02.0\nPCI_ID=8086:9A49\n"
+            )
+            (dev / "gpu_busy_percent").write_text("12\n")
+
+            def fake_which(name):
+                return "/usr/bin/lspci" if name == "lspci" else None
+
+            def fake_run(cmd, **kwargs):
+                if str(cmd[0]).endswith("lspci"):
+                    out = (
+                        '0000:00:02.0 "VGA compatible controller" '
+                        '"Intel Corporation" '
+                        '"Alder Lake-P GT2 [Iris Xe Graphics]" ...\n'
+                    )
+                    return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+                raise AssertionError(f"unexpected command: {cmd}")
+
+            with self._mock_gpu_tools(drm, run=fake_run, which=fake_which):
+                gpus = SERVER.gpu_info()
+        self.assertEqual(len(gpus), 1)
+        g = gpus[0]
+        self.assertEqual(g["vendor"], "intel")
+        self.assertEqual(g["source"], "sysfs")
+        self.assertEqual(g["name"], "Intel Alder Lake-P GT2 [Iris Xe Graphics]")
+        self.assertEqual(g["util"], 12.0)
+        self.assertIsNone(g["mem_total"])
+        self.assertIsNone(g["mem_total_gib"])
+        self.assertIsNone(g["temp"])
+
+    def test_no_real_gpu_in_virtual_machine_returns_empty_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drm = Path(tmp) / "drm"
+            for idx, vendor in ((0, "0x80ee"), (1, "0x1234"), (2, "0x15ad")):
+                dev = drm / f"card{idx}" / "device"
+                dev.mkdir(parents=True)
+                (dev / "vendor").write_text(vendor + "\n")
+            missing_vendor_dev = drm / "card3" / "device"
+            missing_vendor_dev.mkdir(parents=True)
+            with self._mock_gpu_tools(drm):
+                gpus = SERVER.gpu_info()
+        self.assertEqual(gpus, [])
+
+    def test_setup_summary_includes_gpu_vendor_and_empty_state(self):
+        gpu = {
+            "index": 0,
+            "vendor": "amd",
+            "name": "AMD Radeon RX 6600",
+            "mem_used_gib": 1.0,
+            "mem_total_gib": 8.0,
+            "mem_used": 1024.0,
+            "mem_total": 8192.0,
+            "util": 10.0,
+        }
+        strata = {
+            "installed": True,
+            "running": True,
+            "version": "1.0",
+            "port": 8080,
+            "url": "http://127.0.0.1:8080",
+        }
+        with mock.patch.object(SERVER, "llama_swap_info", return_value={}), \
+                mock.patch.object(SERVER, "_component_strata", return_value=strata), \
+                mock.patch.object(SERVER, "gpu_info", return_value=[gpu]):
+            data = SERVER.setup_system_summary()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["gpu"][0]["vendor"], "amd")
+        self.assertEqual(data["gpu"][0]["name"], "AMD Radeon RX 6600")
+        self.assertEqual(data["gpu"][0]["mem_total_gib"], 8.0)
+
+        with mock.patch.object(SERVER, "llama_swap_info", return_value={}), \
+                mock.patch.object(SERVER, "_component_strata", return_value=strata), \
+                mock.patch.object(SERVER, "gpu_info", return_value=[]):
+            data = SERVER.setup_system_summary()
+        self.assertEqual(data["gpu"], [])
+
+    def test_gpu_ui_and_i18n_support_vendor_statuses(self):
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text()
+        setup = (ROOT / "dashboard" / "static" / "setup.html").read_text()
+        i18n = (ROOT / "dashboard" / "static" / "i18n.js").read_text()
+        server_src = (ROOT / "dashboard" / "server.py").read_text()
+        for marker in (
+            "GPU_VENDOR_LABELS",
+            "gpuVendorLabel",
+            "gpuShortName",
+            "g.vendor",
+            "ไม่พบ GPU",
+            "ไม่พบ GPU · ใช้ CPU backend ได้",
+        ):
+            self.assertIn(marker, app)
+        for marker in (
+            "gpuVendorLabel",
+            "NVIDIA",
+            "AMD",
+            "Intel",
+            "ไม่พบ GPU ที่รองรับ",
+            "ใช้งาน CPU backend ได้ตามปกติ",
+        ):
+            self.assertIn(marker, setup)
+        self.assertNotIn("No NVIDIA GPU detected", setup)
+        self.assertNotIn("ไม่พบ GPU NVIDIA", setup)
+        self.assertIn('"ไม่พบ GPU": "No GPU"', i18n)
+        self.assertIn(
+            '"ไม่พบ GPU · ใช้ CPU backend ได้": "No GPU · CPU backend available"',
+            i18n,
+        )
+        self.assertIn('"vendor": g.get("vendor")', server_src)
+        for marker in (
+            "rocm-smi",
+            "amd-smi",
+            "GPU_SYSFS_DRM_ROOT",
+            "0x1002",
+            "0x8086",
+            "0x10de",
+            "gpu_busy_percent",
+            "mem_info_vram_total",
+            "hwmon",
+        ):
+            self.assertIn(marker, server_src)
+
+
 class FrontendCompanionUiTests(unittest.TestCase):
     def test_card_badges_details_orphan_pairing_and_part_delete_markers(self):
         app = (ROOT / "dashboard" / "static" / "app.js").read_text()

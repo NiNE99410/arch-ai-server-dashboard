@@ -670,27 +670,66 @@
     }
   }
 
+  const GPU_VENDOR_LABELS = { nvidia: "NVIDIA", amd: "AMD", intel: "Intel" };
+
+  function gpuVendorLabel(vendor) {
+    return GPU_VENDOR_LABELS[String(vendor || "").trim().toLowerCase()] || "GPU";
+  }
+
+  function gpuShortName(g) {
+    const name = String((g && g.name) || "").trim() || "GPU";
+    return name.replace(/^(NVIDIA|AMD|Intel)\s+/i, "");
+  }
+
   function renderStatus(s) {
     const lm = s.llama_swap || {};
     setBadge($("serverBadge"), lm.ok ? "llama-swap: up" : "llama-swap: down", lm.ok ? "up" : "down");
 
     const g = (s.gpu || [])[0];
     if (g) {
-      setBadge($("gpuBadge"), `GPU ${g.util == null ? "?" : Math.round(g.util)}%`, g.util == null ? "warn" : "up");
-      $("gpuName").textContent = (g.name || "GPU").replace(/^NVIDIA\s+/i, "");
-      $("gpuUtil").textContent = g.util == null ? "—" : Number(g.util).toFixed(0);
-      $("gpuTemp").textContent = g.temp == null ? "—" : `${g.temp} °C`;
-      $("gpuPower").textContent = g.power == null ? "—" : `${g.power}${g.power_limit ? ` / ${g.power_limit}` : ""} W`;
+      const vendor = gpuVendorLabel(g.vendor);
+      const util = g.util == null || !Number.isFinite(Number(g.util)) ? null : Number(g.util);
+      const temp = g.temp == null || !Number.isFinite(Number(g.temp)) ? null : Number(g.temp);
+      const power = g.power == null || !Number.isFinite(Number(g.power)) ? null : Number(g.power);
+      const powerLimit = g.power_limit == null || !Number.isFinite(Number(g.power_limit)) ? null : Number(g.power_limit);
+      const memTotal = g.mem_total == null || !Number.isFinite(Number(g.mem_total)) ? 0 : Number(g.mem_total);
+      const memUsed = g.mem_used == null || !Number.isFinite(Number(g.mem_used)) ? null : Number(g.mem_used);
 
-      const memPct = g.mem_total ? (g.mem_used / g.mem_total) * 100 : 0;
-      $("vramPct").textContent = memPct ? memPct.toFixed(0) : "0";
-      setBar($("gpuVramBar"), memPct, 80, 93);
-      $("vramUsed").textContent = `${(Number(g.mem_used || 0) / 1024).toFixed(1)} GB`;
-      $("vramFree").textContent = `${(Number((g.mem_total || 0) - (g.mem_used || 0)) / 1024).toFixed(1)} GB`;
-      pushSpark("gpu", Number(g.util) || 0, "gpuSpark", themeColor("--accent-2", "#38bdf8"), 100);
-      pushSpark("vram", memPct, "vramSpark", themeColor("--accent", "#2dd4bf"), 100);
+      setBadge($("gpuBadge"), util == null ? vendor : `${vendor} ${Math.round(util)}%`, util == null ? "warn" : "up");
+      $("gpuName").textContent = gpuShortName(g);
+      $("gpuName").title = g.name || "";
+      $("gpuUtil").textContent = util == null ? "—" : util.toFixed(0);
+      $("gpuTemp").textContent = temp == null ? "—" : `${temp.toFixed(0)} °C`;
+      $("gpuPower").textContent = power == null
+        ? "—"
+        : `${power.toFixed(0)}${powerLimit != null ? ` / ${powerLimit.toFixed(0)}` : ""} W`;
+
+      if (memTotal > 0 && memUsed != null) {
+        const memPct = Math.max(0, Math.min(100, (memUsed / memTotal) * 100));
+        $("vramPct").textContent = memPct ? memPct.toFixed(0) : "0";
+        setBar($("gpuVramBar"), memPct, 80, 93);
+        $("vramUsed").textContent = `${(memUsed / 1024).toFixed(1)} GB`;
+        $("vramFree").textContent = `${(Math.max(0, memTotal - memUsed) / 1024).toFixed(1)} GB`;
+        pushSpark("vram", memPct, "vramSpark", themeColor("--accent", "#2dd4bf"), 100);
+      } else {
+        $("vramPct").textContent = "—";
+        setBar($("gpuVramBar"), 0, 80, 93);
+        $("vramUsed").textContent = "—";
+        $("vramFree").textContent = "—";
+        pushSpark("vram", 0, "vramSpark", themeColor("--accent", "#2dd4bf"), 100);
+      }
+      pushSpark("gpu", util == null ? 0 : util, "gpuSpark", themeColor("--accent-2", "#38bdf8"), 100);
     } else {
-      setBadge($("gpuBadge"), "GPU: n/a", "warn");
+      setBadge($("gpuBadge"), "ไม่พบ GPU", "warn");
+      $("gpuName").textContent = "ไม่พบ GPU · ใช้ CPU backend ได้";
+      $("gpuName").title = "";
+      $("gpuUtil").textContent = "—";
+      $("gpuTemp").textContent = "—";
+      $("gpuPower").textContent = "—";
+      $("vramPct").textContent = "—";
+      setBar($("gpuVramBar"), 0, 80, 93);
+      $("vramUsed").textContent = "—";
+      $("vramFree").textContent = "—";
     }
 
     // token/s sparkline follows the live tracker

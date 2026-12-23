@@ -48,7 +48,7 @@ TOOLS = [
         "name": "get_system_stats",
         "description": (
             "Read live system statistics from the dashboard: CPU, RAM/swap, "
-            "GPU/VRAM (nvidia-smi), loaded models, disk and llama-swap status."
+            "GPU/VRAM (NVIDIA, AMD, Intel), loaded models, disk and llama-swap status."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },

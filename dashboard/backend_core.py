@@ -7,7 +7,7 @@ starting the HTTP server:
   * LogStore      — categorized logs (system/service/model/api/error) with
                     size + age rotation and bounded tail reads.
   * hardware      — accurate RAM snapshot (/proc/meminfo, cross-checked with
-                    `free -b`) and helpers for real GPU values (`nvidia-smi`).
+                    `free -b`) and helpers for GPU values (NVIDIA, AMD, Intel).
   * PowerStore    — SQLite power sampling (WAL, tiny cache) + aggregated
                     summaries for now / hour / day / week / month / year.
   * downloads     — free-space guard + retry/backoff classification.
@@ -335,7 +335,7 @@ class LogStore:
 
 
 # ---------------------------------------------------------------------------
-# 2. accurate hardware metrics (RAM via /proc/meminfo + free -b, VRAM nvidia)
+# 2. accurate hardware metrics (RAM via /proc/meminfo + free -b, GPU VRAM)
 # ---------------------------------------------------------------------------
 
 
@@ -801,7 +801,7 @@ class PowerSampler:
             return None
 
     def _loop(self) -> None:
-        # small initial delay so server startup is not slowed by nvidia-smi
+        # small initial delay so server startup is not slowed by GPU probing
         self._stop.wait(1.0)
         while not self._stop.is_set():
             self.sample_once()

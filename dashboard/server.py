@@ -2035,6 +2035,7 @@ def setup_system_summary() -> dict:
         gpu_out.append(
             {
                 "index": g.get("index"),
+                "vendor": g.get("vendor"),
                 "name": g.get("name") or "GPU",
                 "mem_used_gib": g.get("mem_used_gib"),
                 "mem_total_gib": g.get("mem_total_gib"),
@@ -4651,7 +4652,7 @@ def _hf_quant(path: str) -> str:
 
 
 def hf_fit(size_bytes: int, gpu: dict | None = None):
-    """Fit label based on the real GPU's total/free VRAM (nvidia-smi)."""
+    """Fit label based on the real GPU's total/free VRAM (NVIDIA/AMD/Intel)."""
     gb = (size_bytes or 0) / (1024 ** 3)
     if gpu is None:
         gl = gpu_info()
@@ -15112,7 +15113,141 @@ def cpu_info():
     }
 
 
-def gpu_info():
+GPU_SYSFS_DRM_ROOT = "/sys/class/drm"
+_GPU_VENDOR_LABELS = {"nvidia": "NVIDIA", "amd": "AMD", "intel": "Intel"}
+_GPU_VENDOR_BY_PCI = {"0x1002": "amd", "0x8086": "intel", "0x10de": "nvidia"}
+_GPU_CARD_RE = re.compile(r"^card(\d+)$")
+
+
+def _gpu_num(value):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            out = float(value)
+        except Exception:
+            return None
+        return out if math.isfinite(out) else None
+    text = str(value).strip().replace(",", "")
+    if not text:
+        return None
+    match = re.search(r"-?\d+(?:\.\d+)?", text)
+    if not match:
+        return None
+    try:
+        out = float(match.group(0))
+    except Exception:
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _gpu_read_text(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _gpu_uevent(dev):
+    data = {}
+    for line in _gpu_read_text(Path(dev) / "uevent").splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            key = key.strip()
+            if key:
+                data[key] = value.strip()
+    return data
+
+
+def _gpu_sysfs_vendor(dev, uevent=None):
+    raw = _gpu_read_text(Path(dev) / "vendor").strip().lower()
+    if not raw:
+        uevent = uevent if uevent is not None else _gpu_uevent(dev)
+        pci_id = str(uevent.get("PCI_ID") or "").strip().lower()
+        if ":" in pci_id:
+            raw = "0x" + pci_id.split(":", 1)[0]
+    if raw and not raw.startswith("0x"):
+        raw = "0x" + raw
+    return _GPU_VENDOR_BY_PCI.get(raw)
+
+
+def _gpu_display_name(vendor, raw):
+    label = _GPU_VENDOR_LABELS.get(vendor, "GPU")
+    name = " ".join(str(raw or "").split())
+    if not name:
+        name = f"{label} GPU"
+    if not re.match(
+        r"^(?:nvidia|amd|ati|advanced micro devices|radeon|intel)\b", name, re.I
+    ):
+        name = f"{label} {name}"
+    return name[:160]
+
+
+def _gpu_make_entry(
+    vendor,
+    name,
+    *,
+    index=0,
+    source="",
+    util=None,
+    mem_used=None,
+    mem_total=None,
+    mem_free=None,
+    temp=None,
+    power=None,
+    power_limit=None,
+    fan=None,
+):
+    vendor = str(vendor or "").strip().lower()
+    if vendor not in _GPU_VENDOR_LABELS:
+        return None
+    try:
+        index = int(_gpu_num(index) or 0)
+    except Exception:
+        index = 0
+    mem_used = _gpu_num(mem_used)
+    mem_total = _gpu_num(mem_total)
+    mem_free = _gpu_num(mem_free)
+    if mem_total is not None and mem_total <= 0:
+        mem_total = None
+    if mem_used is not None and mem_used < 0:
+        mem_used = None
+    if mem_free is not None and mem_free < 0:
+        mem_free = None
+    if mem_free is None and mem_used is not None and mem_total is not None:
+        mem_free = max(0.0, mem_total - mem_used)
+    if mem_used is not None:
+        mem_used = round(mem_used, 2)
+    if mem_total is not None:
+        mem_total = round(mem_total, 2)
+    if mem_free is not None:
+        mem_free = round(mem_free, 2)
+    util = _gpu_num(util)
+    temp = _gpu_num(temp)
+    power = _gpu_num(power)
+    power_limit = _gpu_num(power_limit)
+    fan = _gpu_num(fan)
+    return {
+        "index": index,
+        "vendor": vendor,
+        "name": _gpu_display_name(vendor, name),
+        "source": str(source or ""),
+        "util": round(util, 1) if util is not None else None,
+        "mem_used": mem_used,
+        "mem_total": mem_total,
+        "mem_free": mem_free,
+        "mem_used_gib": round(mem_used / 1024, 2) if mem_used is not None else None,
+        "mem_total_gib": round(mem_total / 1024, 2) if mem_total is not None else None,
+        "mem_free_gib": round(mem_free / 1024, 2) if mem_free is not None else None,
+        "temp": round(temp, 1) if temp is not None else None,
+        "power": round(power, 1) if power is not None else None,
+        "power_limit": round(power_limit, 1) if power_limit is not None else None,
+        "fan": round(fan, 1) if fan is not None else None,
+    }
+
+
+def _gpu_nvidia_info():
     fields = [
         "index",
         "name",
@@ -15141,35 +15276,505 @@ def gpu_info():
         parts = [p.strip() for p in line.split(",")]
         if len(parts) < len(fields):
             continue
-
-        def num(v):
-            try:
-                return float(v)
-            except Exception:
-                return None
-
-        mem_used = num(parts[3])
-        mem_total = num(parts[4])
-        mem_free = num(parts[5])
-        if mem_free is None and mem_used is not None and mem_total is not None:
-            mem_free = max(0.0, mem_total - mem_used)
-        gpus.append(
-            {
-                "index": int(num(parts[0]) or 0),
-                "name": parts[1],
-                "util": num(parts[2]),
-                "mem_used": mem_used,
-                "mem_total": mem_total,
-                "mem_free": mem_free,
-                "mem_used_gib": round(mem_used / 1024, 2) if mem_used is not None else None,
-                "mem_total_gib": round(mem_total / 1024, 2) if mem_total is not None else None,
-                "mem_free_gib": round(mem_free / 1024, 2) if mem_free is not None else None,
-                "temp": num(parts[6]),
-                "power": num(parts[7]),
-                "power_limit": num(parts[8]),
-                "fan": num(parts[9]),
-            }
+        entry = _gpu_make_entry(
+            "nvidia",
+            parts[1] or "NVIDIA GPU",
+            index=parts[0],
+            source="nvidia-smi",
+            util=parts[2],
+            mem_used=parts[3],
+            mem_total=parts[4],
+            mem_free=parts[5],
+            temp=parts[6],
+            power=parts[7],
+            power_limit=parts[8],
+            fan=parts[9],
         )
+        if entry is not None:
+            gpus.append(entry)
+    return gpus
+
+
+def _gpu_pci_name(dev, vendor, uevent=None):
+    uevent = uevent if uevent is not None else _gpu_uevent(dev)
+    slot = str(uevent.get("PCI_SLOT_NAME") or "").strip()
+    raw = ""
+    lspci = shutil.which("lspci")
+    if slot and lspci:
+        try:
+            proc = subprocess.run(
+                [lspci, "-s", slot, "-mm"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+            lines = str(getattr(proc, "stdout", "") or "").strip().splitlines()
+            if getattr(proc, "returncode", 0) == 0 and lines:
+                parts = shlex.split(lines[0])
+                if len(parts) >= 4 and parts[3].strip():
+                    raw = parts[3].strip()
+                elif len(parts) >= 3 and parts[2].strip():
+                    raw = parts[2].strip()
+                elif len(parts) >= 2 and parts[1].strip():
+                    raw = parts[1].strip()
+        except Exception:
+            raw = ""
+    if not raw:
+        label = _GPU_VENDOR_LABELS.get(vendor, "GPU")
+        pci_id = str(uevent.get("PCI_ID") or "").strip()
+        raw = f"{label} GPU" + (f" ({pci_id})" if pci_id else "")
+    return _gpu_display_name(vendor, raw)
+
+
+def _gpu_hwmon_paths(dev, patterns):
+    paths = []
+    seen = set()
+    base = Path(dev) / "hwmon"
+    try:
+        hwmons = sorted(p for p in base.glob("hwmon*") if p.is_dir())
+    except OSError:
+        return paths
+    for hw in hwmons:
+        for pattern in patterns:
+            try:
+                matches = sorted(hw.glob(pattern))
+            except OSError:
+                continue
+            for path in matches:
+                key = str(path)
+                if key in seen:
+                    continue
+                try:
+                    if path.is_file():
+                        seen.add(key)
+                        paths.append(path)
+                except OSError:
+                    continue
+    return paths
+
+
+def _gpu_sysfs_temp(dev):
+    for path in _gpu_hwmon_paths(dev, ("temp1_input", "temp2_input", "temp*_input")):
+        value = _gpu_num(_gpu_read_text(path))
+        if value is None or value <= 0:
+            continue
+        if value >= 1000:
+            value /= 1000.0
+        return round(value, 1)
+    return None
+
+
+def _gpu_sysfs_power(dev, limit=False):
+    patterns = (
+        ("power1_cap", "power1_limit", "power1_max")
+        if limit
+        else ("power1_average", "power1_input", "power1_avg")
+    )
+    for path in _gpu_hwmon_paths(dev, patterns):
+        value = _gpu_num(_gpu_read_text(path))
+        if value is None or value <= 0:
+            continue
+        if value >= 1000:
+            value /= 1000000.0
+        return round(value, 1)
+    return None
+
+
+def _gpu_sysfs_vram_mib(dev):
+    def read_mib(name):
+        value = _gpu_num(_gpu_read_text(Path(dev) / name))
+        if value is None or value < 0:
+            return None
+        return value / (1024.0 * 1024.0)
+
+    total = read_mib("mem_info_vram_total")
+    used = read_mib("mem_info_vram_used")
+    if total is not None and total <= 0:
+        total = None
+    return used, total
+
+
+def _gpu_sysfs_entry(card_dir, card_index):
+    dev = Path(card_dir) / "device"
+    uevent = _gpu_uevent(dev)
+    vendor = _gpu_sysfs_vendor(dev, uevent)
+    if vendor not in ("amd", "intel"):
+        return None
+    util = _gpu_num(_gpu_read_text(dev / "gpu_busy_percent"))
+    if util is not None:
+        util = max(0.0, min(100.0, util))
+    mem_used, mem_total = _gpu_sysfs_vram_mib(dev)
+    return _gpu_make_entry(
+        vendor,
+        _gpu_pci_name(dev, vendor, uevent),
+        index=card_index,
+        source="sysfs",
+        util=util,
+        mem_used=mem_used,
+        mem_total=mem_total,
+        temp=_gpu_sysfs_temp(dev),
+        power=_gpu_sysfs_power(dev),
+        power_limit=_gpu_sysfs_power(dev, limit=True),
+    )
+
+
+def _gpu_sysfs_gpus(vendor_filter=None):
+    root = Path(str(GPU_SYSFS_DRM_ROOT))
+    try:
+        entries = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return []
+    gpus = []
+    for card_dir in entries:
+        match = _GPU_CARD_RE.match(card_dir.name)
+        if not match:
+            continue
+        try:
+            if not (card_dir / "device").is_dir():
+                continue
+        except OSError:
+            continue
+        entry = _gpu_sysfs_entry(card_dir, int(match.group(1)))
+        if entry is None:
+            continue
+        if vendor_filter and entry.get("vendor") != vendor_filter:
+            continue
+        gpus.append(entry)
+    gpus.sort(key=lambda g: int(g.get("index") or 0))
+    return gpus
+
+
+def _gpu_json_from_text(text):
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    candidates = [raw]
+    for start, end in (("{", "}"), ("[", "]")):
+        first = raw.find(start)
+        last = raw.rfind(end)
+        if first >= 0 and last > first:
+            candidates.append(raw[first:last + 1])
+    for candidate in candidates:
+        try:
+            return json.loads(candidate)
+        except Exception:
+            continue
+    return None
+
+
+def _gpu_run_json(args):
+    try:
+        proc = subprocess.run(
+            [str(a) for a in args],
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except Exception:
+        return None
+    return _gpu_json_from_text(getattr(proc, "stdout", "") or "")
+
+
+def _gpu_norm_key(key):
+    return re.sub(r"[^a-z0-9%]+", " ", str(key or "").lower()).strip()
+
+
+def _gpu_flat_items(obj, prefix=""):
+    items = []
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            clean = _gpu_norm_key(key)
+            full = (prefix + " " + clean).strip()
+            if isinstance(value, dict):
+                items.extend(_gpu_flat_items(value, full))
+            elif isinstance(value, list):
+                for item in value:
+                    if isinstance(item, dict):
+                        items.extend(_gpu_flat_items(item, full))
+                    elif not isinstance(item, (list, dict)):
+                        items.append((full, item))
+            else:
+                items.append((full, value))
+    elif isinstance(obj, list):
+        for item in obj:
+            items.extend(_gpu_flat_items(item, prefix))
+    return items
+
+
+def _gpu_tool_records(data):
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict)]
+    if not isinstance(data, dict):
+        return []
+    norm = {_gpu_norm_key(k): (k, v) for k, v in data.items()}
+    for key in ("gpu data", "gpus", "cards", "devices", "devices data"):
+        if key not in norm:
+            continue
+        value = norm[key][1]
+        if isinstance(value, list):
+            records = [item for item in value if isinstance(item, dict)]
+            if records:
+                return records
+        elif isinstance(value, dict):
+            records = _gpu_tool_records(value)
+            if records:
+                return records
+    if "data" in norm and isinstance(norm["data"][1], (dict, list)):
+        records = _gpu_tool_records(norm["data"][1])
+        if records:
+            return records
+    mapped = []
+    for raw_key, value in data.items():
+        nk = _gpu_norm_key(raw_key)
+        match = re.fullmatch(r"(?:card|gpu|device)\s*(\d+)", nk)
+        if match and isinstance(value, dict):
+            mapped.append((int(match.group(1)), value))
+    if mapped:
+        return [value for _, value in sorted(mapped, key=lambda x: x[0])]
+    keys = set(norm)
+    if any(
+        any(token in key for token in ("vram", "card series", "market name", "gpu use", "temperature", "power"))
+        for key in keys
+    ):
+        return [data]
+    return []
+
+
+def _gpu_tool_mib(value, key):
+    num = _gpu_num(value)
+    if num is None or num < 0:
+        return None
+    key = _gpu_norm_key(key)
+    if "byte" in key or re.search(r"(?:^| )b(?:$| )", key):
+        return num / (1024.0 * 1024.0)
+    if "gib" in key or re.search(r"(?:^| )gb(?:$| )", key):
+        return num * 1024.0
+    if "kib" in key or re.search(r"(?:^| )kb(?:$| )", key):
+        return num / 1024.0
+    if "mib" in key or re.search(r"(?:^| )mb(?:$| )", key):
+        return num
+    if num >= 1024 * 1024:
+        return num / (1024.0 * 1024.0)
+    return num
+
+
+def _gpu_tool_card_entry(obj, vendor, source, fallback_index):
+    if not isinstance(obj, dict):
+        return None
+    items = _gpu_flat_items(obj)
+
+    def pick_pair(pred, prefer=()):
+        for wanted in prefer:
+            for key, value in items:
+                if wanted in key and pred(key):
+                    num = _gpu_num(value)
+                    if num is not None:
+                        return num, key
+        for key, value in items:
+            if pred(key):
+                num = _gpu_num(value)
+                if num is not None:
+                    return num, key
+        return None, None
+
+    def pick_num(pred, prefer=()):
+        return pick_pair(pred, prefer)[0]
+
+    name = ""
+    for wanted in (
+        "market name",
+        "card series",
+        "card model",
+        "product name",
+        "device name",
+        "gpu name",
+        "name",
+    ):
+        for key, value in items:
+            if wanted not in key:
+                continue
+            if any(bad in key for bad in ("driver", "vbios", "vendor", "subsystem", "firmware", "codename")):
+                continue
+            if isinstance(value, str) and value.strip():
+                name = value.strip()
+                break
+        if name:
+            break
+
+    mem_total_pair = pick_pair(
+        lambda k: ("total" in k or "size" in k)
+        and ("mem" in k or "vram" in k)
+        and not any(bad in k for bad in ("used", "free", "cache", "available", "percent", "usage", "%")),
+        prefer=("vram total", "memory total", "vram size", "mem total"),
+    )
+    mem_used_pair = pick_pair(
+        lambda k: ("mem" in k or "vram" in k)
+        and ("used" in k or ("usage" in k and "%" not in k and "percent" not in k))
+        and not any(bad in k for bad in ("free", "available", "cache percent")),
+        prefer=("vram total used", "vram used", "memory used", "vram usage"),
+    )
+    util = pick_num(
+        lambda k: "gpu" in k
+        and any(good in k for good in ("use", "util", "busy"))
+        and not any(bad in k for bad in ("mem", "vram", "clock", "power", "temp", "fan")),
+        prefer=("gpu use", "gpu utilization", "gpu busy"),
+    )
+    if util is None:
+        util = pick_num(
+            lambda k: "gfx" in k and any(good in k for good in ("activity", "usage")),
+            prefer=("gfx activity", "gfx usage"),
+        )
+    temp = pick_num(
+        lambda k: "temp" in k and not any(bad in k for bad in ("limit", "crit", "max", "min", "shutdown", "throttle")),
+        prefer=("edge", "hotspot", "junction", "gpu", "temperature", "temp"),
+    )
+    power = pick_num(
+        lambda k: "power" in k and not any(bad in k for bad in ("limit", "cap", "max", "min", "default", "state")),
+        prefer=("average", "socket", "package", "gfx", "draw", "power"),
+    )
+    power_limit = pick_num(
+        lambda k: "power" in k and any(good in k for good in ("limit", "cap", "max")),
+        prefer=("limit", "cap", "max"),
+    )
+    fan = pick_num(
+        lambda k: "fan" in k and not any(bad in k for bad in ("control", "mode")),
+        prefer=("speed", "rpm", "percent", "pwm"),
+    )
+    mem_total = _gpu_tool_mib(*mem_total_pair) if mem_total_pair[0] is not None else None
+    mem_used = _gpu_tool_mib(*mem_used_pair) if mem_used_pair[0] is not None else None
+    if not name and all(v is None for v in (mem_total, mem_used, util, temp, power, power_limit, fan)):
+        return None
+
+    index = fallback_index
+    found_index = False
+    for key in ("gpu", "gpu id", "gpu index", "index", "card index", "device id"):
+        if found_index:
+            break
+        for raw_key, value in obj.items():
+            if _gpu_norm_key(raw_key) == key:
+                num = _gpu_num(value)
+                if num is not None and num >= 0:
+                    index = int(num)
+                    found_index = True
+                    break
+    return _gpu_make_entry(
+        vendor,
+        name,
+        index=index,
+        source=source,
+        util=util,
+        mem_used=mem_used,
+        mem_total=mem_total,
+        temp=temp,
+        power=power,
+        power_limit=power_limit,
+        fan=fan,
+    )
+
+
+def _gpu_parse_tool_cards(data, vendor, source):
+    gpus = []
+    for idx, record in enumerate(_gpu_tool_records(data)):
+        entry = _gpu_tool_card_entry(record, vendor, source, idx)
+        if entry is not None:
+            gpus.append(entry)
+    return gpus
+
+
+def _gpu_name_is_generic(name):
+    return bool(
+        re.fullmatch(
+            r"(?:nvidia|amd|intel)\s+gpu(?:\s*\([0-9a-fx:]+\))?",
+            str(name or "").strip(),
+            re.I,
+        )
+    )
+
+
+def _gpu_merge_entries(primary, extra):
+    primary = [g for g in (primary or []) if isinstance(g, dict)]
+    extra = [g for g in (extra or []) if isinstance(g, dict)]
+    if not primary:
+        return [dict(g) for g in extra]
+    if not extra:
+        return [dict(g) for g in primary]
+    by_index = {}
+    for g in extra:
+        try:
+            by_index[int(g.get("index"))] = g
+        except Exception:
+            continue
+    merged_list = []
+    same_len = len(primary) == len(extra)
+    for idx, base in enumerate(primary):
+        other = by_index.get(base.get("index")) if not same_len else extra[idx]
+        if other is None and idx < len(extra):
+            other = extra[idx]
+        merged = dict(base)
+        if other:
+            for key, value in other.items():
+                if key in ("vendor", "source", "index"):
+                    continue
+                if key == "name" and _gpu_name_is_generic(merged.get("name")) and value:
+                    merged[key] = value
+                elif merged.get(key) is None and value is not None:
+                    merged[key] = value
+            if merged.get("mem_used") is not None and merged.get("mem_total") is not None:
+                if merged.get("mem_free") is None:
+                    merged["mem_free"] = max(0.0, merged["mem_total"] - merged["mem_used"])
+                merged["mem_used_gib"] = round(merged["mem_used"] / 1024, 2)
+                merged["mem_total_gib"] = round(merged["mem_total"] / 1024, 2)
+                merged["mem_free_gib"] = round(merged["mem_free"] / 1024, 2)
+        merged_list.append(merged)
+    return merged_list
+
+
+def _gpu_amd_tool_gpus():
+    rocm_smi = shutil.which("rocm-smi")
+    if rocm_smi:
+        for args in (
+            [rocm_smi, "--json"],
+            [rocm_smi, "--showallinfo", "--json"],
+        ):
+            data = _gpu_run_json(args)
+            gpus = _gpu_parse_tool_cards(data, "amd", "rocm-smi")
+            if gpus:
+                return gpus
+    amd_smi = shutil.which("amd-smi")
+    if amd_smi:
+        static_gpus = _gpu_parse_tool_cards(
+            _gpu_run_json([amd_smi, "static", "--json"]), "amd", "amd-smi"
+        )
+        metric_gpus = _gpu_parse_tool_cards(
+            _gpu_run_json([amd_smi, "metric", "--json"]), "amd", "amd-smi"
+        )
+        if static_gpus or metric_gpus:
+            return _gpu_merge_entries(static_gpus, metric_gpus)
+    return []
+
+
+def gpu_info():
+    """Detect NVIDIA, AMD and Intel GPUs with safe fallbacks.
+
+    NVIDIA uses nvidia-smi; AMD prefers rocm-smi/amd-smi then sysfs; Intel uses
+    basic sysfs info. Virtual/unknown GPUs and missing tools yield an empty list
+    so CPU-only hosts continue to work.
+    """
+    nvidia = _gpu_nvidia_info()
+    if nvidia:
+        return nvidia
+    sysfs_all = _gpu_sysfs_gpus()
+    sysfs_amd = [g for g in sysfs_all if g.get("vendor") == "amd"]
+    sysfs_intel = [g for g in sysfs_all if g.get("vendor") == "intel"]
+    amd_tool = _gpu_amd_tool_gpus()
+    amd = _gpu_merge_entries(amd_tool, sysfs_amd) if amd_tool else sysfs_amd
+    gpus = list(amd) + list(sysfs_intel)
+    for idx, gpu in enumerate(gpus):
+        gpu["index"] = idx
     return gpus
 
 
