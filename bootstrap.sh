@@ -25,7 +25,7 @@ if [[ ! -t 0 ]]; then
   if [[ -e /dev/tty ]] && (exec < /dev/tty) 2>/dev/null; then
     exec ./install.sh "$@" < /dev/tty
   fi
-  echo "bootstrap: ต้องมี terminal สำหรับตอบคำถามของ install.sh — clone repo แล้วรัน ./install.sh เอง" >&2
+  echo "bootstrap: an interactive terminal is required for install.sh prompts — clone the repo and run ./install.sh directly." >&2
   exit 1
 fi
 exec ./install.sh "$@"
