@@ -1105,6 +1105,7 @@ def _system_sync_supports_overrides() -> bool:
         ("/usr/local/bin/llama-swap-scan", "read_load_overrides"),
         ("/usr/local/bin/llama-swap-scan", "read_aux_config"),
         ("/usr/local/bin/llama-swap-scan", "DRAFT_PREFIXES"),
+        ("/usr/local/bin/llama-swap-scan", "dflash-"),
         ("/usr/local/bin/llama-swap-scan", "scan_strata_prepared"),
     )
     for path, marker in markers:
@@ -4553,8 +4554,8 @@ SHARD_NAME_RE = re.compile(
     re.I,
 )
 AUX_TOKEN_RE = re.compile(r"(?:^|[-_.])(ple|mtp)(?=[-_.]|$)", re.I)
-DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "mtp-")
-DRAFT_TOKEN_RE = re.compile(r"(?:^|[-_.])(?:dspark|draft|eagle)(?=[-_.]|$)", re.I)
+DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "mtp-", "dflash-")
+DRAFT_TOKEN_RE = re.compile(r"(?:^|[-_.])(?:dspark|draft|eagle|dflash)(?=[-_.]|$)", re.I)
 VISION_TOKEN_RE = re.compile(
     r"(?:^|[-_.])(?:mmproj|projector|vision|audio)(?=[-_.]|$)", re.I
 )

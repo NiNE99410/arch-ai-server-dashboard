@@ -15,6 +15,7 @@
     strataFiles: [],
     activeTab: "overview",
     downloadTab: "hf",
+    settingsTab: "general",
     presets: [],
     service: localStorage.getItem("arch-local-ai.service") || "comfyui",
     comfy: { data: null, t: 0 },
@@ -373,7 +374,7 @@
     logs: "Log",
     terminal: "Terminal",
     tailscale: "Tailscale",
-    setup: "ติดตั้ง / Setup",
+    setup: "คอมโพเนนต์",
     settings: "ตั้งค่า",
   };
 
@@ -385,6 +386,7 @@
     overview: "o", models: "m", chat: "c", images: "i", downloads: "d",
     api: "a", logs: "l", terminal: "t", tailscale: "v", setup: "u", settings: "s",
   };
+  const SETTINGS_TAB_NAMES = ["general", "system", "security", "danger"];
 
   function tabFromHash() {
     const h = String(location.hash || "").replace(/^#/, "");
@@ -422,6 +424,20 @@
     loadHfJobs();
   }
 
+  function setSettingsTab(name) {
+    const tab = SETTINGS_TAB_NAMES.includes(name) ? name : "general";
+    state.settingsTab = tab;
+    try { localStorage.setItem("arch-local-ai.settings.tab", tab); } catch {}
+    document.querySelectorAll("#settingsTabs .seg-btn").forEach((b) => {
+      const on = b.dataset.settingsTab === tab;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    document.querySelectorAll("#tab-settings .settings-pane").forEach((pane) => {
+      pane.classList.toggle("active", pane.dataset.settingsPane === tab);
+    });
+  }
+
   function setTab(name) {
     if (!name) return;
     state.activeTab = name;
@@ -457,13 +473,16 @@
     }
     if (name === "logs") { loadLogs(); loadLogsMeta(); }
     if (name === "tailscale") loadTailscaleStatus(true);
-    if (name === "setup") { loadSetupStatus(); loadInstallStatus(); }
+    if (name === "setup") {
+      loadSetupStatus();
+      loadComponents();
+      if (!state.components.updates && !state.components.updatesBusy) loadComponentUpdates(false);
+    }
     if (name === "settings") {
+      setSettingsTab(state.settingsTab || "general");
       loadSettings();
       loadSecurity();
       checkOpenRgb();
-      loadComponents();
-      if (!state.components.updates && !state.components.updatesBusy) loadComponentUpdates(false);
       loadHealth();
       loadSystemOps(true);
       loadDeleteAiPlan();
@@ -1996,7 +2015,13 @@
       if (warnBits.length) {
         const warn = document.createElement("div");
         warn.className = "aux-warn";
-        warn.textContent = `⚠ ${warnBits.join(" · ")}`;
+        warn.append("⚠ ");
+        warnBits.forEach((bit, idx) => {
+          if (idx) warn.append(" · ");
+          const span = document.createElement("span");
+          span.textContent = bit;
+          warn.appendChild(span);
+        });
         row.appendChild(warn);
       }
       box.appendChild(row);
@@ -2044,6 +2069,17 @@
     }
   }
 
+  function renderJoinedText(el, parts) {
+    el.textContent = "";
+    const items = (parts || []).filter(Boolean);
+    items.forEach((part, idx) => {
+      if (idx) el.append(" · ");
+      const span = document.createElement("span");
+      span.textContent = String(part);
+      el.appendChild(span);
+    });
+  }
+
   function renderAuxiliaryPanels() {
     const auxBox = $("auxList");
     if (auxBox) {
@@ -2051,11 +2087,17 @@
       const orphans = aux.filter((a) => !(Array.isArray(a.model_ids) && a.model_ids.length));
       if ($("auxCount")) $("auxCount").textContent = String(orphans.length);
       const sup = state.auxSupported || {};
-      const supBits = AUX_KINDS.map((k) => {
-        const flag = sup[k] || (k === "draft" ? "-md" : (k === "vision" ? "--mmproj" : ""));
-        return `${auxKindLabel(k)}: ${flag || "ไม่รองรับ"}`;
-      });
-      if ($("auxSupported")) $("auxSupported").textContent = supBits.join(" · ");
+      const supBox = $("auxSupported");
+      if (supBox) {
+        supBox.textContent = "";
+        AUX_KINDS.forEach((k, idx) => {
+          const flag = sup[k] || (k === "draft" ? "-md" : (k === "vision" ? "--mmproj" : ""));
+          if (idx) supBox.append(" · ");
+          const bit = document.createElement("span");
+          bit.textContent = `${auxKindLabel(k)}: ${flag || "ไม่รองรับ"}`;
+          supBox.appendChild(bit);
+        });
+      }
       auxBox.textContent = "";
       if (!orphans.length) {
         auxBox.innerHTML = `<p class="muted">ไม่พบไฟล์ companion ที่ยังไม่จับคู่ (missing/orphan)</p>`;
@@ -2074,12 +2116,12 @@
           const matched = Array.isArray(a.model_ids) && a.model_ids.length
             ? `จับคู่: ${a.model_ids.join(", ")}`
             : "ยังไม่จับคู่กับโมเดลใด (missing / orphan)";
-          sub.textContent = [
+          renderJoinedText(sub, [
             auxKindLabel(a.type),
             fmtBytes(a.size_bytes),
             a.family_key ? `family ${a.family_key}` : null,
             matched,
-          ].filter(Boolean).join(" · ");
+          ]);
           left.append(name, sub);
           if (a.rel_path) {
             const rel = document.createElement("div");
@@ -2141,12 +2183,12 @@
           name.textContent = f.filename || f.display_name || f.key;
           const sub = document.createElement("div");
           sub.className = "hf-sub";
-          sub.textContent = [
+          renderJoinedText(sub, [
             "STRATA",
             fmtBytes(f.size_bytes),
             f.rel_path || f.path || null,
             f.loadable === false ? "ไม่โหลดผ่าน llama-swap โดยตรง" : null,
-          ].filter(Boolean).join(" · ");
+          ]);
           left.append(name, sub);
           const right = document.createElement("div");
           right.className = "hf-right";
@@ -8547,13 +8589,13 @@
     if (comfyBtn) comfyBtn.classList.toggle("hidden", !comfyui);
 
     // Dashboard hide/show points: service card + its tabs, hero quick links.
-    // Settings -> Optional Components stays untouched and always lists all components.
+    // The Components page always lists every component.
     setHiddenById("serviceCard", !(ollama || comfyui));
     setHiddenById("heroImagesBtn", !comfyui);
     setHiddenById("comfyStatusBlock", !comfyui);
     setHiddenById("imgLegacyWrap", !comfyui);
     // Missing-component notices outside Settings are intentionally suppressed:
-    // uninstalled components are listed only in Settings -> Optional Components.
+    // uninstalled components are listed only on the Components page.
     setHiddenById("imgMissingComfy", true);
     setHiddenById("imgMissingOwui", true);
     setHiddenById("mediaInstallPanel", true);
@@ -8712,9 +8754,13 @@
         btn.disabled = busy;
       }
       if (updateBtn) {
-        const canUpdate = !!info.installed && !jobActiveForComp && !!up && !!up.update_available;
-        updateBtn.classList.toggle("hidden", !canUpdate);
+        const hasUpdate = !!up && !!up.update_available;
+        const canUpdate = !!info.installed && !jobActiveForComp && hasUpdate;
+        updateBtn.classList.toggle("hidden", !info.installed);
         updateBtn.disabled = !canUpdate || busy;
+        updateBtn.title = hasUpdate
+          ? "อัปเดตคอมโพเนนต์นี้เป็นเวอร์ชันล่าสุด — ข้อมูล/การตั้งค่าเดิมถูกเก็บไว้"
+          : (up && up.status === "up_to_date" ? "ล่าสุดแล้ว" : "ยังไม่ทราบเวอร์ชัน — กดเช็คอัปเดต");
       }
       if (delBtn) {
         delBtn.classList.toggle("hidden", !info.installed);
@@ -8786,7 +8832,7 @@
           state.components.poll = setTimeout(tick, 1500);
           return;
         }
-        const refreshers = [loadComponents(true), loadInstallStatus(), loadComponentUpdates(true), loadStrataFlow(true)];
+        const refreshers = [loadComponents(true), loadComponentUpdates(true), loadStrataFlow(true)];
         if (job.component === "strata") refreshers.push(refreshModels());
         if (job.component === "llama_swap") {
           refreshers.push(refreshStatus(), loadLmSettings());
@@ -9508,13 +9554,6 @@
       const done = $("setupDoneState");
       if (done) done.textContent = required ? "ตั้งค่าให้ครบก่อนเข้าแดชบอร์ด" : "เข้าใช้งานแดชบอร์ดได้";
 
-      setBadge($("setupSecurityBadge"), totpEnabled ? "2FA เปิดอยู่" : "ยังไม่เปิด 2FA", totpEnabled ? "up" : "warn");
-      const tfa = $("setup2faState");
-      if (tfa) tfa.textContent = totpEnabled ? "เปิดใช้งาน" : "ปิด";
-      const req2 = $("setupRequire2fa");
-      if (req2) req2.textContent = require2fa ? "บังคับ" : "ไม่บังคับ (ตัวเลือก)";
-      const un = $("setupUsername");
-      if (un) un.textContent = s.username || "—";
       const link = $("setupWizardLink");
       if (link) link.textContent = required ? "เปิด Setup Wizard" : "เปิด Setup Wizard (ตั้งค่าแล้ว)";
       [["setupStep1", accountDone], ["setupStep2", totpChoiceMade], ["setupStep3", !required]].forEach(([id, ok]) => {
@@ -9526,133 +9565,11 @@
       setBadge($("setupAccountBadge"), "โหลดไม่ได้", "down");
       setBadge($("setupTotpBadge"), "โหลดไม่ได้", "down");
       setBadge($("setupDoneBadge"), "โหลดไม่ได้", "down");
-      setBadge($("setupSecurityBadge"), "โหลดไม่ได้", "down");
       for (const id of ["setupAccountState", "setupTotpState", "setupDoneState"]) {
         const el = $(id);
         if (el) el.textContent = "ตรวจสอบสถานะไม่ได้";
       }
     }
-  }
-
-  async function loadInstallStatus() {
-    const [statusRes, owuiRes, comfyRes, rgbRes, componentsRes] = await Promise.allSettled([
-      api("/api/status"),
-      api("/api/settings/openwebui-images"),
-      api("/api/service/comfyui/status"),
-      checkOpenRgb(),
-      api("/api/components/status"),
-    ]);
-    let installedCount = 0;
-    const put = (badgeId, noteId, ok, label, note, cls) => {
-      if (ok) installedCount++;
-      setBadge($(badgeId), label, cls || (ok ? "up" : "warn"));
-      const noteEl = $(noteId);
-      if (noteEl) noteEl.textContent = note;
-    };
-
-    put(
-      "installDashboardBadge", "installDashboardNote", true,
-      "พร้อมใช้งาน", `Dashboard · ${location.host || "localhost"}`,
-    );
-
-    if (statusRes.status === "fulfilled") {
-      const lm = (statusRes.value && statusRes.value.llama_swap) || {};
-      put(
-        "installLlamaBadge", "installLlamaNote", !!lm.ok,
-        lm.ok ? "พร้อมใช้งาน" : "ไม่ตอบสนอง",
-        lm.ok
-          ? `llama-swap ${lm.version?.version || ""} · ${fmtNum(lm.models)} โมเดล`.trim()
-          : `ตรวจไม่พบ llama-swap ที่ ${lm.url || "?"}`,
-        lm.ok ? "up" : "warn",
-      );
-    } else {
-      put("installLlamaBadge", "installLlamaNote", false, "ตรวจไม่ได้", "สถานะ llama-swap อ่านไม่ได้", "warn");
-    }
-
-    if (owuiRes.status === "fulfilled" && owuiRes.value) {
-      const ow = owuiRes.value;
-      const owInstalled = !!(ow.ok || ow.installed || ow.stopped);
-      if (ow.ok) {
-        put("installOpenwebuiBadge", "installOpenwebuiNote", true, "ติดตั้งแล้ว", "เชื่อมต่อ Open WebUI ได้ · ซิงก์โมเดลภาพได้");
-      } else if (owInstalled) {
-        put("installOpenwebuiBadge", "installOpenwebuiNote", true, "ติดตั้งแล้ว (หยุดอยู่)", "container หยุดอยู่ — กด Start Open WebUI", "warn");
-      } else {
-        put("installOpenwebuiBadge", "installOpenwebuiNote", false, "ไม่ได้ติดตั้ง", "optional — ติดตั้งด้วย --with-openwebui", "warn");
-      }
-    } else {
-      put("installOpenwebuiBadge", "installOpenwebuiNote", false, "ไม่ได้ติดตั้ง", "optional — ติดตั้งด้วย --with-openwebui", "warn");
-    }
-
-    if (comfyRes.status === "fulfilled") {
-      const c = comfyRes.value || {};
-      const installed = !!(c.ready || c.active || c.enabled);
-      put(
-        "installComfyBadge", "installComfyNote", installed,
-        installed ? (c.ready ? "พร้อมใช้งาน" : (c.active ? "กำลังทำงาน" : "ติดตั้งแล้ว")) : "ไม่ได้ติดตั้ง",
-        installed
-          ? `service ${c.active ? "active" : "inactive"} · ${c.ready ? "ready" : "not ready"}`
-          : "optional — ติดตั้งด้วย --with-comfyui",
-        installed ? (c.ready ? "up" : "warn") : "warn",
-      );
-    } else {
-      put("installComfyBadge", "installComfyNote", false, "ไม่ได้ติดตั้ง", "optional — ติดตั้งด้วย --with-comfyui", "warn");
-    }
-
-    const rgb = rgbRes.status === "fulfilled" ? rgbRes.value : { installed: false, okList: [] };
-    if (rgb.installed) {
-      put("installOpenrgbBadge", "installOpenrgbNote", true, "ติดตั้งแล้ว", `${rgb.okList.length} อุปกรณ์ · การ์ด RGB แสดงอยู่`);
-    } else {
-      put("installOpenrgbBadge", "installOpenrgbNote", false, "ไม่ได้ติดตั้ง", "optional — ติดตั้งด้วย --with-openrgb (ซ่อนการ์ด RGB)", "warn");
-    }
-
-    if (componentsRes.status === "fulfilled" && componentsRes.value) {
-      const st = (componentsRes.value.components || {}).strata;
-      if (st && st.installed) {
-        const noteBits = [];
-        if (st.version) noteBits.push(String(st.version));
-        if (st.port) noteBits.push(`port ${st.port}`);
-        if (st.fallback_port != null) noteBits.push(`fallback ${st.fallback_port}`);
-        if (st.pid != null) noteBits.push(`PID ${st.pid}`);
-        if (st.model) noteBits.push(String(st.model));
-        if (st.external) noteBits.push("external");
-        else if (st.managed) noteBits.push("managed");
-        noteBits.push(st.running ? "ทำงานอยู่" : "หยุดอยู่");
-        put(
-          "installStrataBadge", "installStrataNote", true,
-          st.running ? "ติดตั้งแล้ว (ทำงานอยู่)" : "ติดตั้งแล้ว (หยุดอยู่)",
-          noteBits.join(" · "),
-          st.running ? "up" : "warn",
-        );
-      } else {
-        put("installStrataBadge", "installStrataNote", false, "ไม่ได้ติดตั้ง", "optional — ติดตั้งด้วย --with-strata", "warn");
-      }
-    } else {
-      put("installStrataBadge", "installStrataNote", false, "ตรวจไม่ได้", "สถานะ Strata อ่านไม่ได้", "warn");
-    }
-
-    if (componentsRes.status === "fulfilled" && componentsRes.value) {
-      const ts = (componentsRes.value.components || {}).tailscale;
-      if (ts && ts.installed) {
-        const bits = [];
-        if (ts.version) bits.push(String(ts.version));
-        if (ts.backend_state) bits.push(String(ts.backend_state));
-        if (ts.ip) bits.push(String(ts.ip));
-        if (ts.hostname) bits.push(String(ts.hostname));
-        if (ts.needs_login) bits.push("ต้องล็อกอิน");
-        put(
-          "installTailscaleBadge", "installTailscaleNote", true,
-          ts.running ? "ติดตั้งแล้ว (เชื่อมต่อแล้ว)" : "ติดตั้งแล้ว (ยังไม่เชื่อมต่อ)",
-          bits.join(" · "),
-          ts.running ? "up" : "warn",
-        );
-      } else {
-        put("installTailscaleBadge", "installTailscaleNote", false, "ไม่ได้ติดตั้ง", "optional — ติดตั้งด้วย --with-tailscale หรือแท็บ Tailscale", "warn");
-      }
-    } else {
-      put("installTailscaleBadge", "installTailscaleNote", false, "ตรวจไม่ได้", "สถานะ Tailscale อ่านไม่ได้", "warn");
-    }
-
-    setBadge($("installSummaryBadge"), `${installedCount}/7 ติดตั้งแล้ว`, installedCount >= 6 ? "up" : "warn");
   }
 
   async function loadSystemSettings() {
@@ -11230,7 +11147,7 @@
         run: () => $("langBtn")?.click(),
       },
       {
-        label: "เปิดคอมโพเนนต์เสริม",
+        label: "เปิดคอมโพเนนต์",
         hint: "",
         kw: "components optional strata openwebui comfyui ollama",
         run: () => document.querySelector("[data-open-components]")?.click(),
@@ -11465,7 +11382,6 @@
 
     initPowerCollapse();
     initMobileViewport();
-    $("navUnloadAll")?.addEventListener("click", () => { setSidebarOpen(false); unloadAllModels(); });
   }
 
   function bind() {
@@ -11766,6 +11682,9 @@
     document.querySelectorAll("#downloadTabs .seg-btn").forEach((b) => {
       b.addEventListener("click", () => setDownloadTab(b.dataset.dlTab || "hf"));
     });
+    document.querySelectorAll("#settingsTabs .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => setSettingsTab(b.dataset.settingsTab || "general"));
+    });
     $("hfSearchBtn").addEventListener("click", hfSearch);
     document.querySelectorAll("#hfKind .seg-btn").forEach((b) => {
       b.addEventListener("click", () => setHfKind(b.dataset.kind || "model"));
@@ -11887,9 +11806,8 @@
       }
     });
     $("reloadLmSettings")?.addEventListener("click", loadLmSettings);
-    $("setupRefreshBtn")?.addEventListener("click", () => { loadSetupStatus(); loadInstallStatus(); });
-    $("setupReloadBtn")?.addEventListener("click", () => { loadSetupStatus(); loadInstallStatus(); });
-    $("installRefreshBtn")?.addEventListener("click", loadInstallStatus);
+    $("setupRefreshBtn")?.addEventListener("click", () => { loadSetupStatus(); loadComponents(true); });
+    $("setupReloadBtn")?.addEventListener("click", () => { loadSetupStatus(); loadComponents(true); });
     $("saveIdle").addEventListener("click", saveIdle);
     $("idleUnloadNow").addEventListener("click", () => unloadAllModels(true));
     $("backupExport").addEventListener("click", exportBackup);
@@ -11966,7 +11884,7 @@
       const openComp = e.target.closest("[data-open-components]");
       if (openComp) {
         e.preventDefault();
-        setTab("settings");
+        setTab("setup");
         const panel = $("componentsPanel");
         if (panel) {
           panel.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -11979,6 +11897,7 @@
       if (openStrata) {
         e.preventDefault();
         setTab("settings");
+        setSettingsTab("general");
         const panel = $("strataPanel");
         if (panel) {
           panel.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -12055,6 +11974,11 @@
       if (savedDlTab) state.downloadTab = savedDlTab;
     } catch {}
     setDownloadTab(state.downloadTab);
+    try {
+      const savedSettingsTab = localStorage.getItem("arch-local-ai.settings.tab");
+      if (SETTINGS_TAB_NAMES.includes(savedSettingsTab)) state.settingsTab = savedSettingsTab;
+    } catch {}
+    setSettingsTab(state.settingsTab || "general");
     initChatHistory();
     let savedTab = null;
     try { savedTab = localStorage.getItem("arch-local-ai.tab"); } catch {}
@@ -12073,7 +11997,6 @@
       loadIdle(),
       loadAuthInfo(),
       loadSetupStatus(),
-      loadInstallStatus(),
       loadComponents(),
       loadStrataFlow(),
       loadLogsMeta(),

@@ -5,8 +5,15 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 require_root
 
+# Ensure lspci/compiler basics even when this stage is run standalone.
+ensure_base_packages
 GPU_VENDOR="$(state_get GPU_VENDOR "$(detect_gpu_vendor)")"
-section "02 · system dependencies (gpu=$GPU_VENDOR)"
+AMD_BACKEND="$(state_get AMD_BACKEND "${AMD_BACKEND:-vulkan}")"
+GPU_SECTION="gpu=$GPU_VENDOR"
+if [ "$GPU_VENDOR" = "AMD" ]; then
+  GPU_SECTION="$GPU_SECTION, amd=$AMD_BACKEND"
+fi
+section "02 · system dependencies ($GPU_SECTION)"
 
 # --- keyring + base -------------------------------------------------------
 log "base packages"
@@ -333,19 +340,19 @@ if [ -n "$MOCK_GPU_TYPE" ]; then
     unset _kernels
   fi
 elif [ "$GPU_VENDOR" = "NVIDIA" ]; then
-  # Prefer an already-installed driver package; otherwise choose what the
-  # configured repos ship (Arch now defaults to nvidia-open-dkms on newer
-  # releases, nvidia-dkms may be absent from the repo index).
+  # Prefer an already-installed driver package; otherwise prefer the open
+  # kernel module (nvidia-open-dkms) for modern NVIDIA GPUs. Fall back to
+  # nvidia-dkms only when a repo does not carry nvidia-open-dkms.
   if pacman -Q nvidia-open-dkms >/dev/null 2>&1; then
     _nvidia_pkg="nvidia-open-dkms"
   elif pacman -Q nvidia-dkms >/dev/null 2>&1; then
     _nvidia_pkg="nvidia-dkms"
-  elif pacman -Si nvidia-dkms >/dev/null 2>&1; then
-    _nvidia_pkg="nvidia-dkms"
   elif pacman -Si nvidia-open-dkms >/dev/null 2>&1; then
     _nvidia_pkg="nvidia-open-dkms"
-  else
+  elif pacman -Si nvidia-dkms >/dev/null 2>&1; then
     _nvidia_pkg="nvidia-dkms"
+  else
+    _nvidia_pkg="nvidia-open-dkms"
   fi
   log "NVIDIA driver ($_nvidia_pkg) + CUDA (kernel headers: $HEADERS)"
   _nvidia_preinstalled=0
@@ -414,9 +421,15 @@ elif [ "$GPU_VENDOR" = "NVIDIA" ]; then
     fi
   fi
 elif [ "$GPU_VENDOR" = "AMD" ]; then
-  log "AMD/ROCm userspace"
-  pac_install mesa vulkan-radeon libva-mesa-driver libva-utils
-  aur_install rocm-hip-sdk || warn "rocm-hip-sdk unavailable — llama.cpp HIP build may be skipped"
+  if [ "$AMD_BACKEND" = "rocm" ]; then
+    log "AMD/ROCm userspace (ROCm selected)"
+    pac_install mesa vulkan-radeon libva-mesa-driver libva-utils
+    aur_install rocm-hip-sdk || warn "rocm-hip-sdk unavailable — llama.cpp HIP build may be skipped"
+  else
+    log "AMD/Vulkan userspace (Vulkan default)"
+    pac_install mesa vulkan-radeon vulkan-icd-loader vulkan-headers shaderc \
+      vulkan-tools libva-mesa-driver libva-utils
+  fi
 elif [ "$GPU_VENDOR" = "INTEL" ]; then
   log "Intel graphics userspace"
   pac_install mesa vulkan-intel intel-media-driver
@@ -437,9 +450,9 @@ if [ -z "$MOCK_GPU_TYPE" ]; then
     log "Intel graphics userspace (secondary GPU)"
     pac_install mesa vulkan-intel intel-media-driver
   fi
-  if [ "$GPU_VENDOR" != "AMD" ] && printf '%s' "$_all_gpu_pci" | grep -qiE 'amd|ati|radeon'; then
+  if [ "$GPU_VENDOR" != "AMD" ] && gpu_text_is_amd "$_all_gpu_pci"; then
     log "AMD graphics userspace (secondary GPU)"
-    pac_install mesa vulkan-radeon libva-mesa-driver libva-utils
+    pac_install mesa vulkan-radeon vulkan-icd-loader libva-mesa-driver libva-utils
   fi
   unset _all_gpu_pci
 fi

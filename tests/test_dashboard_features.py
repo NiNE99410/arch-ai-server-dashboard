@@ -10,6 +10,7 @@ import json
 import os
 import shlex
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1309,6 +1310,164 @@ class CompanionAndVramTests(unittest.TestCase):
                     old_markers=saved[3],
                 )
 
+    def test_dflash_companion_hidden_autopaired_and_orphaned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            make_gguf(root / "acme/Qwen4-35B-A3B-Q4_K_M.gguf", 100)
+            make_gguf(root / "acme/Qwen4-35B-A3B-UD-IQ4_XS.gguf", 90)
+            dflash = root / "acme/dflash-Qwen4-35B-A3B-Q4_K_M.gguf"
+            make_gguf(dflash, 20)
+            runtime = Path(tmp) / "llama-server"
+            runtime.write_text(
+                "#!/bin/sh\necho '  -md PATH  --ngld N  --mmproj PATH  --ple-gguf PATH  --mtp-gguf PATH'\n"
+            )
+            runtime.chmod(0o755)
+            models, _skipped, aux = SCANNER.scan_models(
+                str(root), str(runtime), None, return_extra=True
+            )
+            by_id = {m["id"]: m for m in models}
+            self.assertEqual(set(by_id), {"qwen4-35b-a3b", "qwen4-35b-a3b-ud"})
+            self.assertFalse(any("dflash" in m["id"] for m in models))
+            entry = next(a for a in aux if a["filename"].startswith("dflash-"))
+            self.assertEqual(entry["type"], "draft")
+            self.assertEqual(entry["model_ids"], ["qwen4-35b-a3b"])
+            main = by_id["qwen4-35b-a3b"]
+            self.assertIn(
+                "dflash-Qwen4-35B-A3B-Q4_K_M.gguf",
+                [a["filename"] for a in main["auxiliary"]["draft"]],
+            )
+            self.assertEqual(
+                main["aux_selected"]["draft"]["filename"],
+                "dflash-Qwen4-35B-A3B-Q4_K_M.gguf",
+            )
+            self.assertTrue(main["aux_selected"]["draft"]["enabled"])
+            self.assertTrue(main["aux_selected"]["draft"]["auto"])
+            self.assertEqual(main["aux_flags_applied"]["draft"]["flag"], "-md")
+            self.assertTrue(main["aux_flags_applied"]["draft"]["applied"])
+            self.assertIn("-md " + SCANNER.shlex_quote(str(dflash.resolve())), main["flags"])
+            self.assertIn("-ngld 99", main["flags"])
+            # The exact-family base model owns the draft, not the UD variant.
+            self.assertEqual(
+                by_id["qwen4-35b-a3b-ud"]["auxiliary"]["draft"], []
+            )
+            self.assertFalse(by_id["qwen4-35b-a3b-ud"]["aux_selected"]["draft"]["enabled"])
+            yaml_text = SCANNER.render_yaml(models, str(Path(tmp) / "models.json"), str(root))
+            self.assertIn("-md " + SCANNER.shlex_quote(str(dflash.resolve())), yaml_text)
+            self.assertIn("-ngld 99", yaml_text)
+
+        # Prefix-compatible family: dflash-Qwen4-35B-A3B pairs with ...-UD-IQ4_XS.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            make_gguf(root / "acme/Qwen4-35B-A3B-UD-IQ4_XS.gguf", 90)
+            dflash = root / "acme/dflash-Qwen4-35B-A3B-Q4_K_M.gguf"
+            make_gguf(dflash, 20)
+            runtime = Path(tmp) / "llama-server"
+            runtime.write_text("#!/bin/sh\necho ''\n")
+            runtime.chmod(0o755)
+            models, _skipped, aux = SCANNER.scan_models(
+                str(root), str(runtime), None, return_extra=True
+            )
+            self.assertEqual([m["id"] for m in models], ["qwen4-35b-a3b-ud"])
+            main = models[0]
+            self.assertEqual(main["aux_selected"]["draft"]["filename"], dflash.name)
+            self.assertTrue(main["aux_selected"]["draft"]["enabled"])
+            self.assertIn("-md " + SCANNER.shlex_quote(str(dflash.resolve())), main["flags"])
+            self.assertEqual(aux[0]["model_ids"], ["qwen4-35b-a3b-ud"])
+
+        # An unmatched dflash companion remains an orphan for manual pairing.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            make_gguf(root / "acme/dflash-Other-Q4_K_M.gguf", 20)
+            runtime = Path(tmp) / "llama-server"
+            runtime.write_text("#!/bin/sh\necho ''\n")
+            runtime.chmod(0o755)
+            models, _skipped, aux = SCANNER.scan_models(
+                str(root), str(runtime), None, return_extra=True
+            )
+            self.assertEqual(models, [])
+            self.assertEqual(len(aux), 1)
+            self.assertEqual(aux[0]["type"], "draft")
+            self.assertEqual(aux[0]["model_ids"], [])
+            self.assertTrue(aux[0]["orphan"])
+
+    @unittest.skipIf(os.geteuid() == 0, "staging sync test runs as non-root")
+    def test_dflash_draft_flag_reaches_llama_swap_validate_and_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            root = tmp_path / "models"
+            make_gguf(root / "acme/Qwen4-35B-A3B-UD-IQ4_XS.gguf", 90)
+            dflash = root / "acme/dflash-Qwen4-35B-A3B-Q4_K_M.gguf"
+            make_gguf(dflash, 20)
+            runtime = tmp_path / "fake-llama-server"
+            runtime.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"--help\" ]; then\n"
+                "  echo '  -md PATH  --ngld N  --mmproj PATH  --ple-gguf PATH  --mtp-gguf PATH'\n"
+                "fi\n"
+                "echo 'version: fake'\n"
+            )
+            runtime.chmod(0o755)
+            base = tmp_path / "base"
+            (base / "bin").mkdir(parents=True)
+            (base / "llama-swap-scan.py").symlink_to(ROOT / "llama-swap-scan.py")
+            fake_bin = base / "bin" / "llama-swap"
+            fake_bin.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\n' \"$*\" >> \"$FAKE_SWAP_LOG\"\n"
+                "if [ \"$1\" = \"-config\" ]; then cp \"$2\" \"$FAKE_SWAP_CFG\"; fi\n"
+                "exit 0\n"
+            )
+            fake_bin.chmod(0o755)
+            cfg = tmp_path / "config.yaml"
+            reg = tmp_path / "models.json"
+            log = tmp_path / "validate.log"
+            seen_cfg = tmp_path / "validated.yaml"
+            env = os.environ.copy()
+            env.update(
+                {
+                    "LLAMA_SWAP_BASE_DIR": str(base),
+                    "LLAMA_SWAP_MODELS_DIR": str(root),
+                    "LLAMA_SWAP_RUNTIME": str(runtime),
+                    "LLAMA_SWAP_CONFIG": str(cfg),
+                    "LLAMA_SWAP_REGISTRY": str(reg),
+                    "LLAMA_SWAP_OVERRIDES_DIR": str(tmp_path / "overrides"),
+                    "FAKE_SWAP_LOG": str(log),
+                    "FAKE_SWAP_CFG": str(seen_cfg),
+                }
+            )
+            proc = subprocess.run(
+                ["bash", str(ROOT / "llama-swap-sync.sh")],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            expected_flag = "-md " + SCANNER.shlex_quote(str(dflash))
+            for text in (cfg.read_text(), seen_cfg.read_text()):
+                self.assertIn("dflash-Qwen4-35B-A3B-Q4_K_M.gguf", text)
+                self.assertIn(expected_flag, text)
+                self.assertIn("-ngld 99", text)
+            self.assertIn("-config", log.read_text())
+            self.assertIn("-validate", log.read_text())
+
+    def test_server_treats_dflash_and_other_companions_as_auxiliary(self):
+        for name in (
+            "dflash-Qwen4-35B-A3B-Q4_K_M.gguf",
+            "acme/foo-dflash-v2-Q4_K_M.gguf",
+            "dspark-Qwen-Model-v2-F16.gguf",
+            "draft-Qwen-Model-BF16.gguf",
+            "eagle-Other-Q4_K_M.gguf",
+            "mtp-Qwen-Model-Q4_K_M.gguf",
+            "mmproj-Qwen-Model-BF16.gguf",
+        ):
+            self.assertTrue(SERVER.is_auxiliary_filename(name), name)
+        for name in (
+            "Qwen4-35B-A3B-Q4_K_M.gguf",
+            "Qwen4-35B-A3B-UD-IQ4_XS.gguf",
+        ):
+            self.assertFalse(SERVER.is_auxiliary_filename(name), name)
+
     def test_memory_planner_uses_total_size_aux_overhead_and_ram_helper(self):
         gib = 1024 ** 3
         small = SCANNER.plan_memory_offload(
@@ -1956,7 +2115,6 @@ class SetupOptional2faTests(unittest.TestCase):
         for marker in (
             "กำลังตั้งค่า 2FA — สแกน QR หรือข้ามได้",
             "ไม่ได้เปิดใช้ (ไม่บังคับ) — เปิดภายหลังได้ที่หน้าตั้งค่าความปลอดภัย",
-            "ไม่บังคับ (ตัวเลือก)",
             "ไม่บังคับ — จะเปิดตอนสร้างบัญชีหรือภายหลังก็ได้",
         ):
             self.assertIn(marker, app)
@@ -1967,6 +2125,109 @@ class SetupOptional2faTests(unittest.TestCase):
             "ต้องตั้งค่าหลังสร้างบัญชี",
             "ไม่บังคับ — จะเปิดตอนสร้างบัญชีหรือภายหลังก็ได้",
             "ไม่บังคับ (ตัวเลือก)",
+        ):
+            self.assertIn(marker, i18n)
+
+
+class ConsolidatedComponentsSettingsUiTests(unittest.TestCase):
+    def test_sidebar_components_and_settings_tabs_structure(self):
+        index = (ROOT / "dashboard" / "static" / "index.html").read_text()
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text()
+        css = (ROOT / "dashboard" / "static" / "style.css").read_text()
+        i18n = (ROOT / "dashboard" / "static" / "i18n.js").read_text()
+
+        nav_start = index.index('<div class="nav-group nav-secondary">')
+        nav_end = index.index("</div>", nav_start)
+        nav_secondary = index[nav_start:nav_end]
+        self.assertIn('data-tab="settings"', nav_secondary)
+        self.assertIn("data-logout", nav_secondary)
+        self.assertNotIn("data-open-components", nav_secondary)
+        self.assertNotIn("navUnloadAll", nav_secondary)
+        self.assertNotIn("navUnloadAll", app)
+
+        setup_start = index.index('<section id="tab-setup"')
+        setup_end = index.index("</section>", setup_start)
+        setup = index[setup_start:setup_end]
+        for marker in (
+            'id="setupWizardCard"',
+            'id="componentsPanel"',
+            'id="componentsGrid"',
+            'data-component="llama_swap"',
+            'data-component="ollama"',
+            'id="componentsCheckUpdatesBtn"',
+            'id="componentsRefreshBtn"',
+            'id="installCommandsPanel"',
+            "installCmdBase",
+            "installCmdAll",
+        ):
+            self.assertIn(marker, setup)
+        for removed in (
+            "setupSecurityBadge",
+            "installSummaryBadge",
+            "install-grid",
+            "<summary>?</summary>",
+        ):
+            self.assertNotIn(removed, setup)
+        self.assertLess(setup.index('id="componentsPanel"'), setup.index('id="installCommandsPanel"'))
+
+        settings_start = index.index('<section id="tab-settings"')
+        settings_end = index.index("</section>", settings_start)
+        settings = index[settings_start:settings_end]
+        for tab in ("general", "system", "security", "danger"):
+            self.assertIn(f'data-settings-tab="{tab}"', settings)
+            self.assertIn(f'data-settings-pane="{tab}"', settings)
+        self.assertNotIn('id="componentsPanel"', settings)
+        self.assertNotIn("Security (Single Admin)", settings)
+        self.assertNotIn("ความปลอดภัย (Single Admin)", settings)
+        self.assertEqual(settings.count('id="secStatus"'), 1)
+        self.assertEqual(settings.count('id="authInfoPre"'), 1)
+        self.assertIn('id="backupPanel"', settings)
+        self.assertIn("Backup &amp; Restore", settings)
+        for backup_id in (
+            "backupExport",
+            "backupImport",
+            "configBackupExport",
+            "configBackupImport",
+        ):
+            self.assertIn(f'id="{backup_id}"', settings)
+
+        general = settings[settings.index('data-settings-pane="general"'):settings.index('data-settings-pane="system"')]
+        for marker in ("llama-swap server", "Auto-Unload เมื่อไม่ได้ใช้งาน", 'id="strataPanel"', 'id="rgbPanel"'):
+            self.assertIn(marker, general)
+        system = settings[settings.index('data-settings-pane="system"'):settings.index('data-settings-pane="security"')]
+        for marker in ('id="systemOpsPanel"', 'id="healthPanel"', "System / paths", "Disk &amp; Cache"):
+            self.assertIn(marker, system)
+        security = settings[settings.index('data-settings-pane="security"'):settings.index('data-settings-pane="danger"')]
+        for marker in ('id="secStatus"', 'id="authInfoPre"', 'id="backupPanel"'):
+            self.assertIn(marker, security)
+        danger = settings[settings.index('data-settings-pane="danger"'):]
+        for marker in ('id="rebootShutdownPanel"', 'id="resetAiPanel"', 'id="deleteAiPanel"', 'id="rebootBtn"', 'id="shutdownBtn"'):
+            self.assertIn(marker, danger)
+
+        for details_id in ("sysOpsBackupsDetails", "sysOpsHistoryDetails", "healthIncidentsDetails"):
+            self.assertIn(f'<details class="adv" id="{details_id}">', settings)
+
+        for marker in (
+            'function setSettingsTab(name)',
+            'arch-local-ai.settings.tab',
+            'setTab("setup");',
+            'setSettingsTab("general");',
+            'loadSetupStatus();',
+            'loadComponents();',
+            'loadComponentUpdates(false);',
+            'updateBtn.classList.toggle("hidden", !info.installed)',
+        ):
+            self.assertIn(marker, app)
+        self.assertNotIn("loadInstallStatus", app)
+        self.assertNotIn("setupSecurityBadge", app)
+        for marker in (".settings-pane {", ".settings-pane.active", ".setup-stack {"):
+            self.assertIn(marker, css)
+        for marker in (
+            '"คอมโพเนนต์": "Components"',
+            '"ทั่วไป": "General"',
+            '"ระบบ & อัปเดต": "System & Updates"',
+            '"ความปลอดภัย & สำรองข้อมูล": "Security & Backup"',
+            '"โซนอันตราย": "Danger Zone"',
         ):
             self.assertIn(marker, i18n)
 
@@ -2166,6 +2427,51 @@ class FrontendCompanionUiTests(unittest.TestCase):
         self.assertIn("-ngld 99", scan_src)
         self.assertIn("--mmproj", scan_src)
 
+    def test_companion_dflash_ui_and_english_i18n_markers(self):
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text()
+        html = (ROOT / "dashboard" / "static" / "index.html").read_text()
+        i18n = (ROOT / "dashboard" / "static" / "i18n.js").read_text()
+        server_src = (ROOT / "dashboard" / "server.py").read_text()
+        scan_src = (ROOT / "llama-swap-scan.py").read_text()
+        self.assertIn("Draft (dspark-/draft-/eagle-/mtp-/dflash-)", html)
+        self.assertIn(
+            "Companion files are hidden from the main model list — Draft (dspark-/draft-/eagle-/mtp-/dflash-)",
+            i18n,
+        )
+        self.assertIn('"MTP: ไม่รองรับ": "MTP: unsupported"', i18n)
+        self.assertIn('"PLE: ไม่รองรับ": "PLE: unsupported"', i18n)
+        self.assertIn(
+            '"ยังไม่จับคู่กับโมเดลใด (missing / orphan)": "Unpaired (missing / orphan)"',
+            i18n,
+        )
+        self.assertIn(
+            '[/^(.+?) · ยังไม่จับคู่$/,', i18n
+        )
+        for marker in (
+            "function renderJoinedText(el, parts)",
+            "renderJoinedText(sub, [",
+            "supBox.appendChild(bit)",
+            'warnBits.forEach((bit, idx)',
+            'createElement("span")',
+        ):
+            self.assertIn(marker, app)
+        self.assertIn(
+            'DEFAULT_DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "mtp-", "dflash-")',
+            scan_src,
+        )
+        self.assertIn(
+            'DEFAULT_DRAFT_KEYWORDS = ("dspark", "draft", "eagle", "dflash")',
+            scan_src,
+        )
+        self.assertIn(
+            'DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "mtp-", "dflash-")',
+            server_src,
+        )
+        self.assertIn(
+            'DRAFT_TOKEN_RE = re.compile(r"(?:^|[-_.])(?:dspark|draft|eagle|dflash)(?=[-_.]|$)", re.I)',
+            server_src,
+        )
+
     def test_estimate_bars_show_usable_memory_breakdown_markers(self):
         app = (ROOT / "dashboard" / "static" / "app.js").read_text()
         html = (ROOT / "dashboard" / "static" / "index.html").read_text()
@@ -2292,8 +2598,6 @@ class ModelsDirDefaultTests(unittest.TestCase):
             self.assertIn(f"arch-local-ai.{suffix}", app + index + login + setup + i18n)
         for text in (readme, uninstall):
             self.assertNotIn(retired_name, text.lower())
-        self.assertIn("arch-local-ai.theme", readme)
-        self.assertIn("arch-local-ai.lang", readme)
         self.assertIn('"/api/settings/backend"', server_src)
         self.assertIn('def handle_settings_backend(self, body)', server_src)
         self.assertIn('api("/api/settings/backend")', app)

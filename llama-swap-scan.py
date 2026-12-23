@@ -847,8 +847,8 @@ def _env_rule_list(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
 # Defaults can be overridden with environment variables or scan CLI flags.
 # Prefixes are matched at the start of a filename; keywords are matched as
 # filename tokens (separated by - _ or .).
-DEFAULT_DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "mtp-")
-DEFAULT_DRAFT_KEYWORDS = ("dspark", "draft", "eagle")
+DEFAULT_DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "mtp-", "dflash-")
+DEFAULT_DRAFT_KEYWORDS = ("dspark", "draft", "eagle", "dflash")
 DEFAULT_VISION_KEYWORDS = ("mmproj", "projector", "vision", "audio")
 DEFAULT_OLD_MARKERS = ("old", "legacy", "deprecated", "backup")
 DRAFT_PREFIXES = _env_rule_list("LLAMA_SWAP_DRAFT_PREFIXES", DEFAULT_DRAFT_PREFIXES)

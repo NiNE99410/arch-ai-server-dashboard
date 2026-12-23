@@ -770,6 +770,7 @@
     "ไม่ใช่ git": "Not a git repo",
     "ไม่ทราบ": "Unknown",
     "ล่าสุดแล้ว": "Up to date",
+    "ยังไม่ทราบเวอร์ชัน — กดเช็คอัปเดต": "Version unknown — click Check for updates",
     "มีอัปเดต": "Update available",
     "นำหน้า upstream": "Ahead of upstream",
     "fetch ไม่สำเร็จ": "Fetch failed",
@@ -1098,7 +1099,7 @@
     "ต้องยืนยันก่อนลบ (confirm: true)": "Confirmation required before removing (confirm: true)",
     "คอมโพเนนต์สำหรับสร้างรูปภาพ": "Image generation components",
     "บางคอมโพเนนต์ยังไม่ได้ติดตั้ง — ติดตั้งได้จากแผงคอมโพเนนต์เสริมในหน้าตั้งค่า":
-      "Some components are not installed yet — install them from the Optional Components panel in Settings",
+      "Some components are not installed yet — install them from the Components page",
     "เปิดคอมโพเนนต์เสริม": "Open optional components",
     "ยังไม่ได้ติดตั้ง ComfyUI — ต้องใช้สำหรับสร้างรูปภาพ": "ComfyUI is not installed yet — required for image generation",
     "ติดตั้ง ComfyUI": "Install ComfyUI",
@@ -2140,8 +2141,8 @@
     "พื้นที่ดิสก์เหลือน้อย": "Low disk space",
 
     /* --- Companion / GGUF split management --- */
-    "ไฟล์ Companion ถูกซ่อนจากรายการโมเดลหลัก — Draft (dspark-/draft-/eagle-/mtp-) และ Vision (mmproj) จับคู่กับโมเดลตระกูลเดียวกันโดยอัตโนมัติ; ไฟล์ที่ยังไม่จับคู่จะแสดงที่นี่เพื่อจับคู่แบบ manual":
-      "Companion files are hidden from the main model list — Draft (dspark-/draft-/eagle-/mtp-) and Vision (mmproj) are auto-paired with models of the same family; unpaired files are shown here for manual pairing",
+    "ไฟล์ Companion ถูกซ่อนจากรายการโมเดลหลัก — Draft (dspark-/draft-/eagle-/mtp-/dflash-) และ Vision (mmproj) จับคู่กับโมเดลตระกูลเดียวกันโดยอัตโนมัติ; ไฟล์ที่ยังไม่จับคู่จะแสดงที่นี่เพื่อจับคู่แบบ manual":
+      "Companion files are hidden from the main model list — Draft (dspark-/draft-/eagle-/mtp-/dflash-) and Vision (mmproj) are auto-paired with models of the same family; unpaired files are shown here for manual pairing",
     "ยังไม่พบไฟล์ Companion ที่ยังไม่จับคู่": "No unpaired Companion files yet",
     "Load ตั้งค่าการโหลด/ประมาณ VRAM • ปุ่ม sliders แก้ค่าต่อโมเดล • รองรับ .gguf, .strata และ GGUF แบบแบ่งส่วน (sharded) • Draft/Vision/PLE/MTP ถูกซ่อนไว้ใน Companion panel":
       "Load configures loading and estimates VRAM • the sliders button edits per-model settings • supports .gguf, .strata and sharded GGUF • Draft/Vision/PLE/MTP are hidden in the Companion panel",
@@ -2150,7 +2151,9 @@
     "บันทึก Companion แล้ว — llama-swap reload/restart ทันที": "Companion saved — llama-swap reloads/restarts immediately",
     "· ยังไม่จับคู่": "· unpaired",
     "ไม่พบไฟล์ companion ที่ยังไม่จับคู่ (missing/orphan)": "No unpaired companion files (missing/orphan)",
-    "ยังไม่จับคู่กับโมเดลใด (missing / orphan)": "Not paired with any model (missing / orphan)",
+    "ยังไม่จับคู่กับโมเดลใด (missing / orphan)": "Unpaired (missing / orphan)",
+    "PLE: ไม่รองรับ": "PLE: unsupported",
+    "MTP: ไม่รองรับ": "MTP: unsupported",
     "เลือกโมเดลหลักเพื่อจับคู่ companion นี้": "Choose a main model to pair this companion with",
     "จับคู่": "Pair",
     "จับคู่ companion นี้กับโมเดลที่เลือก": "Pair this companion with the selected model",
@@ -2191,7 +2194,26 @@
     "อัปเดต llama-swap binary เป็นเวอร์ชันล่าสุดแล้ว restart บริการ — โมเดลที่โหลดอยู่จะถูก restart":
       "Update the llama-swap binary to the latest version and restart the service — loaded models will restart",
     "ต้องมีสิทธิ์ root — ระบบจะดาวน์โหลด release ล่าสุด ตรวจ checksum และ rollback อัตโนมัติหากบริการไม่ตอบสนอง":
-      "Root privileges are required — the latest release is downloaded, checksum-verified and rolled back automatically if the service does not respond"
+      "Root privileges are required — the latest release is downloaded, checksum-verified and rolled back automatically if the service does not respond",
+
+    /* --- components page + settings tabs --- */
+    "คอมโพเนนต์": "Components",
+    "ทั่วไป": "General",
+    "ระบบ & อัปเดต": "System & Updates",
+    "ความปลอดภัย & สำรองข้อมูล": "Security & Backup",
+    "โซนอันตราย": "Danger Zone",
+    "หมวดการตั้งค่า": "Settings sections",
+    "ตรวจสถานะและจัดการทุกคอมโพเนนต์จากแหล่งเดียว — ติดตั้ง / อัปเดต / ลบ ได้ในหน้านี้":
+      "Check status and manage every component in one place — install, update or remove them here",
+    "ความปลอดภัย (รหัสผ่าน & 2FA)": "Security (Password & 2FA)",
+    "ข้อมูลเซสชัน / Single Admin": "Session info / Single Admin",
+    ".json = ข้อมูลแดชบอร์ดทั้งหมด (มี API key hash) • .zip = config และชื่อคีย์ (ไม่มี token/hash) — Restore เขียนทับ presets/model settings/benchmarks โดยคีย์เดิมไม่เปลี่ยน":
+      ".json = full dashboard data (includes API key hashes) • .zip = config and key names (no tokens/hashes) — Restore overwrites presets/model settings/benchmarks while existing keys keep working",
+    "ข้อมูลแดชบอร์ด (.json)": "Dashboard data (.json)",
+    "ไฟล์ config (.zip)": "Config file (.zip)",
+    "ปิด/รีบูตอย่างปลอดภัย — พิมพ์คำยืนยัน ติ๊กยืนยัน แล้วยืนยันในหน้าต่างอีกครั้ง • ต้องมี sudoers จาก installer":
+      "Reboot or power off safely — type the confirmation word, tick the box, then confirm in the dialog again • requires the installer sudoers rules",
+    "เปิดคอมโพเนนต์": "Open components"
   };
 
   var EXTRA_RULES_FIRST = [
@@ -2250,6 +2272,8 @@
       function (m) { return "Auto" + (m[1] ? " " + m[1] : ""); }],
     [/^ลบไฟล์ companion ไม่สำเร็จ: (.+)$/,
       function (m) { return "Failed to delete companion file: " + trPart(m[1]); }],
+    [/^(.+?) · ยังไม่จับคู่$/,
+      function (m) { return trPart(m[1]) + " · unpaired"; }],
 
     /* --- GGUF split/part controls --- */
     [/^⚠ ชุดไฟล์ไม่ครบ — ขาด (.+?) ส่วน(?::?\s*(.*))?$/,

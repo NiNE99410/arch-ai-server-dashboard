@@ -95,12 +95,10 @@
         <button class="tab" data-tab="logs" type="button"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg><span>Log</span></button>
         <button class="tab" data-tab="terminal" type="button"><svg class="ic" aria-hidden="true"><use href="#i-terminal"/></svg><span>Terminal</span></button>
         <button class="tab" data-tab="tailscale" type="button"><svg class="ic" aria-hidden="true"><use href="#i-tailscale"/></svg><span>Tailscale</span></button>
-        <button class="tab" data-tab="setup" type="button"><svg class="ic" aria-hidden="true"><use href="#i-wrench"/></svg><span>ติดตั้ง / Setup</span></button>
+        <button class="tab" data-tab="setup" type="button"><svg class="ic" aria-hidden="true"><use href="#i-components"/></svg><span>คอมโพเนนต์</span></button>
       </div>
       <div class="nav-group nav-secondary">
         <button class="tab" data-tab="settings" type="button"><svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg><span>ตั้งค่า</span></button>
-        <button class="nav-action" type="button" data-open-components><svg class="ic" aria-hidden="true"><use href="#i-components"/></svg><span>คอมโพเนนต์เสริม</span></button>
-        <button class="nav-action nav-only-small" id="navUnloadAll" type="button"><svg class="ic" aria-hidden="true"><use href="#i-eject"/></svg><span>คืน VRAM ทั้งหมด</span></button>
         <button class="nav-action" type="button" data-logout><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg><span>ออกจากระบบ</span></button>
       </div>
     </nav>
@@ -197,7 +195,7 @@
           <button id="heroImagesBtn" class="btn ghost hidden" data-goto="images" type="button">สร้างรูปภาพ</button>
           <a class="btn ghost hidden" id="heroOpenWebui" href="http://127.0.0.1:3000" target="_blank" rel="noopener">Open WebUI</a>
           <button class="btn ghost" data-open-strata type="button">Strata</button>
-          <button class="btn ghost" data-open-components type="button">คอมโพเนนต์เสริม</button>
+          <button class="btn ghost" data-open-components type="button">คอมโพเนนต์</button>
         </div>
       </article>
 
@@ -396,7 +394,7 @@
         <h2>Missing / Orphan Companions <span id="auxCount" class="badge">0</span> <span class="help-tip" title="Companion (Draft/Vision/PLE/MTP) ที่ยังไม่ถูกจับคู่กับโมเดลหลัก — จับคู่เองได้จากรายการนี้ หรือเปิด/ปิดและเลือกรุ่นได้ใน Companion panel ของการ์ดโมเดล">?</span></h2>
         <span id="auxSupported" class="muted mono small"></span>
       </div>
-      <p class="hint">ไฟล์ Companion ถูกซ่อนจากรายการโมเดลหลัก — Draft (dspark-/draft-/eagle-/mtp-) และ Vision (mmproj) จับคู่กับโมเดลตระกูลเดียวกันโดยอัตโนมัติ; ไฟล์ที่ยังไม่จับคู่จะแสดงที่นี่เพื่อจับคู่แบบ manual</p>
+      <p class="hint">ไฟล์ Companion ถูกซ่อนจากรายการโมเดลหลัก — Draft (dspark-/draft-/eagle-/mtp-/dflash-) และ Vision (mmproj) จับคู่กับโมเดลตระกูลเดียวกันโดยอัตโนมัติ; ไฟล์ที่ยังไม่จับคู่จะแสดงที่นี่เพื่อจับคู่แบบ manual</p>
       <div id="auxList" class="aux-list"><p class="muted">ยังไม่พบไฟล์ Companion ที่ยังไม่จับคู่</p></div>
     </div>
     <div class="panel" id="strataFilesPanel">
@@ -1179,10 +1177,10 @@
     </div>
   </section>
 
-  <!-- ================= SETUP / INSTALLATION ================= -->
+  <!-- ================= COMPONENTS (SETUP / INSTALL) ================= -->
   <section id="tab-setup" class="tab-panel">
-    <div class="bento setup-bento">
-      <article class="panel span-8" id="setupWizardCard">
+    <div class="setup-stack">
+      <article class="panel" id="setupWizardCard">
         <div class="panel-head wrap">
           <div>
             <h2>Setup Wizard <span id="setupWizardBadge" class="badge">—</span></h2>
@@ -1215,58 +1213,98 @@
         </div>
       </article>
 
-      <article class="panel span-4">
-        <div class="panel-head">
-          <h2>ความปลอดภัย</h2>
-          <span id="setupSecurityBadge" class="badge">—</span>
-        </div>
-        <div class="kv"><span>2FA</span><b id="setup2faState">—</b></div>
-        <div class="kv"><span>2FA ตอนติดตั้ง</span><b id="setupRequire2fa">—</b></div>
-        <div class="kv"><span>ผู้ใช้</span><b id="setupUsername" class="mono">—</b></div>
-        <div class="quick">
-          <button class="btn ghost small" type="button" data-goto="settings">ตั้งค่าความปลอดภัย</button>
-        </div>
-      </article>
-
-      <article class="panel span-12">
+      <div class="panel" id="componentsPanel">
         <div class="panel-head wrap">
           <div>
-            <h2>รายการที่ติดตั้ง <span id="installSummaryBadge" class="badge">—</span></h2>
+            <h2>คอมโพเนนต์ <span id="componentsStatusBadge" class="badge">—</span></h2>
+            <p class="muted small">ตรวจสถานะและจัดการทุกคอมโพเนนต์จากแหล่งเดียว — ติดตั้ง / อัปเดต / ลบ ได้ในหน้านี้</p>
           </div>
-          <button id="installRefreshBtn" class="btn ghost small" type="button">Refresh</button>
-        </div>
-        <div class="install-grid">
-          <div class="install-item" data-install="dashboard">
-            <div class="install-item-head"><b>Dashboard</b><span id="installDashboardBadge" class="badge">—</span></div>
-            <small id="installDashboardNote" class="muted">—</small>
-          </div>
-          <div class="install-item" data-install="llama-swap">
-            <div class="install-item-head"><b>llama-swap</b><span id="installLlamaBadge" class="badge">—</span></div>
-            <small id="installLlamaNote" class="muted">—</small>
-          </div>
-          <div class="install-item" data-install="openwebui">
-            <div class="install-item-head"><b>Open WebUI</b><span id="installOpenwebuiBadge" class="badge">—</span></div>
-            <small id="installOpenwebuiNote" class="muted">—</small>
-          </div>
-          <div class="install-item" data-install="comfyui">
-            <div class="install-item-head"><b>ComfyUI</b><span id="installComfyBadge" class="badge">—</span></div>
-            <small id="installComfyNote" class="muted">—</small>
-          </div>
-          <div class="install-item" data-install="openrgb">
-            <div class="install-item-head"><b>OpenRGB</b><span id="installOpenrgbBadge" class="badge">—</span></div>
-            <small id="installOpenrgbNote" class="muted">—</small>
-          </div>
-          <div class="install-item" data-install="strata">
-            <div class="install-item-head"><b>Strata</b><span id="installStrataBadge" class="badge">—</span></div>
-            <small id="installStrataNote" class="muted">—</small>
-          </div>
-          <div class="install-item" data-install="tailscale">
-            <div class="install-item-head"><b>Tailscale</b><span id="installTailscaleBadge" class="badge">—</span></div>
-            <small id="installTailscaleNote" class="muted">—</small>
+          <div class="toolbar">
+            <label class="check"><input id="componentsDryRun" type="checkbox"> dry-run (ไม่ติดตั้งจริง)</label>
+            <button id="componentsCheckUpdatesBtn" class="btn ghost small" type="button">เช็คอัปเดต</button>
+            <button id="componentsRefreshBtn" class="btn ghost small" type="button">รีเช็คสถานะ</button>
           </div>
         </div>
+        <div id="componentsGrid" class="components-grid">
+          <div class="component-card core" data-component="llama_swap">
+            <div class="component-head"><b>llama-swap</b><span class="component-badges"><span id="componentUpdateBadge-llama_swap" class="badge hidden">—</span><span id="componentBadge-llama_swap" class="badge">—</span></span></div>
+            <small id="componentMeta-llama_swap" class="muted">—</small>
+            <div class="component-actions">
+              <button id="componentUpdate-llama_swap" class="btn ghost small hidden" data-component-update="llama_swap" type="button">อัปเดต</button>
+            </div>
+          </div>
+          <div class="component-card" data-component="ollama">
+            <div class="component-head"><b>Ollama</b><span class="component-badges"><span id="componentUpdateBadge-ollama" class="badge hidden">—</span><span id="componentBadge-ollama" class="badge">—</span></span></div>
+            <small id="componentMeta-ollama" class="muted">—</small>
+            <div class="component-actions">
+              <button id="componentInstall-ollama" class="btn small" data-component-install="ollama" type="button">ติดตั้ง</button>
+              <button id="componentUpdate-ollama" class="btn ghost small hidden" data-component-update="ollama" type="button">อัปเดต</button>
+              <button id="componentDelete-ollama" class="btn danger-ghost small hidden" data-component-delete="ollama" type="button">ลบ</button>
+            </div>
+          </div>
+          <div class="component-card" data-component="openwebui">
+            <div class="component-head"><b>Open WebUI</b><span class="component-badges"><span id="componentUpdateBadge-openwebui" class="badge hidden">—</span><span id="componentBadge-openwebui" class="badge">—</span></span></div>
+            <small id="componentMeta-openwebui" class="muted">—</small>
+            <div class="component-actions">
+              <button id="componentInstall-openwebui" class="btn small" data-component-install="openwebui" type="button">ติดตั้ง</button>
+              <button id="componentUpdate-openwebui" class="btn ghost small hidden" data-component-update="openwebui" type="button">อัปเดต</button>
+              <button id="componentDelete-openwebui" class="btn danger-ghost small hidden" data-component-delete="openwebui" type="button">ลบ</button>
+            </div>
+          </div>
+          <div class="component-card" data-component="comfyui">
+            <div class="component-head"><b>ComfyUI</b><span class="component-badges"><span id="componentUpdateBadge-comfyui" class="badge hidden">—</span><span id="componentBadge-comfyui" class="badge">—</span></span></div>
+            <small id="componentMeta-comfyui" class="muted">—</small>
+            <div class="component-actions">
+              <button id="componentInstall-comfyui" class="btn small" data-component-install="comfyui" type="button">ติดตั้ง</button>
+              <button id="componentUpdate-comfyui" class="btn ghost small hidden" data-component-update="comfyui" type="button">อัปเดต</button>
+              <button id="componentDelete-comfyui" class="btn danger-ghost small hidden" data-component-delete="comfyui" type="button">ลบ</button>
+            </div>
+          </div>
+          <div class="component-card" data-component="openrgb">
+            <div class="component-head"><b>OpenRGB</b><span class="component-badges"><span id="componentUpdateBadge-openrgb" class="badge hidden">—</span><span id="componentBadge-openrgb" class="badge">—</span></span></div>
+            <small id="componentMeta-openrgb" class="muted">—</small>
+            <div class="component-actions">
+              <button id="componentInstall-openrgb" class="btn small" data-component-install="openrgb" type="button">ติดตั้ง</button>
+              <button id="componentUpdate-openrgb" class="btn ghost small hidden" data-component-update="openrgb" type="button">อัปเดต</button>
+              <button id="componentDelete-openrgb" class="btn danger-ghost small hidden" data-component-delete="openrgb" type="button">ลบ</button>
+            </div>
+          </div>
+          <div class="component-card" data-component="strata">
+            <div class="component-head"><b>Strata</b><span class="component-badges"><span id="componentUpdateBadge-strata" class="badge hidden">—</span><span id="componentBadge-strata" class="badge">—</span></span></div>
+            <small id="componentMeta-strata" class="muted">—</small>
+            <div class="component-actions">
+              <button id="componentInstall-strata" class="btn small" data-component-install="strata" type="button">ติดตั้ง</button>
+              <button id="componentUpdate-strata" class="btn ghost small hidden" data-component-update="strata" type="button">อัปเดต</button>
+              <button id="componentDelete-strata" class="btn danger-ghost small hidden" data-component-delete="strata" type="button">ลบ</button>
+            </div>
+          </div>
+          <div class="component-card" data-component="tailscale">
+            <div class="component-head"><b>Tailscale</b><span class="component-badges"><span id="componentUpdateBadge-tailscale" class="badge hidden">—</span><span id="componentBadge-tailscale" class="badge">—</span></span></div>
+            <small id="componentMeta-tailscale" class="muted">—</small>
+            <div class="component-actions">
+              <button id="componentInstall-tailscale" class="btn small" data-component-install="tailscale" type="button">ติดตั้ง</button>
+              <button id="componentUpdate-tailscale" class="btn ghost small hidden" data-component-update="tailscale" type="button">อัปเดต</button>
+              <button id="componentDelete-tailscale" class="btn danger-ghost small hidden" data-component-delete="tailscale" type="button">ลบ</button>
+            </div>
+          </div>
+        </div>
+        <div id="componentsJobBox" class="component-job hidden">
+          <div class="component-job-head">
+            <span>งานคอมโพเนนต์: <b id="componentsJobName">—</b></span>
+            <span id="componentsJobStatus" class="badge">—</span>
+            <button id="componentsJobHide" class="btn ghost small" type="button">ซ่อน</button>
+          </div>
+          <pre id="componentsJobLog" class="logbox small"></pre>
+        </div>
+      </div>
 
-        <h3>ตัวเลือกติดตั้ง</h3>
+      <article class="panel" id="installCommandsPanel">
+        <div class="panel-head wrap">
+          <div>
+            <h2>ตัวเลือกติดตั้ง <span class="muted small">· CLI</span></h2>
+            <p class="muted small">component เสริมเป็น optional (ค่าเริ่มต้นปิด) — รัน install.sh ซ้ำด้วย flag ที่ต้องการเพื่อเพิ่มโดยไม่ลบข้อมูลเดิม</p>
+          </div>
+        </div>
         <div class="install-cmds">
           <div class="copyrow">
             <span class="cmd-label">เริ่มติดตั้ง</span>
@@ -1304,9 +1342,6 @@
             <button class="btn ghost small" data-copy="installCmdTailscale" type="button">Copy</button>
           </div>
         </div>
-        <details class="adv">
-          <summary>?</summary>
-        </details>
       </article>
     </div>
   </section>
@@ -1391,90 +1426,14 @@
 
   <!-- ================= SETTINGS ================= -->
   <section id="tab-settings" class="tab-panel">
-    <div class="panel">
-      <div class="panel-head wrap">
-        <div>
-          <h2>ความปลอดภัย <span id="secStatus" class="badge">—</span></h2>
-        </div>
-      </div>
-      <div class="settings-grid">
-        <div>
-          <h3>เปลี่ยนรหัสผ่าน</h3>
-          <label class="field">
-            <span>รหัสผ่านปัจจุบัน</span>
-            <input id="secCurPw" class="input" type="password" autocomplete="current-password">
-          </label>
-          <label class="field">
-            <span>รหัสผ่านใหม่ (อย่างน้อย 8 ตัวอักษร)</span>
-            <input id="secNewPw" class="input" type="password" autocomplete="new-password">
-          </label>
-          <label class="field">
-            <span>ยืนยันรหัสผ่านใหม่</span>
-            <input id="secConfirmPw" class="input" type="password" autocomplete="new-password">
-          </label>
-          <div class="quick">
-            <button id="secChangePwBtn" class="btn" type="button">เปลี่ยนรหัสผ่าน</button>
-          </div>
-          <p class="hint" id="secPwMsg"></p>
-        </div>
-        <div>
-          <h3>Two-Factor Authentication (2FA)</h3>
-          <p class="hint" id="totpState">กำลังตรวจสอบ…</p>
-          <div id="totpOffBox">
-            <label class="field">
-              <span>รหัสผ่านปัจจุบัน (ยืนยันตัวตนก่อนตั้งค่า)</span>
-              <input id="totpSetupPw" class="input" type="password" autocomplete="current-password">
-            </label>
-            <div class="quick">
-              <button id="totpSetupBtn" class="btn" type="button">เริ่มตั้งค่า 2FA</button>
-            </div>
-          </div>
-          <div id="totpSetupBox" class="hidden">
-            <p class="hint">เพิ่มบัญชีในแอป Authenticator ด้วย secret นี้ แล้วกรอกรหัส 6 หลัก:</p>
-            <div class="row2">
-              <label class="field">
-                <span>Secret (manual entry)</span>
-                <input id="totpSecret" class="input mono" type="text" readonly>
-              </label>
-              <label class="field">
-                <span>otpauth URI</span>
-                <input id="totpUri" class="input mono" type="text" readonly>
-              </label>
-            </div>
-            <label class="field">
-              <span>รหัส 6 หลักจากแอป</span>
-              <input id="totpEnableCode" class="input" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
-            </label>
-            <div class="quick">
-              <button id="totpEnableBtn" class="btn" type="button">เปิดใช้ 2FA</button>
-            </div>
-          </div>
-          <div id="totpRecoveryBox" class="hidden">
-            <p class="hint"><b>รหัสกู้คืน — แสดงครั้งเดียว เก็บไว้ที่ปลอดภัย</b> (ใช้แทนแอปตอนเข้าไม่ได้ อันละครั้ง):</p>
-            <textarea id="totpRecoveryCodes" class="input mono" rows="5" readonly></textarea>
-            <div class="quick">
-              <button id="totpRecoveryCopy" class="btn ghost small" type="button">คัดลอกรหัสกู้คืน</button>
-            </div>
-          </div>
-          <div id="totpOnBox" class="hidden">
-            <label class="field">
-              <span>รหัสผ่านปัจจุบัน</span>
-              <input id="totpDisablePw" class="input" type="password" autocomplete="current-password">
-            </label>
-            <label class="field">
-              <span>รหัส 2FA หรือรหัสกู้คืน</span>
-              <input id="totpDisableCode" class="input" type="text" autocomplete="one-time-code">
-            </label>
-            <div class="quick">
-              <button id="totpDisableBtn" class="btn danger" type="button">ปิด 2FA</button>
-              <button id="totpRecoveryRegenBtn" class="btn ghost" type="button">สร้างรหัสกู้คืนใหม่</button>
-            </div>
-          </div>
-          <p class="hint" id="totpMsg"></p>
-        </div>
-      </div>
+    <div class="seg settings-tabs" id="settingsTabs" role="tablist" aria-label="หมวดการตั้งค่า">
+      <button class="seg-btn active" type="button" role="tab" aria-selected="true" data-settings-tab="general">ทั่วไป</button>
+      <button class="seg-btn" type="button" role="tab" aria-selected="false" data-settings-tab="system">ระบบ &amp; อัปเดต</button>
+      <button class="seg-btn" type="button" role="tab" aria-selected="false" data-settings-tab="security">ความปลอดภัย &amp; สำรองข้อมูล</button>
+      <button class="seg-btn" type="button" role="tab" aria-selected="false" data-settings-tab="danger">โซนอันตราย</button>
     </div>
 
+    <div class="settings-pane active" data-settings-pane="general">
     <div class="panel">
       <div class="panel-head wrap">
         <h2>llama-swap server</h2>
@@ -1522,176 +1481,6 @@
       <div class="quick">
         <button id="saveIdle" class="btn" type="button">บันทึก</button>
         <button id="idleUnloadNow" class="btn ghost" type="button">Unload ตอนนี้</button>
-      </div>
-    </div>
-
-    <div class="panel" id="healthPanel">
-      <div class="panel-head wrap">
-        <div>
-          <h2>Health Monitor <span id="healthStatusBadge" class="badge">—</span></h2>
-          <p class="muted small" id="healthMeta">กำลังตรวจสอบสถานะบริการ…</p>
-        </div>
-        <div class="toolbar">
-          <button class="btn ghost small" id="healthRefresh" type="button">Refresh</button>
-        </div>
-      </div>
-      <div class="stats-grid health-stats">
-        <div class="stat"><span>สถานะ</span><b id="healthState" class="mono">—</b></div>
-        <div class="stat"><span>ล้มเหลวต่อเนื่อง</span><b id="healthFailures" class="mono">—</b></div>
-        <div class="stat"><span>ตรวจล่าสุด</span><b id="healthLastCheck" class="mono">—</b></div>
-        <div class="stat"><span>สำเร็จล่าสุด</span><b id="healthLastOk" class="mono">—</b></div>
-        <div class="stat"><span>Latency</span><b id="healthLatency" class="mono">—</b></div>
-        <div class="stat"><span>Restart count</span><b id="healthRestartCount" class="mono">—</b></div>
-        <div class="stat"><span>Restart ล่าสุด</span><b id="healthLastRestart" class="mono">—</b></div>
-        <div class="stat"><span>กำลัง restart</span><b id="healthRestarting" class="mono">—</b></div>
-      </div>
-      <p class="muted small" id="healthLastError">—</p>
-      <div class="row2 health-config">
-        <label class="check"><input id="healthAutoRestart" type="checkbox"> เปิด auto-restart เมื่อล้มเหลวครบเกณฑ์</label>
-        <label class="field">
-          <span>เกณฑ์ล้มเหลว (1-20)</span>
-          <input id="healthFailThreshold" class="input" type="number" min="1" max="20" step="1">
-        </label>
-        <label class="field">
-          <span>ตรวจทุก (วินาที 2-3600)</span>
-          <input id="healthInterval" class="input" type="number" min="2" max="3600" step="1">
-        </label>
-      </div>
-      <div class="quick">
-        <button class="btn" id="healthSaveCfg" type="button">บันทึกการตั้งค่า</button>
-        <button class="btn ghost" id="healthCheckNow" type="button">ตรวจตอนนี้</button>
-        <button class="btn danger-ghost" id="healthRestartBtn" type="button">Restart llama-swap</button>
-      </div>
-      <h3>Incidents</h3>
-      <div id="healthIncidents" class="list-badges"><p class="muted small">ยังไม่มีเหตุการณ์</p></div>
-      <details class="adv" id="healthRawDetails">
-        <summary>Raw JSON</summary>
-        <pre id="healthRawJson" class="logbox small"></pre>
-      </details>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head wrap">
-        <h2>Backup / Restore</h2>
-        <span id="backupStatus" class="badge">—</span>
-      </div>
-      <div class="quick">
-        <button id="backupExport" class="btn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg> Export .json</button>
-        <label class="btn ghost" for="backupImport"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> Import .json</label>
-        <input id="backupImport" type="file" accept="application/json,.json" class="hidden">
-      </div>
-      <p class="hint">ไฟล์สำรองมี API key hash อยู่ — เก็บไว้ในเครื่องที่เชื่อถือได้เท่านั้น</p>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head wrap">
-        <h2>Config Backup / Restore (.zip)</h2>
-        <span id="configBackupStatus" class="badge">—</span>
-      </div>
-      <div class="quick">
-        <button id="configBackupExport" class="btn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg> Backup config .zip</button>
-        <label class="btn ghost" for="configBackupImport"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> Restore config .zip</label>
-        <input id="configBackupImport" type="file" accept="application/zip,.zip" class="hidden">
-      </div>
-      <p class="hint">Restore เขียนทับ presets/model settings/benchmarks — คีย์และ token เดิมไม่เปลี่ยน</p>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head wrap">
-        <h2>Disk &amp; Cache</h2>
-        <span id="diskCacheStatus" class="badge">—</span>
-      </div>
-      <div class="kv"><span>Disk / total</span><b id="diskOverviewTotal" class="mono">—</b></div>
-      <div class="kv"><span>Used / Free</span><b id="diskOverviewUsage" class="mono">—</b></div>
-      <div class="kv"><span>Models on disk</span><b id="diskOverviewModels" class="mono">—</b></div>
-      <div class="kv"><span>State / Images / Configs</span><b id="diskOverviewState" class="mono">—</b></div>
-      <div class="kv"><span>Cache / Temp to clear</span><b id="diskOverviewCache" class="mono">—</b></div>
-      <div class="quick">
-        <button id="diskRefreshBtn" class="btn ghost small" type="button">Refresh</button>
-        <button id="clearCacheBtn" class="btn danger-ghost small" type="button">เคลียร์แคช / ไฟล์ชั่วคราว</button>
-      </div>
-      <p class="hint" id="diskCacheHint"></p>
-    </div>
-
-    <div class="panel" id="componentsPanel">
-      <div class="panel-head wrap">
-        <h2>คอมโพเนนต์เสริม <span id="componentsStatusBadge" class="badge">—</span></h2>
-        <div class="toolbar">
-          <label class="check"><input id="componentsDryRun" type="checkbox"> dry-run (ไม่ติดตั้งจริง)</label>
-          <button id="componentsCheckUpdatesBtn" class="btn ghost small" type="button">เช็คอัปเดต</button>
-          <button id="componentsRefreshBtn" class="btn ghost small" type="button">รีเช็คสถานะ</button>
-        </div>
-      </div>
-      <div id="componentsGrid" class="components-grid">
-        <div class="component-card core" data-component="llama_swap">
-          <div class="component-head"><b>llama-swap</b><span class="component-badges"><span id="componentUpdateBadge-llama_swap" class="badge hidden">—</span><span id="componentBadge-llama_swap" class="badge">—</span></span></div>
-          <small id="componentMeta-llama_swap" class="muted">—</small>
-          <div class="component-actions">
-            <button id="componentUpdate-llama_swap" class="btn ghost small hidden" data-component-update="llama_swap" type="button">อัปเดต</button>
-          </div>
-        </div>
-        <div class="component-card" data-component="ollama">
-          <div class="component-head"><b>Ollama</b><span class="component-badges"><span id="componentUpdateBadge-ollama" class="badge hidden">—</span><span id="componentBadge-ollama" class="badge">—</span></span></div>
-          <small id="componentMeta-ollama" class="muted">—</small>
-          <div class="component-actions">
-            <button id="componentInstall-ollama" class="btn small" data-component-install="ollama" type="button">ติดตั้ง</button>
-            <button id="componentUpdate-ollama" class="btn ghost small hidden" data-component-update="ollama" type="button">อัปเดต</button>
-            <button id="componentDelete-ollama" class="btn danger-ghost small hidden" data-component-delete="ollama" type="button">ลบ</button>
-          </div>
-        </div>
-        <div class="component-card" data-component="openwebui">
-          <div class="component-head"><b>Open WebUI</b><span class="component-badges"><span id="componentUpdateBadge-openwebui" class="badge hidden">—</span><span id="componentBadge-openwebui" class="badge">—</span></span></div>
-          <small id="componentMeta-openwebui" class="muted">—</small>
-          <div class="component-actions">
-            <button id="componentInstall-openwebui" class="btn small" data-component-install="openwebui" type="button">ติดตั้ง</button>
-            <button id="componentUpdate-openwebui" class="btn ghost small hidden" data-component-update="openwebui" type="button">อัปเดต</button>
-            <button id="componentDelete-openwebui" class="btn danger-ghost small hidden" data-component-delete="openwebui" type="button">ลบ</button>
-          </div>
-        </div>
-        <div class="component-card" data-component="comfyui">
-          <div class="component-head"><b>ComfyUI</b><span class="component-badges"><span id="componentUpdateBadge-comfyui" class="badge hidden">—</span><span id="componentBadge-comfyui" class="badge">—</span></span></div>
-          <small id="componentMeta-comfyui" class="muted">—</small>
-          <div class="component-actions">
-            <button id="componentInstall-comfyui" class="btn small" data-component-install="comfyui" type="button">ติดตั้ง</button>
-            <button id="componentUpdate-comfyui" class="btn ghost small hidden" data-component-update="comfyui" type="button">อัปเดต</button>
-            <button id="componentDelete-comfyui" class="btn danger-ghost small hidden" data-component-delete="comfyui" type="button">ลบ</button>
-          </div>
-        </div>
-        <div class="component-card" data-component="openrgb">
-          <div class="component-head"><b>OpenRGB</b><span class="component-badges"><span id="componentUpdateBadge-openrgb" class="badge hidden">—</span><span id="componentBadge-openrgb" class="badge">—</span></span></div>
-          <small id="componentMeta-openrgb" class="muted">—</small>
-          <div class="component-actions">
-            <button id="componentInstall-openrgb" class="btn small" data-component-install="openrgb" type="button">ติดตั้ง</button>
-            <button id="componentUpdate-openrgb" class="btn ghost small hidden" data-component-update="openrgb" type="button">อัปเดต</button>
-            <button id="componentDelete-openrgb" class="btn danger-ghost small hidden" data-component-delete="openrgb" type="button">ลบ</button>
-          </div>
-        </div>
-        <div class="component-card" data-component="strata">
-          <div class="component-head"><b>Strata</b><span class="component-badges"><span id="componentUpdateBadge-strata" class="badge hidden">—</span><span id="componentBadge-strata" class="badge">—</span></span></div>
-          <small id="componentMeta-strata" class="muted">—</small>
-          <div class="component-actions">
-            <button id="componentInstall-strata" class="btn small" data-component-install="strata" type="button">ติดตั้ง</button>
-            <button id="componentUpdate-strata" class="btn ghost small hidden" data-component-update="strata" type="button">อัปเดต</button>
-            <button id="componentDelete-strata" class="btn danger-ghost small hidden" data-component-delete="strata" type="button">ลบ</button>
-          </div>
-        </div>
-        <div class="component-card" data-component="tailscale">
-          <div class="component-head"><b>Tailscale</b><span class="component-badges"><span id="componentUpdateBadge-tailscale" class="badge hidden">—</span><span id="componentBadge-tailscale" class="badge">—</span></span></div>
-          <small id="componentMeta-tailscale" class="muted">—</small>
-          <div class="component-actions">
-            <button id="componentInstall-tailscale" class="btn small" data-component-install="tailscale" type="button">ติดตั้ง</button>
-            <button id="componentUpdate-tailscale" class="btn ghost small hidden" data-component-update="tailscale" type="button">อัปเดต</button>
-            <button id="componentDelete-tailscale" class="btn danger-ghost small hidden" data-component-delete="tailscale" type="button">ลบ</button>
-          </div>
-        </div>
-      </div>
-      <div id="componentsJobBox" class="component-job hidden">
-        <div class="component-job-head">
-          <span>งานคอมโพเนนต์: <b id="componentsJobName">—</b></span>
-          <span id="componentsJobStatus" class="badge">—</span>
-          <button id="componentsJobHide" class="btn ghost small" type="button">ซ่อน</button>
-        </div>
-        <pre id="componentsJobLog" class="logbox small"></pre>
       </div>
     </div>
 
@@ -1814,7 +1603,9 @@
         <button class="btn small" type="button" data-open-components>ติดตั้ง OpenRGB</button>
       </div>
     </div>
+    </div>
 
+    <div class="settings-pane" data-settings-pane="system">
     <div class="panel" id="systemOpsPanel">
       <div class="panel-head wrap">
         <div>
@@ -1865,13 +1656,64 @@
         <button class="btn danger-ghost" id="sysOpsRestartDashboardBtn" type="button">รีสตาร์ตแดชบอร์ด</button>
       </div>
       <p class="hint warn-text hidden" id="sysOpsRestartDashboardStatus" role="status"></p>
-      <h3>Backup tags</h3>
-      <div id="sysOpsBackups" class="list-badges"><p class="muted small">—</p></div>
-      <h3>ประวัติการอัปเดต / Rollback</h3>
-      <div id="sysOpsHistory" class="list-badges"><p class="muted small">—</p></div>
+      <details class="adv" id="sysOpsBackupsDetails">
+        <summary>Backup tags</summary>
+        <div id="sysOpsBackups" class="list-badges"><p class="muted small">—</p></div>
+      </details>
+      <details class="adv" id="sysOpsHistoryDetails">
+        <summary>ประวัติการอัปเดต / Rollback</summary>
+        <div id="sysOpsHistory" class="list-badges"><p class="muted small">—</p></div>
+      </details>
       <details class="adv" id="sysOpsRawDetails">
         <summary>Raw JSON</summary>
         <pre id="sysOpsRawJson" class="logbox small"></pre>
+      </details>
+    </div>
+
+    <div class="panel" id="healthPanel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>Health Monitor <span id="healthStatusBadge" class="badge">—</span></h2>
+          <p class="muted small" id="healthMeta">กำลังตรวจสอบสถานะบริการ…</p>
+        </div>
+        <div class="toolbar">
+          <button class="btn ghost small" id="healthRefresh" type="button">Refresh</button>
+        </div>
+      </div>
+      <div class="stats-grid health-stats">
+        <div class="stat"><span>สถานะ</span><b id="healthState" class="mono">—</b></div>
+        <div class="stat"><span>ล้มเหลวต่อเนื่อง</span><b id="healthFailures" class="mono">—</b></div>
+        <div class="stat"><span>ตรวจล่าสุด</span><b id="healthLastCheck" class="mono">—</b></div>
+        <div class="stat"><span>สำเร็จล่าสุด</span><b id="healthLastOk" class="mono">—</b></div>
+        <div class="stat"><span>Latency</span><b id="healthLatency" class="mono">—</b></div>
+        <div class="stat"><span>Restart count</span><b id="healthRestartCount" class="mono">—</b></div>
+        <div class="stat"><span>Restart ล่าสุด</span><b id="healthLastRestart" class="mono">—</b></div>
+        <div class="stat"><span>กำลัง restart</span><b id="healthRestarting" class="mono">—</b></div>
+      </div>
+      <p class="muted small" id="healthLastError">—</p>
+      <div class="row2 health-config">
+        <label class="check"><input id="healthAutoRestart" type="checkbox"> เปิด auto-restart เมื่อล้มเหลวครบเกณฑ์</label>
+        <label class="field">
+          <span>เกณฑ์ล้มเหลว (1-20)</span>
+          <input id="healthFailThreshold" class="input" type="number" min="1" max="20" step="1">
+        </label>
+        <label class="field">
+          <span>ตรวจทุก (วินาที 2-3600)</span>
+          <input id="healthInterval" class="input" type="number" min="2" max="3600" step="1">
+        </label>
+      </div>
+      <div class="quick">
+        <button class="btn" id="healthSaveCfg" type="button">บันทึกการตั้งค่า</button>
+        <button class="btn ghost" id="healthCheckNow" type="button">ตรวจตอนนี้</button>
+        <button class="btn danger-ghost" id="healthRestartBtn" type="button">Restart llama-swap</button>
+      </div>
+      <details class="adv" id="healthIncidentsDetails">
+        <summary>Incidents</summary>
+        <div id="healthIncidents" class="list-badges"><p class="muted small">ยังไม่มีเหตุการณ์</p></div>
+      </details>
+      <details class="adv" id="healthRawDetails">
+        <summary>Raw JSON</summary>
+        <pre id="healthRawJson" class="logbox small"></pre>
       </details>
     </div>
 
@@ -1895,32 +1737,174 @@
           </div>
         </div>
       </div>
-      <hr class="sep">
-      <div class="reboot-box">
-        <div class="panel-head wrap">
-          <div>
-            <h2>Power — Reboot / Shutdown</h2>
-          </div>
-        </div>
-        <div class="row2">
-          <label class="field">
-            <span>พิมพ์ REBOOT เพื่อยืนยัน</span>
-            <input id="rebootPhrase" class="input mono" type="text" placeholder="REBOOT" autocomplete="off" spellcheck="false">
-          </label>
-          <label class="field">
-            <span>พิมพ์ SHUTDOWN เพื่อยืนยัน</span>
-            <input id="shutdownPhrase" class="input mono" type="text" placeholder="SHUTDOWN" autocomplete="off" spellcheck="false">
-          </label>
-        </div>
-        <label class="check"><input id="rebootConfirm" type="checkbox"> <span>ฉันเข้าใจว่าการรีบูตจะตัดการเชื่อมต่อและหยุดงานที่กำลังทำงานทั้งหมด</span></label>
-        <label class="check"><input id="shutdownConfirm" type="checkbox"> <span>ฉันเข้าใจว่าการปิดเครื่องจะตัดการเชื่อมต่อ และต้องเปิดเครื่องด้วยมือ</span></label>
-        <div class="quick">
-          <button id="rebootBtn" class="btn danger" type="button"><svg class="ic" aria-hidden="true"><use href="#i-reboot"/></svg><span>รีบูตเครื่อง</span></button>
-          <button id="shutdownBtn" class="btn danger-ghost" type="button"><svg class="ic" aria-hidden="true"><use href="#i-shutdown"/></svg><span>ปิดเครื่อง</span></button>
-        </div>
-        <p class="hint" id="rebootMsg"></p>
-        <p class="hint" id="shutdownMsg"></p>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head wrap">
+        <h2>Disk &amp; Cache</h2>
+        <span id="diskCacheStatus" class="badge">—</span>
       </div>
+      <div class="kv"><span>Disk / total</span><b id="diskOverviewTotal" class="mono">—</b></div>
+      <div class="kv"><span>Used / Free</span><b id="diskOverviewUsage" class="mono">—</b></div>
+      <div class="kv"><span>Models on disk</span><b id="diskOverviewModels" class="mono">—</b></div>
+      <div class="kv"><span>State / Images / Configs</span><b id="diskOverviewState" class="mono">—</b></div>
+      <div class="kv"><span>Cache / Temp to clear</span><b id="diskOverviewCache" class="mono">—</b></div>
+      <div class="quick">
+        <button id="diskRefreshBtn" class="btn ghost small" type="button">Refresh</button>
+        <button id="clearCacheBtn" class="btn danger-ghost small" type="button">เคลียร์แคช / ไฟล์ชั่วคราว</button>
+      </div>
+      <p class="hint" id="diskCacheHint"></p>
+    </div>
+    </div>
+
+    <div class="settings-pane" data-settings-pane="security">
+    <div class="panel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>ความปลอดภัย (รหัสผ่าน &amp; 2FA) <span id="secStatus" class="badge">—</span></h2>
+        </div>
+      </div>
+      <div class="settings-grid">
+        <div>
+          <h3>เปลี่ยนรหัสผ่าน</h3>
+          <label class="field">
+            <span>รหัสผ่านปัจจุบัน</span>
+            <input id="secCurPw" class="input" type="password" autocomplete="current-password">
+          </label>
+          <label class="field">
+            <span>รหัสผ่านใหม่ (อย่างน้อย 8 ตัวอักษร)</span>
+            <input id="secNewPw" class="input" type="password" autocomplete="new-password">
+          </label>
+          <label class="field">
+            <span>ยืนยันรหัสผ่านใหม่</span>
+            <input id="secConfirmPw" class="input" type="password" autocomplete="new-password">
+          </label>
+          <div class="quick">
+            <button id="secChangePwBtn" class="btn" type="button">เปลี่ยนรหัสผ่าน</button>
+          </div>
+          <p class="hint" id="secPwMsg"></p>
+        </div>
+        <div>
+          <h3>Two-Factor Authentication (2FA)</h3>
+          <p class="hint" id="totpState">กำลังตรวจสอบ…</p>
+          <div id="totpOffBox">
+            <label class="field">
+              <span>รหัสผ่านปัจจุบัน (ยืนยันตัวตนก่อนตั้งค่า)</span>
+              <input id="totpSetupPw" class="input" type="password" autocomplete="current-password">
+            </label>
+            <div class="quick">
+              <button id="totpSetupBtn" class="btn" type="button">เริ่มตั้งค่า 2FA</button>
+            </div>
+          </div>
+          <div id="totpSetupBox" class="hidden">
+            <p class="hint">เพิ่มบัญชีในแอป Authenticator ด้วย secret นี้ แล้วกรอกรหัส 6 หลัก:</p>
+            <div class="row2">
+              <label class="field">
+                <span>Secret (manual entry)</span>
+                <input id="totpSecret" class="input mono" type="text" readonly>
+              </label>
+              <label class="field">
+                <span>otpauth URI</span>
+                <input id="totpUri" class="input mono" type="text" readonly>
+              </label>
+            </div>
+            <label class="field">
+              <span>รหัส 6 หลักจากแอป</span>
+              <input id="totpEnableCode" class="input" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
+            </label>
+            <div class="quick">
+              <button id="totpEnableBtn" class="btn" type="button">เปิดใช้ 2FA</button>
+            </div>
+          </div>
+          <div id="totpRecoveryBox" class="hidden">
+            <p class="hint"><b>รหัสกู้คืน — แสดงครั้งเดียว เก็บไว้ที่ปลอดภัย</b> (ใช้แทนแอปตอนเข้าไม่ได้ อันละครั้ง):</p>
+            <textarea id="totpRecoveryCodes" class="input mono" rows="5" readonly></textarea>
+            <div class="quick">
+              <button id="totpRecoveryCopy" class="btn ghost small" type="button">คัดลอกรหัสกู้คืน</button>
+            </div>
+          </div>
+          <div id="totpOnBox" class="hidden">
+            <label class="field">
+              <span>รหัสผ่านปัจจุบัน</span>
+              <input id="totpDisablePw" class="input" type="password" autocomplete="current-password">
+            </label>
+            <label class="field">
+              <span>รหัส 2FA หรือรหัสกู้คืน</span>
+              <input id="totpDisableCode" class="input" type="text" autocomplete="one-time-code">
+            </label>
+            <div class="quick">
+              <button id="totpDisableBtn" class="btn danger" type="button">ปิด 2FA</button>
+              <button id="totpRecoveryRegenBtn" class="btn ghost" type="button">สร้างรหัสกู้คืนใหม่</button>
+            </div>
+          </div>
+          <p class="hint" id="totpMsg"></p>
+        </div>
+      </div>
+      <details class="adv" id="securitySessionDetails">
+        <summary>ข้อมูลเซสชัน / Single Admin</summary>
+        <p class="hint">เข้าสู่ระบบด้วยรหัสผ่านเดียวจาก <code>dashboard/.env</code> • Session เป็น HttpOnly Cookie (SameSite=Lax)</p>
+        <pre id="authInfoPre" class="logbox small">Loading…</pre>
+      </details>
+    </div>
+
+    <div class="panel" id="backupPanel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>Backup &amp; Restore <span id="backupStatus" class="badge">—</span> <span id="configBackupStatus" class="badge">—</span></h2>
+          <p class="muted small">.json = ข้อมูลแดชบอร์ดทั้งหมด (มี API key hash) • .zip = config และชื่อคีย์ (ไม่มี token/hash) — Restore เขียนทับ presets/model settings/benchmarks โดยคีย์เดิมไม่เปลี่ยน</p>
+        </div>
+      </div>
+      <div class="settings-grid">
+        <div>
+          <h3>ข้อมูลแดชบอร์ด (.json)</h3>
+          <div class="quick">
+            <button id="backupExport" class="btn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg> Export .json</button>
+            <label class="btn ghost" for="backupImport"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> Import .json</label>
+            <input id="backupImport" type="file" accept="application/json,.json" class="hidden">
+          </div>
+          <p class="hint">สำรอง presets, API keys, ค่าต่อโมเดล, idle และ benchmark เป็นไฟล์ .json</p>
+          <p class="hint">ไฟล์สำรองมี API key hash อยู่ — เก็บไว้ในเครื่องที่เชื่อถือได้เท่านั้น</p>
+        </div>
+        <div>
+          <h3>ไฟล์ config (.zip)</h3>
+          <div class="quick">
+            <button id="configBackupExport" class="btn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg> Backup config .zip</button>
+            <label class="btn ghost" for="configBackupImport"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> Restore config .zip</label>
+            <input id="configBackupImport" type="file" accept="application/zip,.zip" class="hidden">
+          </div>
+          <p class="hint">รวม presets, ชื่อ API key, per-model configs, idle/benchmarks และ gateway switches เป็น .zip เดียว (ไม่มี token/hash)</p>
+          <p class="hint">Restore เขียนทับ presets/model settings/benchmarks — คีย์และ token เดิมไม่เปลี่ยน</p>
+        </div>
+      </div>
+    </div>
+    </div>
+
+    <div class="settings-pane" data-settings-pane="danger">
+    <div class="panel danger-panel" id="rebootShutdownPanel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>Power — Reboot / Shutdown</h2>
+          <p class="muted small">ปิด/รีบูตอย่างปลอดภัย — พิมพ์คำยืนยัน ติ๊กยืนยัน แล้วยืนยันในหน้าต่างอีกครั้ง • ต้องมี sudoers จาก installer</p>
+        </div>
+      </div>
+      <div class="row2">
+        <label class="field">
+          <span>พิมพ์ REBOOT เพื่อยืนยัน</span>
+          <input id="rebootPhrase" class="input mono" type="text" placeholder="REBOOT" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="field">
+          <span>พิมพ์ SHUTDOWN เพื่อยืนยัน</span>
+          <input id="shutdownPhrase" class="input mono" type="text" placeholder="SHUTDOWN" autocomplete="off" spellcheck="false">
+        </label>
+      </div>
+      <label class="check"><input id="rebootConfirm" type="checkbox"> <span>ฉันเข้าใจว่าการรีบูตจะตัดการเชื่อมต่อและหยุดงานที่กำลังทำงานทั้งหมด</span></label>
+      <label class="check"><input id="shutdownConfirm" type="checkbox"> <span>ฉันเข้าใจว่าการปิดเครื่องจะตัดการเชื่อมต่อ และต้องเปิดเครื่องด้วยมือ</span></label>
+      <div class="quick">
+        <button id="rebootBtn" class="btn danger" type="button"><svg class="ic" aria-hidden="true"><use href="#i-reboot"/></svg><span>รีบูตเครื่อง</span></button>
+        <button id="shutdownBtn" class="btn danger-ghost" type="button"><svg class="ic" aria-hidden="true"><use href="#i-shutdown"/></svg><span>ปิดเครื่อง</span></button>
+      </div>
+      <p class="hint" id="rebootMsg"></p>
+      <p class="hint" id="shutdownMsg"></p>
     </div>
 
     <div class="panel danger-panel" id="resetAiPanel">
@@ -1988,24 +1972,6 @@
         <pre id="deleteAiRawJson" class="logbox small"></pre>
       </details>
     </div>
-
-    <div class="panel">
-      <div class="panel-head wrap">
-        <div>
-          <h2>ความปลอดภัย (Single Admin)</h2>
-        </div>
-        <button id="logoutBtn" class="btn danger-ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg> ออกจากระบบ</button>
-      </div>
-      <div class="settings-grid">
-        <div>
-          <h3>รหัสผ่าน</h3>
-          <p class="hint">แก้ <code>DASHBOARD_PASSWORD</code> ใน <code>dashboard/.env</code> แล้วรีสตาร์ต service — session เดิมจะถูกยกเลิกทันที</p>
-          <pre id="authInfoPre" class="logbox small">Loading…</pre>
-        </div>
-        <div>
-          <h3>Session / Cookie</h3>
-        </div>
-      </div>
     </div>
   </section>
 </main>

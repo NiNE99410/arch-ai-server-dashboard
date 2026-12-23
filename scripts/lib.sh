@@ -8,6 +8,8 @@
 # Environment understood by all stages:
 #   DRY_RUN=1            print commands instead of running them
 #   MOCK_GPU_TYPE        NVIDIA | AMD | CPU  (forces GPU vendor, fakes drivers)
+#   GPU_OVERRIDE         NVIDIA | AMD | CPU  (force chosen GPU backend, real drivers)
+#   AMD_BACKEND          vulkan | rocm       (AMD llama.cpp backend, default vulkan)
 #   DASHBOARD_USER       Linux user that owns the stack (default: invoking user)
 #   INSTALL_DIR          repo checkout location
 #   ENV_FILE             dashboard env file (default: <INSTALL_DIR>/dashboard/.env)
@@ -32,6 +34,8 @@ ENV_FILE="${ENV_FILE:-$INSTALL_DIR/dashboard/.env}"
 ENV_EXAMPLE="${ENV_EXAMPLE:-$INSTALL_DIR/dashboard/.env.example}"
 DRY_RUN="${DRY_RUN:-0}"
 MOCK_GPU_TYPE="${MOCK_GPU_TYPE:-}"
+GPU_OVERRIDE="${GPU_OVERRIDE:-}"
+AMD_BACKEND="${AMD_BACKEND:-}"
 SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-0}"
 
 TARGET_USER="${DASHBOARD_USER:-${SUDO_USER:-$(id -un)}}"
@@ -284,15 +288,20 @@ rand_hex() { local n="${1:-32}"; openssl rand -hex "$n"; }
 # ---------------------------------------------------------------------------
 gpu_lspci() { lspci 2>/dev/null | grep -iE 'vga|3d|display' || true; }
 
+# Match AMD/ATI PCI descriptions without false positives from "Corporation".
+gpu_text_is_amd() {
+  printf '%s\n' "$1" | grep -qiE '\[amd/ati\]|advanced micro devices|radeon|(^|[^[:alpha:]])amd([^[:alpha:]]|$)|(^|[^[:alpha:]])ati([^[:alpha:]]|$)'
+}
+
 detect_gpu_vendor() {
-  if [ -n "$MOCK_GPU_TYPE" ]; then
-    printf '%s\n' "${MOCK_GPU_TYPE^^}"
+  local forced="${GPU_OVERRIDE:-${MOCK_GPU_TYPE:-}}"
+  if [ -n "$forced" ]; then
+    printf '%s\n' "${forced^^}"
     return 0
   fi
   local line; line="$(gpu_lspci)"
   if printf '%s' "$line" | grep -qi 'nvidia'; then printf 'NVIDIA\n'
-  elif printf '%s' "$line" | grep -qiE 'amd|ati|radeon'; then printf 'AMD\n'
-  elif printf '%s' "$line" | grep -qi 'intel'; then printf 'INTEL\n'
+  elif gpu_text_is_amd "$line"; then printf 'AMD\n'
   else printf 'CPU\n'; fi
 }
 
@@ -313,6 +322,22 @@ pac_install() {
   done
   [ "${#avail[@]}" -gt 0 ] || return 0
   run pacman -S --needed --noconfirm "${avail[@]}"
+}
+
+# Required on minimal Arch before lspci detection or llama.cpp builds.
+ensure_base_packages() {
+  local -a pkgs=(base-devel cmake git pciutils python curl)
+  if [ "${BASE_PACKAGES_READY:-0}" = "1" ]; then
+    info "base packages already ensured"
+    return 0
+  fi
+  if is_dry; then
+    info "[dry-run] would run: sudo pacman -S --needed --noconfirm ${pkgs[*]}"
+    return 0
+  fi
+  have pacman || die "pacman is required to install base packages"
+  log "ensuring base packages: ${pkgs[*]}"
+  run pacman -S --needed --noconfirm "${pkgs[@]}"
 }
 
 aur_helper() {

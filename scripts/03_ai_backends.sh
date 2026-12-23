@@ -41,13 +41,18 @@ else
 fi
 
 GPU_VENDOR="$(state_get GPU_VENDOR "$(detect_gpu_vendor)")"
+AMD_BACKEND="$(state_get AMD_BACKEND "${AMD_BACKEND:-vulkan}")"
 MODELS_ROOT="$(resolve_models_dir)"
 DASHBOARD_STATE_DIR="$(resolve_dashboard_state)"
 DASHBOARD_LOG_DIR_PATH="$(resolve_dashboard_log_dir)"
 LLAMA_CPP_DIR="$INSTALL_DIR/llama.cpp"
 LLAMA_SWAP_BIN="$INSTALL_DIR/bin/llama-swap"
 
-section "03 · ai backends (gpu=$GPU_VENDOR)"
+if [ "$GPU_VENDOR" = "AMD" ]; then
+  section "03 · ai backends (gpu=$GPU_VENDOR, amd=$AMD_BACKEND)"
+else
+  section "03 · ai backends (gpu=$GPU_VENDOR)"
+fi
 
 # --- models dir -----------------------------------------------------------
 if [ "$UNINSTALL_ANY" != "1" ]; then
@@ -221,7 +226,12 @@ build_llama_cpp() {
   cmake_args+=(-DCMAKE_INSTALL_RPATH=/usr/local/lib:/usr/local/lib64 -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON)
   case "$GPU_VENDOR" in
     NVIDIA) cmake_args+=(-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=native) ;;
-    AMD)    cmake_args+=(-DGGML_HIP=ON) ;;
+    AMD)
+      if [ "$AMD_BACKEND" = "rocm" ]; then
+        cmake_args+=(-DGGML_HIP=ON)
+      else
+        cmake_args+=(-DGGML_VULKAN=ON)
+      fi ;;
     *)      cmake_args+=(-DGGML_NATIVE=ON) ;;
   esac
   run runuser -u "$TARGET_USER" -- bash -lc "cd '$LLAMA_CPP_DIR' && cmake ${cmake_args[*]} && cmake --build build --config Release -j\"\$(nproc)\""

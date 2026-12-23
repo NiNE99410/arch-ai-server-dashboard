@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Stage 01 — system audit / preflight.
 #
-# Read-only: detects hardware + OS state and records the result in
-#   $INSTALL_DIR/.install-state  (GPU_VENDOR, ...)
+# Installs the required base packages if still missing (needed for lspci and
+# later llama.cpp builds), detects hardware + OS state, and records the result in
+#   $INSTALL_DIR/.install-state  (GPU_VENDOR, AMD_BACKEND, ...)
 # so later stages do not have to guess.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
@@ -13,6 +14,7 @@ info "install dir : $INSTALL_DIR"
 info "target user : $TARGET_USER ($TARGET_HOME)"
 info "dry-run     : $DRY_RUN"
 info "mock gpu    : ${MOCK_GPU_TYPE:-<autodetect>}"
+info "gpu override: ${GPU_OVERRIDE:-<auto>}"
 
 # --- OS -------------------------------------------------------------------
 if [ -f /etc/arch-release ]; then
@@ -23,6 +25,10 @@ fi
 info "kernel      : $(uname -r)"
 info "machine     : $(uname -m)"
 command -v pacman >/dev/null 2>&1 || die "pacman not found"
+
+# --- base packages --------------------------------------------------------
+section "base packages"
+ensure_base_packages
 
 # --- boot / bootloader ----------------------------------------------------
 section "boot configuration"
@@ -70,13 +76,23 @@ fi
 
 # --- GPU ------------------------------------------------------------------
 section "gpu detection"
-DETECTED_GPU="${MOCK_GPU_TYPE:-$(lspci | grep -iE 'vga|3d')}"
+DETECTED_GPU="${MOCK_GPU_TYPE:-$(gpu_lspci)}"
 [ -n "$DETECTED_GPU" ] || DETECTED_GPU="none (headless / VM)"
-info "pci     : $DETECTED_GPU"
+printf '%s\n' "$DETECTED_GPU" | while IFS= read -r _gpu_line; do
+  [ -n "$_gpu_line" ] && info "pci     : $_gpu_line"
+done
 GPU_VENDOR="$(detect_gpu_vendor)"
+AMD_BACKEND="${AMD_BACKEND:-vulkan}"
 state_set GPU_VENDOR "$GPU_VENDOR"
 state_set DETECTED_GPU "$DETECTED_GPU"
+state_set AMD_BACKEND "$AMD_BACKEND"
 ok "gpu vendor: $GPU_VENDOR"
+if [ "$GPU_VENDOR" = "AMD" ]; then
+  info "amd backend: $AMD_BACKEND"
+fi
+if [ -n "$GPU_OVERRIDE" ]; then
+  info "gpu selected: $GPU_OVERRIDE (forced/confirmed)"
+fi
 if [ -n "$MOCK_GPU_TYPE" ]; then
   warn "MOCK GPU MODE — nvidia-smi will be faked, drivers are NOT installed"
 fi
@@ -128,6 +144,7 @@ ss -lntp 2>/dev/null | awk 'NR==1 || /:(22|1234|3000|3001|8188|11434) /' || true
 section "preflight summary"
 cat <<EOF
     gpu vendor       : $GPU_VENDOR
+    amd backend      : $AMD_BACKEND
     bootloader       : $BOOTLOADER
     default target   : $DETECTED_TARGET
     install dir      : $INSTALL_DIR

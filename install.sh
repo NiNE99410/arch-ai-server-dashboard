@@ -6,6 +6,8 @@
 #   ./install.sh --dry-run           # show every action, change nothing
 #   ./install.sh --mock-gpu          # VM/GPU-less test: fake nvidia-smi (NVIDIA)
 #   ./install.sh --mock-gpu=AMD      # fake a different vendor
+#   ./install.sh --gpu nvidia        # force GPU backend (nvidia|amd|cpu)
+#   ./install.sh --amd-backend rocm  # AMD backend: vulkan (default) or rocm
 #   ./install.sh --skip-llama-cpp    # reuse an existing llama-server build
 #   ./install.sh --with-ollama       # also install Ollama
 #   ./install.sh --with-openwebui    # also install Open WebUI (docker)
@@ -31,6 +33,7 @@
 #
 # Environment:
 #   MOCK_GPU_TYPE=NVIDIA|AMD|CPU   TAILSCALE_AUTHKEY=tskey-...
+#   GPU_OVERRIDE=NVIDIA|AMD|CPU    AMD_BACKEND=vulkan|rocm
 #   DASHBOARD_USER=youruser        INSTALL_DIR=~/arch-ai-server-dashboard
 #   REPO_URL=git@github.com:NiNE99410/arch-ai-server-dashboard.git
 #   SKIP_LLAMA_CPP=1               COOKIE_SECURE=false
@@ -52,8 +55,11 @@ INSTALL_DIR="${INSTALL_DIR:-${REPO_ROOT:-$HOME/arch-ai-server-dashboard}}"
 INSTALL_LOG="${INSTALL_LOG:-$INSTALL_DIR/install.log}"
 DRY_RUN="${DRY_RUN:-0}"
 MOCK_GPU_TYPE="${MOCK_GPU_TYPE:-}"
+GPU_OVERRIDE="${GPU_OVERRIDE:-}"
+AMD_BACKEND="${AMD_BACKEND:-}"
 SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-0}"
 ASSUME_YES="${ASSUME_YES:-0}"
+BASE_PACKAGES_READY=0
 # Optional components: OFF by default so the installer never forces them.
 # --with-* / --without-* (and INSTALL_* env) preselect items in the interactive
 # chooser; --yes skips the chooser for unattended runs.
@@ -80,6 +86,14 @@ while [ $# -gt 0 ]; do
     --mock-gpu)    MOCK_GPU_TYPE="${MOCK_GPU_TYPE:-NVIDIA}"; SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-1}" ;;
     --mock-gpu=*)  MOCK_GPU_TYPE="${1#*=}"; SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-1}" ;;
     --cpu)         MOCK_GPU_TYPE=CPU; SKIP_LLAMA_CPP="${SKIP_LLAMA_CPP:-1}" ;;
+    --gpu)
+      [ $# -ge 2 ] || { echo "--gpu requires nvidia|amd|cpu" >&2; exit 2; }
+      GPU_OVERRIDE="$2"; shift ;;
+    --gpu=*)       GPU_OVERRIDE="${1#*=}" ;;
+    --amd-backend)
+      [ $# -ge 2 ] || { echo "--amd-backend requires vulkan|rocm" >&2; exit 2; }
+      AMD_BACKEND="$2"; shift ;;
+    --amd-backend=*) AMD_BACKEND="${1#*=}" ;;
     --skip-llama-cpp) SKIP_LLAMA_CPP=1 ;;
     --with-ollama) INSTALL_OLLAMA=1 ;;
     --without-ollama) INSTALL_OLLAMA=0 ;;
@@ -108,6 +122,16 @@ case "${MOCK_GPU_TYPE^^}" in
   *) echo "MOCK_GPU_TYPE must be NVIDIA, AMD, INTEL or CPU" >&2; exit 2 ;;
 esac
 MOCK_GPU_TYPE="${MOCK_GPU_TYPE^^}"
+case "${GPU_OVERRIDE^^}" in
+  ""|NVIDIA|AMD|CPU) ;;
+  *) echo "--gpu must be nvidia, amd or cpu" >&2; exit 2 ;;
+esac
+GPU_OVERRIDE="${GPU_OVERRIDE^^}"
+case "${AMD_BACKEND,,}" in
+  ""|vulkan|rocm) ;;
+  *) echo "--amd-backend / AMD_BACKEND must be vulkan or rocm" >&2; exit 2 ;;
+esac
+AMD_BACKEND="${AMD_BACKEND,,}"
 
 # ---------------------------------------------------------------------------
 # colours / logging
@@ -117,6 +141,21 @@ say()  { printf '%s==>%s %s\n' "$(_c '1;36')" "$(_c 0)" "$*"; }
 note() { printf '    %s\n' "$*"; }
 warn() { printf '%s warn%s %s\n' "$(_c '1;33')" "$(_c 0)" "$*" >&2; }
 die()  { printf '%s fail%s %s\n' "$(_c '1;31')" "$(_c 0)" "$*" >&2; exit 1; }
+
+# Minimal Arch needs these before a repo bootstrap (git) and before lspci GPU
+# detection / llama.cpp compilation. --needed makes repeated runs a no-op.
+install_base_packages_early() {
+  local -a pkgs=(base-devel cmake git pciutils python curl)
+  if [ "$DRY_RUN" = "1" ]; then
+    note "[dry-run] would run: sudo pacman -S --needed --noconfirm ${pkgs[*]}"
+    BASE_PACKAGES_READY=1
+    return 0
+  fi
+  command -v pacman >/dev/null 2>&1 || die "pacman is required to install base packages"
+  say "ensuring base packages: ${pkgs[*]}"
+  "${SUDO[@]}" pacman -S --needed --noconfirm "${pkgs[@]}"
+  BASE_PACKAGES_READY=1
+}
 
 # ---------------------------------------------------------------------------
 # sudo once + keepalive (needed before the chooser so libnewt/whiptail can be installed)
@@ -306,6 +345,11 @@ note "skip llama.cpp: $SKIP_LLAMA_CPP"
 note "optional    : ollama=$INSTALL_OLLAMA openwebui=$INSTALL_OPENWEBUI comfyui=$INSTALL_COMFYUI openrgb=$INSTALL_OPENRGB strata=$INSTALL_STRATA tailscale=$INSTALL_TAILSCALE (strata port $STRATA_PORT_DISPLAY)"
 
 # ---------------------------------------------------------------------------
+# base packages (before git bootstrap, GPU detection, or llama.cpp build)
+# ---------------------------------------------------------------------------
+install_base_packages_early
+
+# ---------------------------------------------------------------------------
 # repo bootstrap (supports `curl ... | bash`)
 # ---------------------------------------------------------------------------
 if [ ! -f "$INSTALL_DIR/scripts/01_preflight.sh" ]; then
@@ -334,6 +378,62 @@ note "target user : $TARGET_USER ($TARGET_HOME)"
 STATE_FILE="${STATE_FILE:-$INSTALL_DIR/.install-state}"
 ENV_FILE="${ENV_FILE:-$INSTALL_DIR/dashboard/.env}"
 
+# Reuse GPU helpers from scripts/lib.sh (now that the repo exists).
+# shellcheck source=scripts/lib.sh
+. "$INSTALL_DIR/scripts/lib.sh"
+
+configure_gpu() {
+  local detected line reply choice vendor
+  detected="$(gpu_lspci)"
+  say "GPU detection"
+  if [ -n "$detected" ]; then
+    while IFS= read -r line; do
+      note "pci: $line"
+    done <<< "$detected"
+  else
+    note "pci: none detected (CPU-only)"
+  fi
+  if [ -n "$GPU_OVERRIDE" ]; then
+    vendor="$GPU_OVERRIDE"
+    note "forced backend : $vendor"
+  else
+    vendor="$(detect_gpu_vendor)"
+    note "detected backend: $vendor"
+  fi
+  if [ -z "$GPU_OVERRIDE" ] && [ "$ASSUME_YES" != "1" ] && [ "$DRY_RUN" != "1" ] && [ -t 0 ]; then
+    read -r -p "Use $vendor backend for drivers/llama.cpp? [Y/n] " reply || reply=""
+    case "$reply" in
+      n|N|no|NO)
+        while true; do
+          read -r -p "Select GPU backend [nvidia/amd/cpu]: " choice || choice="cpu"
+          case "${choice,,}" in
+            nvidia) vendor=NVIDIA; break ;;
+            amd) vendor=AMD; break ;;
+            cpu) vendor=CPU; break ;;
+            *) echo "Please enter nvidia, amd or cpu." >&2 ;;
+          esac
+        done ;;
+    esac
+  fi
+  GPU_OVERRIDE="$vendor"
+  if [ -z "$AMD_BACKEND" ]; then
+    AMD_BACKEND="vulkan"
+    if [ "$vendor" = "AMD" ] && [ "$ASSUME_YES" != "1" ] && [ "$DRY_RUN" != "1" ] && [ -t 0 ]; then
+      note "AMD backend: Vulkan (default) or ROCm"
+      read -r -p "Choose AMD backend [v]ulkan / [r]ocm (default vulkan): " reply || reply=""
+      case "${reply,,}" in
+        r|rocm) AMD_BACKEND="rocm" ;;
+      esac
+    fi
+  fi
+  note "gpu backend    : $GPU_OVERRIDE"
+  if [ "$GPU_OVERRIDE" = "AMD" ]; then
+    note "amd backend    : $AMD_BACKEND"
+  fi
+}
+
+configure_gpu
+
 export_vars=(
   "INSTALL_DIR=$INSTALL_DIR"
   "INSTALL_LOG=$INSTALL_LOG"
@@ -341,6 +441,9 @@ export_vars=(
   "ENV_FILE=$ENV_FILE"
   "DRY_RUN=$DRY_RUN"
   "MOCK_GPU_TYPE=$MOCK_GPU_TYPE"
+  "GPU_OVERRIDE=$GPU_OVERRIDE"
+  "AMD_BACKEND=$AMD_BACKEND"
+  "BASE_PACKAGES_READY=$BASE_PACKAGES_READY"
   "SKIP_LLAMA_CPP=$SKIP_LLAMA_CPP"
   "DASHBOARD_USER=$TARGET_USER"
   "TAILSCALE_AUTHKEY=${TAILSCALE_AUTHKEY:-}"
@@ -384,8 +487,8 @@ print_install_summary() {
   cat <<EOF
 This will:
   Essentials (automatic):
-  1. audit the hardware (read-only)
-  2. install base packages, Python/venv, GPU drivers/CUDA, Docker + AUR helper
+  1. install base packages, then audit the hardware
+  2. install Python/venv, GPU drivers/CUDA (backend: $GPU_OVERRIDE), Docker + AUR helper
   3. build llama.cpp and install llama-swap
   4. enable sshd, disable the desktop (multi-user.target)
   5. install the dashboard as a user service with generated secrets

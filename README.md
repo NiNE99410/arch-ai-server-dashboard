@@ -16,7 +16,7 @@ Tested on Arch Linux (headless) with an RTX 3060 12GB.
 You need Arch Linux, a user in the `wheel` group and about 20 GB of free space (models not included).
 
 ```bash
-git clone https://github.com/NiNE99410/arch-ai-server-dashboard.git ~/arch-ai-server-dashboard
+sudo pacman -S --needed --noconfirm git && git clone https://github.com/NiNE99410/arch-ai-server-dashboard.git ~/arch-ai-server-dashboard
 cd ~/arch-ai-server-dashboard
 ./install.sh
 ```

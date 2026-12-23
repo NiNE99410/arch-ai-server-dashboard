@@ -16,7 +16,7 @@
 ต้องมี Arch Linux, user ในกลุ่ม `wheel` และพื้นที่ว่างประมาณ 20 GB (ไม่รวมโมเดล)
 
 ```bash
-git clone https://github.com/NiNE99410/arch-ai-server-dashboard.git ~/arch-ai-server-dashboard
+sudo pacman -S --needed --noconfirm git && git clone https://github.com/NiNE99410/arch-ai-server-dashboard.git ~/arch-ai-server-dashboard
 cd ~/arch-ai-server-dashboard
 ./install.sh
 ```
