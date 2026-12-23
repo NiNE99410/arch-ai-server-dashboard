@@ -12,7 +12,7 @@
 (function () {
   "use strict";
 
-  var STORAGE_KEY = "lmstudio.lang";
+  var STORAGE_KEY = "arch-local-ai.lang";
   var THAI = /[\u0E00-\u0E7F]/;
   var ATTRS = ["placeholder", "title", "aria-label", "alt"];
 
@@ -130,8 +130,8 @@
       "Updates every 2 seconds • downloads keep running after you close the page",
     "ล้างงานที่จบแล้ว": "Clear finished jobs",
     "ยังไม่มีงานดาวน์โหลด": "No download jobs yet",
-    "ดาวน์โหลดทำงานเบื้องหลังต่อแม้ปิดหน้าเว็บ • รองรับ resume จากไฟล์ .part • LLM วางใน ~/.lmstudio/models/<publisher>/<repo>/ • Checkpoint ลง ComfyUI/models/checkpoints/ • UNET/Text Encoder/VAE/LoRA ลงโฟลเดอร์ของมันเองใน ComfyUI/models/":
-      "Downloads continue in the background after you close the page • resume from .part files • LLMs go to ~/.lmstudio/models/<publisher>/<repo>/ • checkpoints to ComfyUI/models/checkpoints/ • UNET/Text Encoder/VAE/LoRA into their own folders under ComfyUI/models/",
+    "ดาวน์โหลดทำงานเบื้องหลังต่อแม้ปิดหน้าเว็บ • รองรับ resume จากไฟล์ .part • LLM วางใน ~/.local/share/arch-local-ai/models/<publisher>/<repo>/ • Checkpoint ลง ComfyUI/models/checkpoints/ • UNET/Text Encoder/VAE/LoRA ลงโฟลเดอร์ของมันเองใน ComfyUI/models/":
+      "Downloads continue in the background after you close the page • resume from .part files • LLMs go to ~/.local/share/arch-local-ai/models/<publisher>/<repo>/ • checkpoints to ComfyUI/models/checkpoints/ • UNET/Text Encoder/VAE/LoRA into their own folders under ComfyUI/models/",
 
     /* --- terminal --- */
     "ยังไม่เชื่อมต่อ": "Not connected",
@@ -530,8 +530,8 @@
     "2FA ยังไม่ได้เปิด": "2FA is not enabled",
     "API ดาวน์โหลดโมเดลเดิมถูกยกเลิกแล้ว — ใช้ Downloads (Hugging Face/URL) แทน":
       "The legacy model download API was retired — use Downloads (Hugging Face/URL) instead",
-    "API ดาวน์โหลดโมเดลเดิมถูกยกเลิกแล้ว — ใช้ Downloads (Hugging Face/URL) หรือวางไฟล์ .gguf ใน ~/.lmstudio/models แล้วกด Resync":
-      "The legacy model download API was retired — use Downloads (Hugging Face/URL) or place a .gguf in ~/.lmstudio/models and press Resync",
+    "API ดาวน์โหลดโมเดลเดิมถูกยกเลิกแล้ว — ใช้ Downloads (Hugging Face/URL) หรือวางไฟล์ .gguf ใน ~/.local/share/arch-local-ai/models แล้วกด Resync":
+      "The legacy model download API was retired — use Downloads (Hugging Face/URL) or place a .gguf in ~/.local/share/arch-local-ai/models and press Resync",
     "API แชท /api/v1/chat แบบเดิมถูกยกเลิกแล้ว — ใช้ POST /v1/chat/completions (OpenAI-compatible) แทน":
       "The legacy /api/v1/chat endpoint was retired — use POST /v1/chat/completions (OpenAI-compatible) instead",
     "API โมเดลแบบเดิมถูกยกเลิกแล้ว — llama-swap โหลด/unload โมเดลอัตโนมัติผ่าน /v1/chat/completions":
@@ -1211,8 +1211,8 @@
       "Installs via ~/.local/bin/strata (no sudo) — ready in Models right away",
     "วาง URL ไฟล์โมเดล — เลือกชนิดให้ตรงไฟล์": "Paste a model file URL — pick the matching type",
     "อัปเดตอัตโนมัติทุก 2 วินาที": "Updates automatically every 2 seconds",
-    "ทำงานต่อแม้ปิดหน้าเว็บ • รองรับ resume (.part) • LLM → ~/.lmstudio/models/ • รูปภาพ → ComfyUI/models/":
-      "Keeps running after you close the page • resume (.part) • LLM → ~/.lmstudio/models/ • images → ComfyUI/models/",
+    "ทำงานต่อแม้ปิดหน้าเว็บ • รองรับ resume (.part) • LLM → ~/.local/share/arch-local-ai/models/ • รูปภาพ → ComfyUI/models/":
+      "Keeps running after you close the page • resume (.part) • LLM → ~/.local/share/arch-local-ai/models/ • images → ComfyUI/models/",
     "เชลล์ของเครื่องนี้ผ่านเว็บ — ต้องเข้าสู่ระบบ และเปิดได้สูงสุด 3 เซสชัน":
       "A web shell on this machine — sign-in required, up to 3 sessions",
     "เรียก llama-swap (OpenAI-compatible :1234) ผ่านแดชบอร์ดเพื่อวัด token, ความเร็ว, TTFT และเวลาโหลด — นับ usage เมื่อเรียกผ่าน URL ด้านบนเท่านั้น":

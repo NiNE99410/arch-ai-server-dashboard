@@ -52,21 +52,28 @@ else
 fi
 BASE="${BASE%/}"
 
-# Models root: explicit env > dashboard/.env > previous root-install record > default.
-if [ -n "${LLAMA_SWAP_MODELS_ROOT:-}" ]; then
-  MODELS_ROOT="$LLAMA_SWAP_MODELS_ROOT"
+# Models root: explicit env > dashboard/.env (MODELS_DIR, then legacy MODELS_ROOT) > previous record > default.
+EXPLICIT_MODELS_ROOT="${LLAMA_SWAP_MODELS_DIR:-${LLAMA_SWAP_MODELS_ROOT:-${MODELS_DIR:-${MODELS_ROOT:-}}}}"
+if [ -n "$EXPLICIT_MODELS_ROOT" ]; then
+  MODELS_ROOT="$EXPLICIT_MODELS_ROOT"
 else
+  ENV_MODELS_DIR=""
   ENV_MODELS_ROOT=""
   if [ -r "$BASE/dashboard/.env" ]; then
-    ENV_MODELS_ROOT="$(sed -n 's/^[[:space:]]*MODELS_ROOT[[:space:]]*=[[:space:]]*//p' "$BASE/dashboard/.env" \
+    ENV_MODELS_DIR="$(sed -n 's/^[[:space:]]*MODELS_DIR[[:space:]]*=[[:space:]]*//p' "$BASE/dashboard/.env" \
       | tail -1 | tr -d '\r' \
       | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+    if [ -z "$ENV_MODELS_DIR" ]; then
+      ENV_MODELS_ROOT="$(sed -n 's/^[[:space:]]*MODELS_ROOT[[:space:]]*=[[:space:]]*//p' "$BASE/dashboard/.env" \
+        | tail -1 | tr -d '\r' \
+        | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+    fi
   fi
   FILE_MODELS_ROOT=""
   if [ -r /etc/llama-swap/models-root ] && [ -s /etc/llama-swap/models-root ]; then
     FILE_MODELS_ROOT="$(head -n 1 /etc/llama-swap/models-root | tr -d '\r')"
   fi
-  MODELS_ROOT="${ENV_MODELS_ROOT:-${FILE_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}}"
+  MODELS_ROOT="${ENV_MODELS_DIR:-${ENV_MODELS_ROOT:-${FILE_MODELS_ROOT:-$TARGET_HOME/.local/share/arch-local-ai/models}}}"
 fi
 case "$MODELS_ROOT" in
   "~") MODELS_ROOT="$TARGET_HOME" ;;
@@ -329,7 +336,8 @@ fi
 
 echo "== 2) สร้าง config/registry จากไฟล์ GGUF (scan + validate) =="
 LLAMA_SWAP_USER="$TARGET_USER" LLAMA_SWAP_TARGET_HOME="$TARGET_HOME" \
-  LLAMA_SWAP_MODELS_ROOT="$MODELS_ROOT" LLAMA_SWAP_RUNTIME="$RUNTIME" \
+  LLAMA_SWAP_MODELS_DIR="$MODELS_ROOT" LLAMA_SWAP_MODELS_ROOT="$MODELS_ROOT" \
+  LLAMA_SWAP_RUNTIME="$RUNTIME" \
   LLAMA_SWAP_LIB_DIR="$LLAMA_LIB_DIR" \
   STRATA_BIN="$STRATA_BIN" STRATA_LIB_DIR="$STRATA_LIB_DIR" \
   LLAMA_SWAP_CONFIG=/etc/llama-swap/config.yaml \

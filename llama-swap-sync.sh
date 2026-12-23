@@ -68,12 +68,13 @@ env_value_from_dashboard_env() {
 }
 
 # Models root precedence: explicit env > dashboard/.env > root-installer record > default.
+ENV_MODELS_DIR="$(env_value_from_dashboard_env MODELS_DIR | head -1)"
 ENV_MODELS_ROOT="$(env_value_from_dashboard_env MODELS_ROOT | head -1)"
 FILE_MODELS_ROOT=""
 if [ -r /etc/llama-swap/models-root ] && [ -s /etc/llama-swap/models-root ]; then
   FILE_MODELS_ROOT="$(head -n 1 /etc/llama-swap/models-root | tr -d '\r')"
 fi
-MODELS_ROOT="${LLAMA_SWAP_MODELS_ROOT:-${MODELS_ROOT:-${ENV_MODELS_ROOT:-${FILE_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}}}}"
+MODELS_ROOT="${LLAMA_SWAP_MODELS_DIR:-${LLAMA_SWAP_MODELS_ROOT:-${MODELS_DIR:-${MODELS_ROOT:-${ENV_MODELS_DIR:-${ENV_MODELS_ROOT:-${FILE_MODELS_ROOT:-$TARGET_HOME/.local/share/arch-local-ai/models}}}}}}}"
 MODELS_ROOT="$(expand_home_path "$MODELS_ROOT")"
 MODELS_ROOT="${MODELS_ROOT%/}"
 

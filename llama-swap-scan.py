@@ -69,14 +69,20 @@ def _read_env_key(path: str, key: str) -> str:
 
 def _default_models_root() -> str:
     """Resolve models root: explicit env > dashboard/.env > installer record > default."""
-    explicit = os.environ.get("LLAMA_SWAP_MODELS_ROOT") or os.environ.get("MODELS_ROOT")
+    explicit = (
+        os.environ.get("LLAMA_SWAP_MODELS_DIR")
+        or os.environ.get("MODELS_DIR")
+        or os.environ.get("LLAMA_SWAP_MODELS_ROOT")
+        or os.environ.get("MODELS_ROOT")
+    )
     if explicit:
         return os.path.abspath(os.path.expanduser(explicit))
     for base in (_BASE, _SCRIPT_DIR, os.path.dirname(_SCRIPT_DIR)):
         env_file = os.path.join(base, "dashboard", ".env")
-        value = _read_env_key(env_file, "MODELS_ROOT")
-        if value:
-            return os.path.abspath(os.path.expanduser(value))
+        for key in ("MODELS_DIR", "MODELS_ROOT"):
+            value = _read_env_key(env_file, key)
+            if value:
+                return os.path.abspath(os.path.expanduser(value))
     try:
         with open("/etc/llama-swap/models-root", "r", encoding="utf-8") as f:
             value = f.readline().strip()
@@ -91,7 +97,7 @@ def _default_models_root() -> str:
             home = pwd.getpwnam(os.environ["SUDO_USER"]).pw_dir
         except Exception:
             pass
-    return os.path.join(home, ".lmstudio", "models")
+    return os.path.join(home, ".local", "share", "arch-local-ai", "models")
 
 
 DEFAULT_ROOT = _default_models_root()

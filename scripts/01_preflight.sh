@@ -61,12 +61,11 @@ info "cores   : $(nproc)"
 info "ram     : $(awk '/MemTotal/{printf "%.1f GiB\n", $2/1048576}' /proc/meminfo)"
 info "swap    : $(awk '/SwapTotal/{printf "%.1f GiB\n", $2/1048576}' /proc/meminfo)"
 info "root fs : $(df -h / | awk 'NR==2{print $4" free of "$2}')"
-ENV_MODELS_ROOT="$(env_get MODELS_ROOT "$ENV_FILE" 2>/dev/null || true)"
-MODELS_DIR="${MODELS_ROOT:-${ENV_MODELS_ROOT:-$TARGET_HOME/.lmstudio/models}}"
-if [ -d "$MODELS_DIR" ]; then
-  info "models  : $MODELS_DIR ($(du -sh "$MODELS_DIR" 2>/dev/null | cut -f1))"
+MODELS_PATH="$(resolve_models_dir)"
+if [ -d "$MODELS_PATH" ]; then
+  info "models  : $MODELS_PATH ($(du -sh "$MODELS_PATH" 2>/dev/null | cut -f1))"
 else
-  warn "models dir missing (created later): $MODELS_DIR"
+  warn "models dir missing (created later): $MODELS_PATH"
 fi
 
 # --- GPU ------------------------------------------------------------------

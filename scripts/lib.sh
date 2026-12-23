@@ -192,15 +192,23 @@ expand_target_path() {
   esac
 }
 
-# resolve_models_root — explicit env > dashboard/.env > target default.
-resolve_models_root() {
-  local val="${MODELS_ROOT:-}"
+# resolve_models_dir — explicit env > dashboard/.env > target default.
+resolve_models_dir() {
+  local val="${MODELS_DIR:-${MODELS_ROOT:-}}"
+  if [ -z "$val" ]; then
+    val="$(env_get MODELS_DIR "$ENV_FILE" 2>/dev/null || true)"
+  fi
   if [ -z "$val" ]; then
     val="$(env_get MODELS_ROOT "$ENV_FILE" 2>/dev/null || true)"
   fi
-  [ -n "$val" ] || val="$TARGET_HOME/.lmstudio/models"
+  [ -n "$val" ] || val="$TARGET_HOME/.local/share/arch-local-ai/models"
   val="$(expand_target_path "$val")"
   printf '%s\n' "${val%/}"
+}
+
+# Backward-compatible name used by existing installer stages.
+resolve_models_root() {
+  resolve_models_dir
 }
 
 # resolve_dashboard_state — explicit env > dashboard/.env > dashboard/state.

@@ -8,7 +8,7 @@
 # Options:
 #   --yes             required for non-interactive runs (API passes it)
 #   --keep-dashboard  keep the dashboard user service + state/logs
-#   --purge-models    ALSO delete model files (~/.lmstudio/models, ComfyUI models)
+#   --purge-models    ALSO delete model files (~/.local/share/arch-local-ai/models, ComfyUI models)
 #   --purge-comfyui   ALSO delete the ComfyUI application directory
 #   --purge-repo      ALSO delete this repository checkout (last step)
 #
@@ -109,7 +109,7 @@ run_user() {
   fi
 }
 say "stopping user services"
-for u in lmstudio-headless lmstudio-dashboard llama-swap-user ollama-docker-bridge rgb-off; do
+for u in llama-swap-user ollama-docker-bridge rgb-off; do
   run_user "$SYSTEMCTL" --user disable --now "$u.service" >/dev/null 2>&1 || true
 done
 if [ "$KEEP_DASHBOARD" = "1" ]; then
@@ -119,9 +119,7 @@ else
   run_user "$SYSTEMCTL" --user disable --now comfyui.service >/dev/null 2>&1 || true
 fi
 UNIT_DIR="$TARGET_HOME/.config/systemd/user"
-rm -f "$UNIT_DIR/lmstudio-headless.service" \
-      "$UNIT_DIR/lmstudio-dashboard.service" \
-      "$UNIT_DIR/llama-swap-user.service" \
+rm -f "$UNIT_DIR/llama-swap-user.service" \
       "$UNIT_DIR/ollama-docker-bridge.service" \
       "$UNIT_DIR/rgb-off.service" \
       "$UNIT_DIR/comfyui.service" 2>/dev/null || true
@@ -163,7 +161,7 @@ if [ "$KEEP_DASHBOARD" != "1" ]; then
 fi
 if [ "$PURGE_MODELS" = "1" ]; then
   say "purging model files (--purge-models)"
-  rm -rf "$TARGET_HOME/.lmstudio/models" 2>/dev/null || true
+  rm -rf "$TARGET_HOME/.local/share/arch-local-ai/models" 2>/dev/null || true
   rm -rf "$TARGET_HOME/model local ai/ComfyUI/models" 2>/dev/null || true
 fi
 if [ "$PURGE_COMFYUI" = "1" ]; then

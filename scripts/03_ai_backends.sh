@@ -41,7 +41,7 @@ else
 fi
 
 GPU_VENDOR="$(state_get GPU_VENDOR "$(detect_gpu_vendor)")"
-MODELS_ROOT="$(resolve_models_root)"
+MODELS_ROOT="$(resolve_models_dir)"
 DASHBOARD_STATE_DIR="$(resolve_dashboard_state)"
 DASHBOARD_LOG_DIR_PATH="$(resolve_dashboard_log_dir)"
 LLAMA_CPP_DIR="$INSTALL_DIR/llama.cpp"
@@ -322,6 +322,7 @@ if [ "$LLAMA_SWAP_BIN_READY" = "1" ] && [ "$LLAMA_RUNTIME_READY" = "1" ]; then
     [ -n "$LLAMA_SWAP_RUNTIME_SEL" ] || LLAMA_SWAP_RUNTIME_SEL="$LLAMA_CPP_DIR/llama-server"
     LLAMA_SWAP_USER="$TARGET_USER" \
     LLAMA_SWAP_BASE_DIR="$INSTALL_DIR" \
+    LLAMA_SWAP_MODELS_DIR="$MODELS_ROOT" \
     LLAMA_SWAP_MODELS_ROOT="$MODELS_ROOT" \
     LLAMA_SWAP_RUNTIME="$LLAMA_SWAP_RUNTIME_SEL" \
     LLAMA_SWAP_LIB_DIR="${LLAMA_CPP_LIB_DIR:-}" \

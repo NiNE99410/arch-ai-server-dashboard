@@ -2006,7 +2006,7 @@ class SystemOps:
                 "optional: Open WebUI docker container/image, ComfyUI user unit",
             ],
             "keeps": [
-                "model files (~/.lmstudio/models, ComfyUI models) unless --purge-models is passed",
+                "model files (~/.local/share/arch-local-ai/models, ComfyUI models) unless --purge-models is passed",
                 "repository directory unless --purge-repo is passed",
                 "ComfyUI files unless --purge-comfyui is passed",
                 "Open WebUI docker named volume",

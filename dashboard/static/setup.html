@@ -7,11 +7,11 @@
   <script>
     (function () {
       try {
-        var t = localStorage.getItem("lmstudio.theme");
+        var t = localStorage.getItem("arch-local-ai.theme");
         // The "industrial" theme was removed — fall back to the original default.
-        var legacy = { "deepseek": "sky", "deepseek-light": "sky-light" }; if (legacy[t]) { t = legacy[t]; localStorage.setItem("lmstudio.theme", t); } if (["sky", "sky-light", "minimal", "classic"].indexOf(t) < 0) t = "sky";
+        var legacy = { "deepseek": "sky", "deepseek-light": "sky-light" }; if (legacy[t]) { t = legacy[t]; localStorage.setItem("arch-local-ai.theme", t); } if (["sky", "sky-light", "minimal", "classic"].indexOf(t) < 0) t = "sky";
         document.documentElement.setAttribute("data-theme", t);
-        var lang = localStorage.getItem("lmstudio.lang") === "th" ? "th" : "en";
+        var lang = localStorage.getItem("arch-local-ai.lang") === "th" ? "th" : "en";
         document.documentElement.setAttribute("lang", lang);
       } catch (e) {
         document.documentElement.setAttribute("data-theme", "sky");
@@ -503,7 +503,7 @@
     }
   };
   function initialLang() {
-    try { return localStorage.getItem("lmstudio.lang") === "th" ? "th" : "en"; }
+    try { return localStorage.getItem("arch-local-ai.lang") === "th" ? "th" : "en"; }
     catch (e) { return document.documentElement.getAttribute("lang") === "en" ? "en" : "th"; }
   }
   var lang = initialLang();
@@ -611,7 +611,7 @@
   function applyLang(next) {
     lang = next === "en" ? "en" : "th";
     document.documentElement.setAttribute("lang", lang);
-    try { localStorage.setItem("lmstudio.lang", lang); } catch (e) {}
+    try { localStorage.setItem("arch-local-ai.lang", lang); } catch (e) {}
     document.querySelectorAll("[data-i18n]").forEach(function (el) {
       var key = el.getAttribute("data-i18n");
       if (I18N[lang] && typeof I18N[lang][key] === "string") el.textContent = I18N[lang][key];

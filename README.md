@@ -79,7 +79,7 @@
 | Strata (ถ้าเปิด) | 8080 (แยกได้ด้วย `--port`) | `strata serve` (optional) | backend ทางเลือกสำหรับโมเดลที่รองรับ |
 | OpenRGB | — | คำสั่ง `openrgb` (optional) | ควบคุมไฟ RGB |
 
-โมเดล `.gguf` อ่านจาก `~/.lmstudio/models` (และ `~/.lmstudio/hub/models` ถ้ามี) — llama-swap auto-load เมื่อมี request แรก และสลับทีละโมเดลเพื่อคืน VRAM
+โมเดล `.gguf` อ่านจาก `~/.local/share/arch-local-ai/models` (ค่าเริ่มต้นของ `MODELS_DIR`) — llama-swap auto-load เมื่อมี request แรก และสลับทีละโมเดลเพื่อคืน VRAM
 
 ---
 
@@ -272,7 +272,7 @@ chmod 600 dashboard/.env
 | `LLAMA_SWAP_SCAN` | `<base>/llama-swap-scan.py` | ตัวสแกนสำรอง |
 | `LLAMA_SWAP_FLAGS_SMALL` | `-ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 16384 --jinja` | flags โมเดล ≤14B |
 | `LLAMA_SWAP_FLAGS_LARGE` | `... -c 12288 --cache-reuse 256 ...` | flags โมเดล >14B |
-| `MODELS_ROOT` | `~/.lmstudio/models` | ที่เก็บ GGUF (ใช้ทั้งดาวน์โหลดและสแกน) |
+| `MODELS_DIR` | `~/.local/share/arch-local-ai/models` | ที่เก็บ GGUF (ใช้ทั้งดาวน์โหลดและสแกน; `MODELS_ROOT` เป็นชื่อเดิมที่ยังรองรับ) |
 | `MODEL_ROOTS` | *(ว่าง)* | เพิ่ม path คั่นด้วย comma |
 | `OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama (ถ้าใช้) |
 | `COMFYUI_URL` | `http://127.0.0.1:8188` | ComfyUI |
@@ -343,7 +343,7 @@ chmod 600 dashboard/.env
 | 02 | `scripts/02_system_deps.sh` | สแกน GPU ก่อนติดตั้งไดรเวอร์, ติดตั้ง base tools (`openssh`), AUR helper (`yay`/`paru`), ไดรเวอร์ตาม vendor (NVIDIA `nvidia-dkms`+`cuda`+`nvidia-container-toolkit`, AMD `mesa`/`vulkan-radeon`, Intel, CPU), ตรวจ/build DKMS ให้ครบทุก kernel ก่อน `mkinitcpio -P`, userspace ของ GPU รองในเครื่อง hybrid, docker — โหลด nvidia module และ `nvidia-ctk` (ข้ามใน mock) |
 | 03 | `scripts/03_ai_backends.sh` | build llama.cpp (`GGML_CUDA`/`HIP`/CPU), ดาวน์โหลด llama-swap release, รัน `install-llama-swap-root.sh`; Open WebUI + ComfyUI + OpenRGB + Strata + Tailscale เป็น **optional** (ข้ามโดย default เว้นแต่สั่ง `--with-openwebui` / `--with-comfyui` / `--with-openrgb` / `--with-strata` / `--with-tailscale`) รองรับ `COMPONENTS_ONLY=1` และ dry-run |
 | 04 | `scripts/04_network_headless.sh` | เปิด `sshd` (รัน `ssh-keygen -A` สร้าง host keys ที่ยังไม่มีก่อน `sshd -t`); ถ้า `--with-tailscale` จะติดตั้ง/เปิด `tailscaled`, ตั้ง operator เป็น user ของ Dashboard, แล้ว `tailscale up` ด้วย `TAILSCALE_AUTHKEY` (ถ้าไม่ตั้ง key จะข้ามไปล็อกอินในแท็บ Tailscale); ปิด display manager, `set-default multi-user.target` (จำค่าเดิม), เปิดพอร์ต firewalld ถ้ามี |
-| 05 | `scripts/05_dashboard_setup.sh` | สร้าง/รวม `.env` + สุ่ม secrets + auto-fill path keys (`DASHBOARD_REPO_DIR`, `MODELS_ROOT`, `INSTALL_DIR`, `DASHBOARD_LOG_DIR`, `TOTP_ISSUER`), สร้าง state/logs/models dirs, เขียน user unit `arch-ai-dashboard.service`, `enable --now`, ติดตั้ง sudoers (`/etc/sudoers.d/arch-ai-dashboard`) + polkit rule, ตรวจ health |
+| 05 | `scripts/05_dashboard_setup.sh` | สร้าง/รวม `.env` + สุ่ม secrets + auto-fill path keys (`DASHBOARD_REPO_DIR`, `MODELS_DIR`, `INSTALL_DIR`, `DASHBOARD_LOG_DIR`, `TOTP_ISSUER`), สร้าง state/logs/models dirs, เขียน user unit `arch-ai-dashboard.service`, `enable --now`, ติดตั้ง sudoers (`/etc/sudoers.d/arch-ai-dashboard`) + polkit rule, ตรวจ health |
 
 ตัวอย่างรัน stage เดี่ยว:
 
@@ -392,7 +392,7 @@ sudo bash scripts/setup_mock_gpu.sh --remove
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 ```
 
-- ใน VM จะไม่มีโมเดล GGUF — แดชบอร์ดจะขึ้น 0 โมเดล ถ้าต้องการทดสอบ flow ให้คัดลอกไฟล์ `.gguf` ไปที่ `~/.lmstudio/models`
+- ใน VM จะไม่มีโมเดล GGUF — แดชบอร์ดจะขึ้น 0 โมเดล ถ้าต้องการทดสอบ flow ให้คัดลอกไฟล์ `.gguf` ไปที่ `~/.local/share/arch-local-ai/models`
 - ทดสอบแบบไม่แตะ production (state/env ชั่วคราว):
 
 ```bash
@@ -472,8 +472,8 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 - ถ้ามี Strata ภายนอกที่แข็งแรงรันโมเดลนั้นอยู่แล้ว (เช่นพอร์ตที่ตั้งใน config) จะใช้ตัวเดิมต่อโดยไม่ spawn/ไม่หยุด; `/api/unload` ของโมเดล Strata หยุดเฉพาะ Strata ที่ Dashboard เริ่มไว้ (ไม่แตะ llama-swap), `/api/unload-all` หยุด Strata ที่ดูแลพร้อม unload llama-swap, `GET /api/strata/status` ดูสถานะ และ `POST /api/strata/stop` หยุดเฉพาะ Strata ที่ Dashboard ดูแล (Strata ภายนอกไม่ถูกหยุด)
 - แชทใน Dashboard (`POST /api/chat`) และ `POST /v1/chat/completions` ของ gateway จะ route ไป Strata ตาม backend ที่เลือกและเริ่ม Strata อัตโนมัติถ้ายังไม่รัน; การโหลดโมเดลผ่าน llama-swap จะหยุด Strata ที่ Dashboard ดูแลก่อน; เมื่อ Dashboard ปิดตัวจะหยุดเฉพาะ process Strata ลูกที่ดูแล (ไม่แตะ llama-swap หรือ Strata ภายนอก)
 - `GET/POST /api/model-settings` รับ/คืนฟิลด์ `backend` (`llama-swap`|`strata`), `strata_port`, `strata_profile` (ไม่บังคับ) และ `backend_capabilities` (มี `strata_plan`/`strata_profile_resolved`/`strata_profile_error` ฯลฯ) — การเปลี่ยน backend/port/profile อย่างเดียวไม่ resync หรือรีสตาร์ต llama-swap; `POST /api/load` และ error ของ `/api/chat`, `/v1/chat/completions` คืนฟิลด์ profile (`profile_ok`, `profile_error`, `profile_source`, `profile_kind`, `profile_resolved_path`, `profiles_searched`) แบบอ่านง่ายโดยไม่คืน raw plan
-- **สร้าง run config อัตโนมัติ (provisioning)**: เมื่อเลือก backend เป็น Strata โดยไม่มี `strata_profile`/`STRATA_PROFILE` และยังหา run config ไม่พบ ระบบจะค้นหาไฟล์ `.gguf`/`.strata` ในเครื่อง (โฟลเดอร์ `STRATA_MODELS_DIR`, `<STRATA_DATA_DIR>/models`, `$XDG_DATA_HOME/strata/models`, `~/.local/share/strata/models`, `MODELS_ROOT`, `~/.lmstudio/models`, `~/models` รวมถึง path/link_path ใน registry และ basename/`dir_name` จากสูตรที่บันทึก; ข้าม `.strata` companion อย่าง MTP/Vision/Engram/mmproj) แล้วเรียก `<strata> scan <ไฟล์> --output json` (ลอง `--no-pictures --no-draft` ก่อน แล้ว fallback เป็น flag เดิมถ้า Strata เวอร์ชันเก่าปฏิเสธ) ตามเวลา timeout ที่กำหนด — รับเฉพาะ build ที่ `scan` ยืนยันว่า `ok: true`, ไม่มี `problems`, ไม่มีไฟล์ mismatch/`not_pinned`, ไม่ใช่ custom, family/model รองรับ, `can_start: true`, `missing` ไม่มีรายการที่จำเป็น (`optional: true` ที่ขาดได้ เช่น Vision/MTP/Loop แต่ install ถูกสั่งปิดทั้งหมด), ไฟล์ทุกชิ้นของ build อยู่ในโฟลเดอร์เดียวกันและมีไฟล์ candidate อยู่จริง; สำหรับ `qwen4-35b-a3b` ต้องมี `tokenizer.json` ที่ตรง pin ขนาด+SHA-256 ของ Strata (ไฟล์ tokenizer ที่ไม่ตรง pin จะไม่ถูก stage และไฟล์ที่ scan เป็น mismatch/not_pinned จะถูกปฏิเสธ)
-- เมื่อผ่านเกณฑ์จะเตรียมโฟลเดอร์ staging แบบ symlink ใต้ `dashboard/state/strata-provision/` ให้ใช้ชื่อไฟล์ pinned ตามที่ Strata คาดหวัง (เช่น `Qwen4-35B-A3B-Balanced.strata`, `Qwen4-35B-A3B-PLE-Q4.gguf`, `tokenizer/`) โดยไม่คัดลอก/เปลี่ยนชื่อไฟล์ผู้ใช้ แล้วเรียกเฉพาะช่องทางติดตั้งของ Strata: `<strata> install --family <family> --model <model> --gguf-dir <staging> --yes --no-start --output jsonl --vision no --mtp off --loop off` (ไม่ตั้ง `STRATA_NO_ACQUIRE`; ใช้ env `STRATA_*`/`MODELS_ROOT`/XDG เดิมของระบบ และไม่แก้ `STRATA_INSTALL_DIR` ให้ชี้โฟลเดอร์ว่าง) แล้วหา `run_config` ใหม่/เปลี่ยนแปลงที่ถูกต้องจาก JSONL หรือโฟลเดอร์ติดตั้ง — **ไม่ดาวน์โหลดหรือติดตั้งไฟล์ขนาดใหญ่แทนผู้ใช้** เพราะ `--gguf-dir` ทำให้ Strata ไม่ fetch ไฟล์ที่ขาด; ผลลัพธ์ conversion (`main/<build>`) และ staging จะอยู่ใน `dashboard/state/strata-provision/` (ลบโฟลเดอร์นี้ได้เมื่อไม่ใช้โมเดลแล้ว) ถ้าไฟล์ไม่รองรับ/ไม่พบไฟล์จะคืนสถานะ `unsupported`/`missing_files` พร้อมวิธีแก้ โดยไม่เรียก `install`
+- **สร้าง run config อัตโนมัติ (provisioning)**: เมื่อเลือก backend เป็น Strata โดยไม่มี `strata_profile`/`STRATA_PROFILE` และยังหา run config ไม่พบ ระบบจะค้นหาไฟล์ `.gguf`/`.strata` ในเครื่อง (โฟลเดอร์ `STRATA_MODELS_DIR`, `<STRATA_DATA_DIR>/models`, `$XDG_DATA_HOME/strata/models`, `~/.local/share/strata/models`, `MODELS_DIR` (ค่าเริ่มต้น `~/.local/share/arch-local-ai/models`), `~/models` รวมถึง path/link_path ใน registry และ basename/`dir_name` จากสูตรที่บันทึก; ข้าม `.strata` companion อย่าง MTP/Vision/Engram/mmproj) แล้วเรียก `<strata> scan <ไฟล์> --output json` (ลอง `--no-pictures --no-draft` ก่อน แล้ว fallback เป็น flag เดิมถ้า Strata เวอร์ชันเก่าปฏิเสธ) ตามเวลา timeout ที่กำหนด — รับเฉพาะ build ที่ `scan` ยืนยันว่า `ok: true`, ไม่มี `problems`, ไม่มีไฟล์ mismatch/`not_pinned`, ไม่ใช่ custom, family/model รองรับ, `can_start: true`, `missing` ไม่มีรายการที่จำเป็น (`optional: true` ที่ขาดได้ เช่น Vision/MTP/Loop แต่ install ถูกสั่งปิดทั้งหมด), ไฟล์ทุกชิ้นของ build อยู่ในโฟลเดอร์เดียวกันและมีไฟล์ candidate อยู่จริง; สำหรับ `qwen4-35b-a3b` ต้องมี `tokenizer.json` ที่ตรง pin ขนาด+SHA-256 ของ Strata (ไฟล์ tokenizer ที่ไม่ตรง pin จะไม่ถูก stage และไฟล์ที่ scan เป็น mismatch/not_pinned จะถูกปฏิเสธ)
+- เมื่อผ่านเกณฑ์จะเตรียมโฟลเดอร์ staging แบบ symlink ใต้ `dashboard/state/strata-provision/` ให้ใช้ชื่อไฟล์ pinned ตามที่ Strata คาดหวัง (เช่น `Qwen4-35B-A3B-Balanced.strata`, `Qwen4-35B-A3B-PLE-Q4.gguf`, `tokenizer/`) โดยไม่คัดลอก/เปลี่ยนชื่อไฟล์ผู้ใช้ แล้วเรียกเฉพาะช่องทางติดตั้งของ Strata: `<strata> install --family <family> --model <model> --gguf-dir <staging> --yes --no-start --output jsonl --vision no --mtp off --loop off` (ไม่ตั้ง `STRATA_NO_ACQUIRE`; ใช้ env `STRATA_*`/`MODELS_DIR`/XDG เดิมของระบบ และไม่แก้ `STRATA_INSTALL_DIR` ให้ชี้โฟลเดอร์ว่าง) แล้วหา `run_config` ใหม่/เปลี่ยนแปลงที่ถูกต้องจาก JSONL หรือโฟลเดอร์ติดตั้ง — **ไม่ดาวน์โหลดหรือติดตั้งไฟล์ขนาดใหญ่แทนผู้ใช้** เพราะ `--gguf-dir` ทำให้ Strata ไม่ fetch ไฟล์ที่ขาด; ผลลัพธ์ conversion (`main/<build>`) และ staging จะอยู่ใน `dashboard/state/strata-provision/` (ลบโฟลเดอร์นี้ได้เมื่อไม่ใช้โมเดลแล้ว) ถ้าไฟล์ไม่รองรับ/ไม่พบไฟล์จะคืนสถานะ `unsupported`/`missing_files` พร้อมวิธีแก้ โดยไม่เรียก `install`
 - หลังติดตั้งสำเร็จจะบันทึกสูตร `strata_provision` ลงใน model config (`dashboard/state/model-configs/<model>.json`) แบบ relative-only: `{"schema_version":1,"family":"...","model":"...","basename":"...gguf|.strata"}` และเพิ่ม `dir_name`/`run_config` (ชื่อไฟล์ `strata-*.json` เท่านั้น) เพื่อให้เครื่องใหม่/หลัง restart สร้าง run config ซ้ำได้; `_strata_resolve_profile` ใช้ชื่อ `run_config` จากสูตรค้นหาในโฟลเดอร์ติดตั้งต่อได้แม้ชื่อ run config ไม่ตรงกับ tag ของโมเดล
 - `GET /api/model-settings` จะ auto-provision เฉพาะเมื่อมีสูตร `strata_provision` ที่ถูกต้องและยัง resolve profile ไม่ได้ (ถ้าไม่มีสูตรจะคืน `not_needed` โดยไม่ scan/install); `POST /api/model-settings`, `POST /api/load`, การเริ่ม Strata ผ่านแชท และ `GET/POST` ที่เลือก backend Strata จะ auto-provision เมื่อ profile ยัง resolve ไม่ได้ — ถ้า `strata_profile`/`STRATA_PROFILE` ถูกระบุไว้จะข้าม (`skipped`); ถ้ามี Strata ภายนอกที่แข็งแรงรันโมเดลนั้นอยู่แล้วจะใช้ต่อก่อนโดยไม่ provision/ spawn/หยุด
 - ผล provisioning ถูกคืนเป็น `strata_provision` (คีย์คงที่ `ok`, `status`, `error`, `guidance`, `family`, `model`, `basename`, `source_basename`, `setup_ran`, `recipe_saved`, `profile`, `download_gb`) โดยไม่มี raw scan output หรือคีย์ `plan`; สถานะที่ใช้: `not_needed`, `skipped`, `ready`, `missing_files`, `unsupported`, `provisioned`, `error` — หน้าตั้งค่าโมเดลแสดงข้อความ/คำแนะนำใต้ช่อง profile และ toast เมื่อสร้าง run config สำเร็จ
@@ -529,10 +529,10 @@ sudo bash scripts/reset_2fa.sh --user youruser --no-restart
 - **Minimal** (ค่าเริ่มต้น): เทาถ่าน เส้นบาง เงาน้อย ตัวเลข monospace
 - **Classic**: dark teal แบบ bento เดิม
 
-ธีมทั้งสองใช้ markup/ID ชุดเดียวกัน — สลับได้ทันทีจากเมนูมุมขวาบน และจำค่าใน `localStorage` (`lmstudio.theme`) มีผลกับหน้า login/setup ด้วย
+ธีมทั้งสองใช้ markup/ID ชุดเดียวกัน — สลับได้ทันทีจากเมนูมุมขวาบน และจำค่าใน `localStorage` (`arch-local-ai.theme`) มีผลกับหน้า login/setup ด้วย
 
 ### ภาษา (ไทย / อังกฤษ)
-- ปุ่ม `TH`/`EN` บนแถบบน (และหน้า Login) สลับภาษาทันที จำค่าใน `localStorage` (`lmstudio.lang`)
+- ปุ่ม `TH`/`EN` บนแถบบน (และหน้า Login) สลับภาษาทันที จำค่าใน `localStorage` (`arch-local-ai.lang`)
 - **แปลครบทุกหน้า/ทุกแท็บ** รวมข้อความที่ render ภายหลัง (ตาราง, toast, modal, สถานะสด) ผ่าน `dashboard/static/i18n.js` + `MutationObserver` — ต้นฉบับไทยถูกจำไว้ (WeakMap) สลับกลับไทยได้ตรงตามเดิม
 - หน้า Login มีตัวแปลของตัวเอง (โหลดแยก ไม่พึ่ง i18n.js)
 
@@ -967,7 +967,7 @@ arch-ai-server-dashboard/
 ├── llama-swap-sync.sh            # scan + refresh + restart (ติดตั้งเป็น /usr/local/bin/llama-swap-sync)
 ├── llama-swap-config.yaml        # staging config (ก่อนติดตั้ง system service)
 ├── llama-swap-models.json        # staging registry
-├── arch-ai-dashboard.service     # user unit ของ Dashboard (เดิมชื่อ lmstudio-dashboard.service)
+├── arch-ai-dashboard.service     # user unit ของ Dashboard
 ├── comfyui.service               # user unit ของ ComfyUI
 ├── status.sh                     # สรุปสถานะทั้ง stack
 ├── .gitignore                    # กัน secrets/โมเดล/logs ขึ้น git

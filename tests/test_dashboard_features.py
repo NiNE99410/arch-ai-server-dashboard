@@ -2216,5 +2216,129 @@ class FrontendCompanionUiTests(unittest.TestCase):
             self.assertIn(marker, scan_src)
 
 
+class ModelsDirDefaultTests(unittest.TestCase):
+    def test_default_models_dir_is_arch_local_ai_everywhere(self):
+        new_path = "~/.local/share/arch-local-ai/models"
+        retired_name = "lm" + "studio"
+        server_src = (ROOT / "dashboard" / "server.py").read_text()
+        backend_src = (ROOT / "dashboard" / "backend_core.py").read_text()
+        env_example = (ROOT / "dashboard" / ".env.example").read_text()
+        readme = (ROOT / "README.md").read_text()
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text()
+        i18n = (ROOT / "dashboard" / "static" / "i18n.js").read_text()
+        scan_src = (ROOT / "llama-swap-scan.py").read_text()
+        sync_src = (ROOT / "llama-swap-sync.sh").read_text()
+        root_install = (ROOT / "install-llama-swap-root.sh").read_text()
+        install_sh = (ROOT / "install.sh").read_text()
+        lib = (ROOT / "scripts" / "lib.sh").read_text()
+        preflight = (ROOT / "scripts" / "01_preflight.sh").read_text()
+        backends = (ROOT / "scripts" / "03_ai_backends.sh").read_text()
+        dashboard_setup = (ROOT / "scripts" / "05_dashboard_setup.sh").read_text()
+        uninstall = (ROOT / "scripts" / "uninstall_ai_stack.sh").read_text()
+
+        self.assertEqual(SERVER.MODELS_DIR, SERVER.MODELS_ROOT)
+        self.assertIn('env("MODELS_DIR")', server_src)
+        self.assertIn('Path.home() / ".local" / "share" / "arch-local-ai" / "models"', server_src)
+        self.assertIn("MODELS_DIR=", env_example)
+        self.assertNotIn("MODELS_ROOT=", env_example)
+        self.assertIn(
+            'os.path.join(home, ".local", "share", "arch-local-ai", "models")',
+            scan_src,
+        )
+        for text in (backend_src, readme, app, i18n):
+            self.assertIn(new_path, text)
+        for text in (sync_src, root_install, lib, uninstall):
+            self.assertIn("$TARGET_HOME/.local/share/arch-local-ai/models", text)
+        for text in (sync_src, root_install, lib):
+            self.assertIn("MODELS_DIR", text)
+        self.assertIn("MODELS_DIR", install_sh)
+        self.assertIn("env_set MODELS_DIR", dashboard_setup)
+        self.assertIn("resolve_models_dir", preflight)
+        self.assertIn("resolve_models_dir", backends)
+        self.assertIn("resolve_models_dir", lib)
+        for text in (
+            server_src,
+            backend_src,
+            env_example,
+            readme,
+            app,
+            i18n,
+            sync_src,
+            root_install,
+            install_sh,
+            lib,
+            preflight,
+            backends,
+            dashboard_setup,
+            uninstall,
+        ):
+            self.assertNotIn(retired_name, text.lower())
+
+    def test_dashboard_identifiers_use_project_prefix_and_backend_route(self):
+        retired_name = "lm" + "studio"
+        server_src = (ROOT / "dashboard" / "server.py").read_text()
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text()
+        i18n = (ROOT / "dashboard" / "static" / "i18n.js").read_text()
+        index = (ROOT / "dashboard" / "static" / "index.html").read_text()
+        login = (ROOT / "dashboard" / "static" / "login.html").read_text()
+        setup = (ROOT / "dashboard" / "static" / "setup.html").read_text()
+        readme = (ROOT / "README.md").read_text()
+        uninstall = (ROOT / "scripts" / "uninstall_ai_stack.sh").read_text()
+
+        for text in (app, i18n, index, login, setup):
+            self.assertIn("arch-local-ai.", text)
+            self.assertNotIn(retired_name, text.lower())
+        for suffix in ("theme", "lang", "service", "hf.kind", "hf.hidden", "model", "tab"):
+            self.assertIn(f"arch-local-ai.{suffix}", app + index + login + setup + i18n)
+        for text in (readme, uninstall):
+            self.assertNotIn(retired_name, text.lower())
+        self.assertIn("arch-local-ai.theme", readme)
+        self.assertIn("arch-local-ai.lang", readme)
+        self.assertIn('"/api/settings/backend"', server_src)
+        self.assertIn('def handle_settings_backend(self, body)', server_src)
+        self.assertIn('api("/api/settings/backend")', app)
+        self.assertIn('api("/api/settings/backend", {', app)
+        self.assertNotIn("/api/settings/" + retired_name, server_src + app)
+        self.assertIn('env("LLAMA_SWAP_URL", "http://127.0.0.1:1234")', server_src)
+        combined = (server_src + app + uninstall).lower()
+        for legacy_key in (
+            retired_name + "-headless",
+            retired_name + "-dashboard",
+            retired_name + "_url",
+            retired_name + "_config",
+        ):
+            self.assertNotIn(legacy_key, combined)
+
+    def test_backend_settings_handler_rejects_manual_edit_and_allows_resync(self):
+        handler = object.__new__(SERVER.Handler)
+        handler.responses = []
+        handler.send_json = lambda code, obj, extra_headers=None: handler.responses.append(
+            (code, obj, extra_headers or {})
+        )
+        info = {
+            "backend": "llama-swap",
+            "config_path": "/etc/llama-swap/config.yaml",
+            "registry_path": "/etc/llama-swap/models.json",
+        }
+        with mock.patch.object(SERVER, "llama_swap_info", return_value=info):
+            handler.handle_settings_backend({})
+        code, payload, _ = handler.responses[-1]
+        self.assertEqual(code, 400)
+        self.assertFalse(payload["ok"])
+        self.assertTrue(payload["read_only"])
+        self.assertEqual(payload["backend"], "llama-swap")
+        self.assertIn("resync", payload["actions"])
+
+        with mock.patch.object(
+            SERVER, "resync_llama_swap", return_value={"ok": True, "method": "scan"}
+        ) as resync, mock.patch.object(SERVER, "llama_swap_info", return_value=info):
+            handler.handle_settings_backend({"action": "resync"})
+        code, payload, _ = handler.responses[-1]
+        self.assertEqual(code, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["info"], info)
+        resync.assert_called_once_with(reason="dashboard-settings")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

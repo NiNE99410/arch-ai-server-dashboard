@@ -45,8 +45,8 @@ if [ -n "${STRATA_URL:-}" ]; then env_set STRATA_URL "$STRATA_URL"; fi
 # Keep the dashboard, downloader and llama-swap scanner on one models root.
 # Preserve an existing .env value (or explicit env override) across re-runs.
 REPO_DIR_REAL="$(cd "$INSTALL_DIR" && pwd -P)"
-MODELS_ROOT="$(resolve_models_root)"
-env_set MODELS_ROOT "$MODELS_ROOT"
+MODELS_DIR_PATH="$(resolve_models_dir)"
+env_set MODELS_DIR "$MODELS_DIR_PATH"
 # Auto-fill path/identity keys when missing or left empty in .env.
 env_ensure_value DASHBOARD_REPO_DIR "$REPO_DIR_REAL"
 env_ensure_value INSTALL_DIR "$REPO_DIR_REAL"
@@ -73,7 +73,7 @@ fi
 ensure_target_dir /etc/llama-swap 755
 if ! is_dry; then
   printf '%s\n' "$REPO_DIR_REAL" > /etc/llama-swap/install-path
-  printf '%s\n' "$MODELS_ROOT" > /etc/llama-swap/models-root
+  printf '%s\n' "$MODELS_DIR_PATH" > /etc/llama-swap/models-root
   chmod 644 /etc/llama-swap/install-path /etc/llama-swap/models-root
 fi
 
@@ -82,11 +82,11 @@ info "state dir: $STATE_DIR (0700)"
 ensure_target_dir "$STATE_DIR" 700
 ensure_target_dir "$STATE_DIR/backups" 700
 ensure_target_dir "$STATE_DIR/model-configs" 700
-ensure_target_dir "$MODELS_ROOT" 755
+ensure_target_dir "$MODELS_DIR_PATH" 755
 ensure_target_dir "$DASHBOARD_LOG_DIR_VALUE" 750
 info "backups  : $STATE_DIR/backups (0700)"
 info "logs     : $DASHBOARD_LOG_DIR_VALUE (0750)"
-info "models   : $MODELS_ROOT (0755)"
+info "models   : $MODELS_DIR_PATH (0755)"
 info "secrets  : DASHBOARD_SESSION_SECRET, JWT_SECRET generated in $ENV_FILE"
 
 # --- user systemd service -------------------------------------------------

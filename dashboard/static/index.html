@@ -8,10 +8,10 @@
     (function () {
       var root = document.documentElement;
       try {
-        var t = localStorage.getItem("lmstudio.theme");
-        var legacy = { "deepseek": "sky", "deepseek-light": "sky-light" }; if (legacy[t]) { t = legacy[t]; localStorage.setItem("lmstudio.theme", t); } if (["sky", "sky-light", "minimal", "classic"].indexOf(t) < 0) t = "sky";
+        var t = localStorage.getItem("arch-local-ai.theme");
+        var legacy = { "deepseek": "sky", "deepseek-light": "sky-light" }; if (legacy[t]) { t = legacy[t]; localStorage.setItem("arch-local-ai.theme", t); } if (["sky", "sky-light", "minimal", "classic"].indexOf(t) < 0) t = "sky";
         root.setAttribute("data-theme", t);
-        var lang = localStorage.getItem("lmstudio.lang") === "th" ? "th" : "en";
+        var lang = localStorage.getItem("arch-local-ai.lang") === "th" ? "th" : "en";
         root.setAttribute("lang", lang);
         if (lang === "en") {
           // hide the Thai source text until the translator has run

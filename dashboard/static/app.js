@@ -16,7 +16,7 @@
     activeTab: "overview",
     downloadTab: "hf",
     presets: [],
-    service: localStorage.getItem("lmstudio.service") || "comfyui",
+    service: localStorage.getItem("arch-local-ai.service") || "comfyui",
     comfy: { data: null, t: 0 },
     idle: null,
     chat: {
@@ -56,7 +56,7 @@
     },
     terminal: { tabs: [], activeId: null, seq: 0 },
     hf: {
-      kind: localStorage.getItem("lmstudio.hf.kind") === "checkpoint" ? "checkpoint" : "model",
+      kind: localStorage.getItem("arch-local-ai.hf.kind") === "checkpoint" ? "checkpoint" : "model",
       results: [],
       repo: null,
       files: [],
@@ -113,7 +113,7 @@
   // ------------------------------------------------------------------ utils
   function loadHfHidden() {
     try {
-      const arr = JSON.parse(localStorage.getItem("lmstudio.hf.hidden") || "[]");
+      const arr = JSON.parse(localStorage.getItem("arch-local-ai.hf.hidden") || "[]");
       return new Set(Array.isArray(arr) ? arr : []);
     } catch {
       return new Set();
@@ -277,7 +277,7 @@
     const theme = THEME_LABELS[wanted] ? wanted : DEFAULT_THEME;
     document.documentElement.setAttribute("data-theme", theme);
     if (persist) {
-      try { localStorage.setItem("lmstudio.theme", theme); } catch {}
+      try { localStorage.setItem("arch-local-ai.theme", theme); } catch {}
     }
     const label = $("themeLabel");
     if (label) label.textContent = THEME_LABELS[theme];
@@ -407,7 +407,7 @@
   function setDownloadTab(name) {
     const tab = name === "strata" || name === "url" ? name : "hf";
     state.downloadTab = tab;
-    try { localStorage.setItem("lmstudio.downloads.tab", tab); } catch {}
+    try { localStorage.setItem("arch-local-ai.downloads.tab", tab); } catch {}
     document.querySelectorAll("#downloadTabs .seg-btn").forEach((b) => {
       const on = b.dataset.dlTab === tab;
       b.classList.toggle("active", on);
@@ -444,7 +444,7 @@
     document.querySelectorAll(".tab-panel").forEach((p) => {
       p.classList.toggle("active", p.id === `tab-${name}`);
     });
-    try { localStorage.setItem("lmstudio.tab", name); } catch {}
+    try { localStorage.setItem("arch-local-ai.tab", name); } catch {}
     syncTabHash(name);
     if (name === "overview") { refreshStatus(); pollLiveFromUsage(); loadPower(); }
     if (name === "models" || name === "chat") refreshModels();
@@ -1152,7 +1152,7 @@
       const secs = res.elapsed_seconds ?? res.load_time_seconds;
       const portBits = res.backend === "strata" && res.port != null ? ` · Strata port ${res.port}` : "";
       toast(`โหลด ${p.model} แล้ว${secs != null ? ` · ${Number(secs).toFixed(1)} s` : ""}${portBits}`);
-      try { localStorage.setItem("lmstudio.model", p.model); } catch {}
+      try { localStorage.setItem("arch-local-ai.model", p.model); } catch {}
       state.signatures.loaded = "";
       await Promise.all([refreshStatus(), refreshModels()]);
       setChatModelValue(p.model);
@@ -3977,7 +3977,7 @@
       toast(msg, false);
       state.signatures.loaded = "";
       await Promise.all([refreshModels(), refreshStatus()]);
-      try { localStorage.setItem("lmstudio.model", model); } catch {}
+      try { localStorage.setItem("arch-local-ai.model", model); } catch {}
       closeLoadModal();
     } catch (e) {
       const body = e && e.body && typeof e.body === "object" ? e.body : {};
@@ -4860,8 +4860,8 @@
   }
 
   // ------------------------------------------------------------------ chat history + attachments
-  const CHAT_HISTORY_KEY = "lmstudio.chat.history";
-  const CHAT_CURRENT_KEY = "lmstudio.chat.current";
+  const CHAT_HISTORY_KEY = "arch-local-ai.chat.history";
+  const CHAT_CURRENT_KEY = "arch-local-ai.chat.current";
   const CHAT_MAX_SESSIONS = 30;
   const CHAT_MAX_TEXT_BYTES = 200 * 1024;
   const CHAT_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -5282,7 +5282,7 @@
   function applyOpenWebuiVisibility() {
     const chk = $("hideOpenWebuiChk");
     let hide = false;
-    try { hide = localStorage.getItem("lmstudio.hideOpenwebui") === "1"; } catch {}
+    try { hide = localStorage.getItem("arch-local-ai.hideOpenwebui") === "1"; } catch {}
     if (chk) chk.checked = hide;
     // Never assume "installed" before the real /api/components/status response
     // arrives: uninstalled optional components must not flash on page load.
@@ -5311,13 +5311,13 @@
       btn.title = collapsed ? "แสดงแผง Playground" : "ซ่อนแผง Playground";
     }
     if (persist) {
-      try { localStorage.setItem("lmstudio.chatSideCollapsed", collapsed ? "1" : "0"); } catch {}
+      try { localStorage.setItem("arch-local-ai.chatSideCollapsed", collapsed ? "1" : "0"); } catch {}
     }
   }
 
   function initChatSideToggle() {
     let stored = null;
-    try { stored = localStorage.getItem("lmstudio.chatSideCollapsed"); } catch {}
+    try { stored = localStorage.getItem("arch-local-ai.chatSideCollapsed"); } catch {}
     const collapsed = stored !== null
       ? stored === "1"
       : window.matchMedia("(max-width: 1100px)").matches;
@@ -6553,7 +6553,7 @@
 
   function setHfKind(kind) {
     state.hf.kind = kind === "checkpoint" ? "checkpoint" : "model";
-    try { localStorage.setItem("lmstudio.hf.kind", state.hf.kind); } catch {}
+    try { localStorage.setItem("arch-local-ai.hf.kind", state.hf.kind); } catch {}
     document.querySelectorAll("#hfKind .seg-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.kind === state.hf.kind);
     });
@@ -6767,7 +6767,7 @@
     text_encoder: "ComfyUI/models/text_encoders",
     vae: "ComfyUI/models/vae",
     lora: "ComfyUI/models/loras",
-    model: "~/.lmstudio/models",
+    model: "~/.local/share/arch-local-ai/models",
   };
 
   async function downloadHf(repo, file, kind) {
@@ -6779,7 +6779,7 @@
         body: JSON.stringify({ repo, file, kind: k }),
       });
       const job = res.job || {};
-      const dest = HF_DEST_LABELS[k] || "~/.lmstudio/models";
+      const dest = HF_DEST_LABELS[k] || "~/.local/share/arch-local-ai/models";
       const partsBit = job.part_count > 1 ? ` (${job.part_count} ส่วน)` : "";
       toast(`เริ่มดาวน์โหลด ${file.split("/").pop()}${partsBit} → ${dest}`);
       if (job.job_id) {
@@ -7051,7 +7051,7 @@
   }
 
   function saveHfHidden() {
-    try { localStorage.setItem("lmstudio.hf.hidden", JSON.stringify([...state.hf.hidden])); } catch {}
+    try { localStorage.setItem("arch-local-ai.hf.hidden", JSON.stringify([...state.hf.hidden])); } catch {}
   }
 
   function hideHfJob(id) {
@@ -8193,7 +8193,7 @@
 
   async function loadLmSettings() {
     try {
-      const res = await api("/api/settings/lmstudio");
+      const res = await api("/api/settings/backend");
       const info = res.info || res.config || res || {};
       $("lmRawConfig").value = JSON.stringify(info, null, 2);
       const ver = info.version?.version || "?";
@@ -8210,7 +8210,7 @@
     if (btn) btn.disabled = true;
     toast("กำลังสแกน GGUF และอัปเดต config/registry ของ llama-swap…");
     try {
-      const res = await api("/api/settings/lmstudio", {
+      const res = await api("/api/settings/backend", {
         method: "POST",
         body: JSON.stringify({ action: "resync" }),
       });
@@ -8577,7 +8577,7 @@
         seg.classList.remove("hidden");
         if (!avail.includes(state.service)) {
           state.service = avail[0];
-          try { localStorage.setItem("lmstudio.service", state.service); } catch {}
+          try { localStorage.setItem("arch-local-ai.service", state.service); } catch {}
           state.signatures.service = "";
           renderService();
         } else if (loaded) {
@@ -11335,7 +11335,7 @@
     if (!btn || !body) return;
     let collapsed = false;
     try {
-      const saved = localStorage.getItem("lmstudio.power.collapsed");
+      const saved = localStorage.getItem("arch-local-ai.power.collapsed");
       collapsed = saved === null
         ? !!(window.matchMedia && window.matchMedia("(max-width: 820px)").matches)
         : saved === "1";
@@ -11349,7 +11349,7 @@
     apply();
     btn.addEventListener("click", () => {
       collapsed = !collapsed;
-      try { localStorage.setItem("lmstudio.power.collapsed", collapsed ? "1" : "0"); } catch {}
+      try { localStorage.setItem("arch-local-ai.power.collapsed", collapsed ? "1" : "0"); } catch {}
       apply();
       if (!collapsed) requestAnimationFrame(() => { drawPowerChart(); });
     });
@@ -11725,7 +11725,7 @@
     $("chatCopyCurl").addEventListener("click", chatCurl);
     $("chatHistoryClear")?.addEventListener("click", clearChatHistory);
     $("hideOpenWebuiChk")?.addEventListener("change", () => {
-      try { localStorage.setItem("lmstudio.hideOpenwebui", $("hideOpenWebuiChk").checked ? "1" : "0"); } catch {}
+      try { localStorage.setItem("arch-local-ai.hideOpenwebui", $("hideOpenWebuiChk").checked ? "1" : "0"); } catch {}
       applyOpenWebuiVisibility();
     });
     $("chatAttachTextBtn")?.addEventListener("click", () => $("chatTextFiles")?.click());
@@ -12010,7 +12010,7 @@
     document.querySelectorAll("#serviceSwitch .seg-btn").forEach((b) => {
       b.addEventListener("click", () => {
         state.service = b.dataset.service || "comfyui";
-        try { localStorage.setItem("lmstudio.service", state.service); } catch {}
+        try { localStorage.setItem("arch-local-ai.service", state.service); } catch {}
         state.signatures.service = "";
         renderService();
       });
@@ -12051,13 +12051,13 @@
     }
     setHfKind(state.hf.kind);
     try {
-      const savedDlTab = localStorage.getItem("lmstudio.downloads.tab");
+      const savedDlTab = localStorage.getItem("arch-local-ai.downloads.tab");
       if (savedDlTab) state.downloadTab = savedDlTab;
     } catch {}
     setDownloadTab(state.downloadTab);
     initChatHistory();
     let savedTab = null;
-    try { savedTab = localStorage.getItem("lmstudio.tab"); } catch {}
+    try { savedTab = localStorage.getItem("arch-local-ai.tab"); } catch {}
     const initial = tabFromHash() || (TAB_NAMES.includes(savedTab) ? savedTab : "overview");
     try { history.replaceState(null, "", `#${initial}`); } catch {}
     setTab(initial);

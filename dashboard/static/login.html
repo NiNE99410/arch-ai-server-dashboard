@@ -7,11 +7,11 @@
   <script>
     (function () {
       try {
-        var t = localStorage.getItem("lmstudio.theme");
+        var t = localStorage.getItem("arch-local-ai.theme");
         // The "industrial" theme was removed — fall back to the original default.
-        var legacy = { "deepseek": "sky", "deepseek-light": "sky-light" }; if (legacy[t]) { t = legacy[t]; localStorage.setItem("lmstudio.theme", t); } if (["sky", "sky-light", "minimal", "classic"].indexOf(t) < 0) t = "sky";
+        var legacy = { "deepseek": "sky", "deepseek-light": "sky-light" }; if (legacy[t]) { t = legacy[t]; localStorage.setItem("arch-local-ai.theme", t); } if (["sky", "sky-light", "minimal", "classic"].indexOf(t) < 0) t = "sky";
         document.documentElement.setAttribute("data-theme", t);
-        var lang = localStorage.getItem("lmstudio.lang") === "th" ? "th" : "en";
+        var lang = localStorage.getItem("arch-local-ai.lang") === "th" ? "th" : "en";
         document.documentElement.setAttribute("lang", lang);
       } catch (e) {
         document.documentElement.setAttribute("data-theme", "sky");
@@ -177,7 +177,7 @@
       langBtn.setAttribute("aria-label", t("langBtn"));
     }
     document.title = t("doc.title");
-    try { localStorage.setItem("lmstudio.lang", code); } catch {}
+    try { localStorage.setItem("arch-local-ai.lang", code); } catch {}
     applyRememberDays();
     const submitBtn = document.getElementById("loginSubmit");
     if (submitBtn) submitBtn.textContent = totpNeeded ? t("login.verify") : t("login.submit");
