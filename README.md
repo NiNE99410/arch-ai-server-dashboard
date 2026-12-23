@@ -6,7 +6,7 @@
 - **Dashboard** (Python ล้วน ไม่มี dependency) สำหรับจัดการโมเดล, แชท, telemetry, API key/usage, รูปภาพ (ComfyUI), log, terminal — รันเป็น user service `arch-ai-dashboard.service`
 - **Open WebUI** (Docker) สำหรับแชททั่วไป ต่อ llama-swap ตัวเดียวกัน (optional)
 - **คอมโพเนนต์เสริมแบบเลือกติดตั้ง**: Open WebUI, ComfyUI, OpenRGB, **Strata** (backend ทางเลือกสำหรับโมเดลบางสถาปัตยกรรม ใช้พอร์ตแยกค่าเริ่มต้น `8080`) และ **Tailscale** (เครือข่ายส่วนตัว ล็อกอินผ่านแท็บ Tailscale ใน Dashboard ได้) — ดู `--with-*` และแผง Components ใน Dashboard
-- ระบบล็อกอิน **admin คนเดียว + TOTP 2FA + recovery codes** ตั้งแต่ติดตั้งครั้งแรก
+- ระบบล็อกอิน **admin คนเดียว + TOTP 2FA (ไม่บังคับ) + recovery codes** — เปิดใช้ 2FA ตอนติดตั้งหรือภายหลังก็ได้
 - **ตัวติดตั้งคำสั่งเดียว** (`install.sh`) ที่สแกนฮาร์ดแวร์ ติดตั้งไดรเวอร์/แพ็กเกจ แล้วเปิดใช้ได้ทันที
 
 > 🧪 **Experimental — AI-assisted project**
@@ -156,7 +156,7 @@ COMFYUI_DIR=                  # default: ~/model local ai/ComfyUI
 
 ### หลังติดตั้ง
 
-- เปิด `http://<IP>:3001/setup` สร้าง admin + 2FA (ดูข้อ 4)
+- เปิด `http://<IP>:3001/setup` สร้าง admin และเลือกเปิด 2FA ได้ตามต้องการ (ดูข้อ 4)
 - ถ้าเป็นเครื่องที่มีจอ: เครื่องจะบูตเข้า `multi-user.target` (ไม่มี desktop) — เปิด desktop ชั่วคราวได้ด้วย
   `sudo systemctl start graphical.target` และกลับ headless ด้วย `sudo systemctl isolate multi-user.target`
 - เปลี่ยนกลับเป็นบูต graphical ถาวร: `sudo systemctl set-default graphical.target`
@@ -204,18 +204,18 @@ REPO_URL=https://<token>@github.com/NiNE99410/arch-ai-server-dashboard.git \
 
 1. เปิด `http://<IP>:3001/setup`
 2. ตั้ง **username** (default `admin`) และ **รหัสผ่าน ≥ 10 ตัวอักษร**
-3. ระบบสร้าง TOTP secret + **QR Code** (สร้างฝั่ง server ด้วย `qrencode`)
-4. สแกนด้วย Google Authenticator / Aegis / 1Password แล้วกรอกรหัส 6 หลัก
-   - เลือกได้ว่าจะ **เปิดใช้ 2FA หลังยืนยันรหัส** หรือไม่ (ช่องทำเครื่องหมายใต้รหัส) — ถ้า `SETUP_REQUIRE_2FA=true` จะบังคับเปิด
-5. ระบบแสดง **recovery codes 10 ชุด** (ใช้ได้ครั้งละ 1 ครั้ง) — บันทึกทันที จะไม่แสดงซ้ำ
+3. **2FA เป็นตัวเลือก ไม่บังคับ** (ค่าเริ่มต้น):
+   - **ไม่ติ๊ก** ช่อง “เปิดใช้ Two-Factor (2FA) ตอนนี้ (ไม่บังคับ)” → สร้างบัญชีและเข้าแดชบอร์ดได้ทันที (เปิด 2FA ภายหลังที่ **ตั้งค่า → ความปลอดภัย**)
+   - **ติ๊ก** ช่องนี้ → ระบบสร้าง TOTP secret + **QR Code** (สร้างฝั่ง server ด้วย `qrencode`) ให้สแกนด้วย Google Authenticator / Aegis / 1Password แล้วกรอกรหัส 6 หลัก
+4. เมื่อเปิดใช้ 2FA ระบบแสดง **recovery codes 10 ชุด** (ใช้ได้ครั้งละ 1 ครั้ง) — บันทึกทันที จะไม่แสดงซ้ำ
 
 รายละเอียด:
 
 - บัญชีถูกเก็บที่ `dashboard/state/admin.json` (โหมด `0600`) เป็น **PBKDF2-SHA256 hash 210,000 รอบ** — ไม่มี plaintext บนดิสก์
 - TOTP เก็บที่ `dashboard/state/totp.json` (โหมด `0600`) แยกจากรหัสผ่าน
 - ถ้าตั้งค่า 2FA ค้างกลางทาง ให้กลับมาที่ `/setup` แล้วใส่รหัสผ่านเพื่อขอ QR ใหม่
-- บังคับเปิด 2FA ด้วย `SETUP_REQUIRE_2FA=true` (ค่าเริ่มต้น) — ปิดได้ถ้าจำเป็น
-- หลังสร้างบัญชีแล้ว `/setup` จะปิดตัวเองและพาไป `/login`
+- ค่าเริ่มต้น `SETUP_REQUIRE_2FA=false` (2FA เป็นตัวเลือก) — ตั้งเป็น `true` หากต้องการบังคับเปิด 2FA ตอน setup
+- หลังสร้างบัญชีแล้ว `/setup` จะปิดตัวเองและพาไป `/login` (หรือเข้าแดชบอร์ดทันทีเมื่อไม่ได้เปิด 2FA)
 - หน้า **ตั้งค่า → ความปลอดภัย** มีปุ่ม **สร้างรหัสกู้คืนใหม่** (ต้องยืนยันรหัสผ่าน + รหัส 2FA/กู้คืน) และ **ออกจากระบบ** มีทั้งในแถบด้านข้างและแถบด้านบน
 
 ### Login
@@ -262,7 +262,7 @@ chmod 600 dashboard/.env
 | `TOTP_WINDOW` | `300` | หน้าต่างนับของ TOTP |
 | `TOTP_BLOCK` | `900` | เวลาบล็อก TOTP (วินาที) |
 | `TOTP_ISSUER` | `Arch Local AI Dashboard` | ชื่อที่แสดงในแอป Authenticator |
-| `SETUP_REQUIRE_2FA` | `true` | บังคับผูก 2FA ตอน setup |
+| `SETUP_REQUIRE_2FA` | `false` | บังคับผูก 2FA ตอน setup (ค่าเริ่มต้น: ไม่บังคับ) |
 | `LLAMA_SWAP_URL` | `http://127.0.0.1:1234` | ที่อยู่ llama-swap |
 | `LLAMA_SWAP_BASE` | *(auto: repo root)* | โฟลเดอร์โปรเจกต์ (เดาจากตำแหน่ง `dashboard/server.py`) |
 | `LLAMA_SWAP_RUNTIME` | `<base>/llama.cpp/llama-server` | path runtime |

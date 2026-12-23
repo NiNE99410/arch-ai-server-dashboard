@@ -9460,34 +9460,64 @@
         api("/api/settings/2fa").catch(() => ({ ok: false, enabled: false })),
       ]);
       const required = !!s.required;
+      const require2fa = !!s.require_2fa;
+      const canSkip2fa = s.can_skip !== false;
       const wizardCard = $("setupWizardCard");
       if (wizardCard) wizardCard.classList.toggle("hidden", !required);
       const step = s.step || (required ? "account" : "done");
       const accountDone = !s.first_run;
-      const totpDone = step === "done";
-      const totpActive = !!t.enabled || totpDone;
+      const setupDone = step === "done";
+      const pending2fa = step === "totp";
+      const totpEnabled = !!t.enabled;
+      const totpChoiceMade = totpEnabled || setupDone;
 
       setBadge($("setupWizardBadge"), required ? "ยังตั้งค่าไม่ครบ" : "ตั้งค่าครบแล้ว", required ? "warn" : "up");
       setBadge($("setupAccountBadge"), accountDone ? "เสร็จ" : "ต้องทำ", accountDone ? "up" : "warn");
       const acc = $("setupAccountState");
       if (acc) acc.textContent = accountDone ? `ผู้ใช้ ${s.username || "admin"} พร้อมใช้งาน` : "ยังไม่ได้สร้างบัญชีแอดมิน";
-      setBadge($("setupTotpBadge"), totpDone ? "เสร็จ" : (step === "totp" ? "ค้างอยู่" : "รอ"), totpDone ? "up" : "warn");
+      const totpBadge = totpEnabled
+        ? "เปิดใช้งาน"
+        : pending2fa
+          ? "ค้างอยู่"
+          : (require2fa && accountDone)
+            ? "ยังไม่พร้อม"
+            : setupDone
+              ? "ไม่บังคับ"
+              : "รอ";
+      const totpBadgeCls = totpEnabled
+        ? "up"
+        : pending2fa
+          ? "warn"
+          : (require2fa && accountDone)
+            ? "down"
+            : "";
+      setBadge($("setupTotpBadge"), totpBadge, totpBadgeCls);
       const totp = $("setupTotpState");
-      if (totp) totp.textContent = totpDone ? "ผูกแอป Authenticator แล้ว" : (step === "totp" ? "ต้องสแกน QR และยืนยันรหัส 6 หลัก" : "จะทำหลังสร้างบัญชี");
+      if (totp) {
+        totp.textContent = totpEnabled
+          ? "ผูกแอป Authenticator แล้ว"
+          : pending2fa
+            ? (canSkip2fa ? "กำลังตั้งค่า 2FA — สแกน QR หรือข้ามได้" : "ต้องสแกน QR และยืนยันรหัส 6 หลัก")
+            : setupDone
+              ? "ไม่ได้เปิดใช้ (ไม่บังคับ) — เปิดภายหลังได้ที่หน้าตั้งค่าความปลอดภัย"
+              : require2fa
+                ? "ต้องตั้งค่าหลังสร้างบัญชี"
+                : "ไม่บังคับ — จะเปิดตอนสร้างบัญชีหรือภายหลังก็ได้";
+      }
       setBadge($("setupDoneBadge"), required ? "ยังไม่พร้อม" : "พร้อมใช้งาน", required ? "down" : "up");
       const done = $("setupDoneState");
       if (done) done.textContent = required ? "ตั้งค่าให้ครบก่อนเข้าแดชบอร์ด" : "เข้าใช้งานแดชบอร์ดได้";
 
-      setBadge($("setupSecurityBadge"), totpActive ? "2FA เปิดอยู่" : "ยังไม่เปิด 2FA", totpActive ? "up" : "warn");
+      setBadge($("setupSecurityBadge"), totpEnabled ? "2FA เปิดอยู่" : "ยังไม่เปิด 2FA", totpEnabled ? "up" : "warn");
       const tfa = $("setup2faState");
-      if (tfa) tfa.textContent = totpActive ? "เปิดใช้งาน" : "ปิด";
+      if (tfa) tfa.textContent = totpEnabled ? "เปิดใช้งาน" : "ปิด";
       const req2 = $("setupRequire2fa");
-      if (req2) req2.textContent = s.require_2fa ? "บังคับ" : "ไม่บังคับ";
+      if (req2) req2.textContent = require2fa ? "บังคับ" : "ไม่บังคับ (ตัวเลือก)";
       const un = $("setupUsername");
       if (un) un.textContent = s.username || "—";
       const link = $("setupWizardLink");
       if (link) link.textContent = required ? "เปิด Setup Wizard" : "เปิด Setup Wizard (ตั้งค่าแล้ว)";
-      [["setupStep1", accountDone], ["setupStep2", totpDone], ["setupStep3", !required]].forEach(([id, ok]) => {
+      [["setupStep1", accountDone], ["setupStep2", totpChoiceMade], ["setupStep3", !required]].forEach(([id, ok]) => {
         const el = $(id);
         if (el) el.classList.toggle("done", ok);
       });

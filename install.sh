@@ -532,8 +532,8 @@ cat <<EOF
   Env file      : $ENV_FILE (0600)
   Install log   : $INSTALL_LOG
 
-  First run     : open /setup — create the admin account, scan the 2FA QR,
-                  store the recovery codes. Then /login.
+  First run     : open /setup — create the admin account (2FA is optional;
+                  scan the QR and store recovery codes if you enable it).
   Reset auth    : sudo bash $INSTALL_DIR/scripts/reset_2fa.sh
   Health        : $INSTALL_DIR/status.sh
 

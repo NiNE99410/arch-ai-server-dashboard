@@ -613,6 +613,7 @@
     "หน้าเข้าสู่ระบบ": "Login page",
     "ตรวจสถานะอีกครั้ง": "Check status again",
     "บังคับ 2FA ตอนติดตั้ง": "Require 2FA at setup",
+    "2FA ตอนติดตั้ง": "2FA at setup",
     "ผู้ใช้": "User",
     "ตั้งค่าความปลอดภัย": "Security settings",
     "รายการที่ติดตั้ง": "Installed components",
@@ -631,6 +632,12 @@
     "ยังไม่ได้สร้างบัญชีแอดมิน": "Admin account not created yet",
     "ผูกแอป Authenticator แล้ว": "Authenticator app linked",
     "ต้องสแกน QR และยืนยันรหัส 6 หลัก": "Scan the QR and verify the 6-digit code",
+    "กำลังตั้งค่า 2FA — สแกน QR หรือข้ามได้": "Setting up 2FA — scan the QR or skip",
+    "ไม่ได้เปิดใช้ (ไม่บังคับ) — เปิดภายหลังได้ที่หน้าตั้งค่าความปลอดภัย":
+      "Not enabled (optional) — turn it on later in Security settings",
+    "ต้องตั้งค่าหลังสร้างบัญชี": "Set up after creating the account",
+    "ไม่บังคับ — จะเปิดตอนสร้างบัญชีหรือภายหลังก็ได้":
+      "Optional — enable it during account creation or later",
     "จะทำหลังสร้างบัญชี": "Available after creating the account",
     "ยังไม่พร้อม": "Not ready",
     "ตั้งค่าให้ครบก่อนเข้าแดชบอร์ด": "Finish setup before opening the dashboard",
@@ -639,6 +646,7 @@
     "ยังไม่เปิด 2FA": "2FA not enabled",
     "บังคับ": "Required",
     "ไม่บังคับ": "Optional",
+    "ไม่บังคับ (ตัวเลือก)": "Optional",
     "ไม่ตอบสนอง": "Not responding",
     "ตรวจไม่ได้": "Unavailable",
     "สถานะ llama-swap อ่านไม่ได้": "Could not read llama-swap status",

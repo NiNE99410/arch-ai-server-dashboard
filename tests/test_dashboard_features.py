@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -1735,6 +1736,239 @@ class VramEstimateAccuracyTests(unittest.TestCase):
                 SERVER.gpu_info = old_gpu
                 SERVER._system_ram_gib = old_ram
                 SERVER._system_ram_available_gib = old_avail
+
+
+class SetupOptional2faTests(unittest.TestCase):
+    def _handler(self, body=None):
+        handler = object.__new__(SERVER.Handler)
+        handler.client_address = ("127.0.0.1", 50000)
+        handler._body = body if body is not None else {}
+        handler.responses = []
+        handler.read_body = lambda: handler._body
+        handler.send_json = lambda code, obj, extra_headers=None: handler.responses.append(
+            (code, obj, extra_headers or {})
+        )
+        handler.session_cookie = lambda token, max_age: "lmsd_session=test-token"
+        return handler
+
+    @contextlib.contextmanager
+    def _auth_state(self, require_2fa=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            with mock.patch.object(SERVER, "ADMIN_FILE", str(state / "admin.json")), \
+                 mock.patch.object(SERVER, "TOTP_FILE", str(state / "totp.json")), \
+                 mock.patch.object(SERVER, "FIRST_RUN", True), \
+                 mock.patch.object(SERVER, "SETUP_PENDING", False), \
+                 mock.patch.object(SERVER, "ADMIN_USERNAME", "admin"), \
+                 mock.patch.object(SERVER, "ADMIN_PW_HASH", ""), \
+                 mock.patch.object(SERVER, "DASHBOARD_PASSWORD", ""), \
+                 mock.patch.object(SERVER, "SETUP_REQUIRE_2FA", require_2fa), \
+                 mock.patch.object(SERVER, "SESSION_DAYS", 30), \
+                 mock.patch.object(
+                     SERVER,
+                     "make_session",
+                     return_value=("test-token", time.time() + 3600),
+                 ), \
+                 mock.patch.object(SERVER, "qr_svg", return_value="<svg>qr</svg>"), \
+                 mock.patch.object(SERVER, "login_ok", lambda ip: None):
+                yield state
+
+    def test_default_policy_is_optional_and_env_example_matches(self):
+        self.assertFalse(SERVER.SETUP_REQUIRE_2FA)
+        server_src = (ROOT / "dashboard" / "server.py").read_text()
+        env_example = (ROOT / "dashboard" / ".env.example").read_text()
+        self.assertIn('SETUP_REQUIRE_2FA = env_bool("SETUP_REQUIRE_2FA", False)', server_src)
+        self.assertIn("SETUP_REQUIRE_2FA=false", env_example)
+
+    def test_optional_setup_completes_without_2fa_and_allows_login(self):
+        with self._auth_state(False):
+            handler = self._handler(
+                {
+                    "username": "admin",
+                    "password": "Password123",
+                    "confirm": "Password123",
+                    "enable_2fa": False,
+                }
+            )
+            handler.handle_setup_account()
+            code, payload, headers = handler.responses[-1]
+            self.assertEqual(code, 200)
+            self.assertEqual(payload["step"], "done")
+            self.assertFalse(payload["totp_enabled"])
+            self.assertTrue(payload["totp_skipped"])
+            self.assertFalse(payload["require_2fa"])
+            self.assertIn("Set-Cookie", headers)
+
+            self.assertFalse(SERVER.SETUP_PENDING)
+            self.assertFalse(SERVER.FIRST_RUN)
+            self.assertFalse(SERVER.setup_required())
+            admin = SERVER.load_admin()
+            self.assertFalse(admin["setup_pending"])
+            self.assertFalse(admin["totp"]["enabled"])
+            totp = SERVER._load_totp()
+            self.assertFalse(totp["enabled"])
+            self.assertEqual(totp.get("pending_secret"), "")
+            self.assertEqual(totp.get("secret"), "")
+
+            status_handler = self._handler()
+            status_handler.handle_setup_status()
+            _, status_payload, _ = status_handler.responses[-1]
+            self.assertEqual(status_payload["step"], "done")
+            self.assertFalse(status_payload["required"])
+            self.assertFalse(status_payload["require_2fa"])
+            self.assertTrue(status_payload["can_skip"])
+
+            login_handler = self._handler({"password": "Password123"})
+            login_handler.handle_login()
+            login_code, login_payload, login_headers = login_handler.responses[-1]
+            self.assertEqual(login_code, 200)
+            self.assertTrue(login_payload["ok"])
+            self.assertNotIn("totp_required", login_payload)
+            self.assertIn("Set-Cookie", login_headers)
+
+    def test_optional_setup_opt_in_returns_qr_and_enables_after_code(self):
+        with self._auth_state(False):
+            handler = self._handler(
+                {
+                    "username": "admin",
+                    "password": "Password123",
+                    "confirm": "Password123",
+                    "enable_2fa": True,
+                }
+            )
+            handler.handle_setup_account()
+            code, payload, headers = handler.responses[-1]
+            self.assertEqual(code, 200)
+            self.assertEqual(payload["step"], "totp")
+            self.assertTrue(payload["can_skip"])
+            self.assertFalse(payload["require_2fa"])
+            self.assertTrue(payload["secret"])
+            self.assertIn("<svg", payload["qr_svg"])
+            self.assertNotIn("Set-Cookie", headers)
+
+            self.assertTrue(SERVER.SETUP_PENDING)
+            self.assertTrue(SERVER.setup_required())
+            admin = SERVER.load_admin()
+            self.assertTrue(admin["setup_pending"])
+            totp = SERVER._load_totp()
+            self.assertFalse(totp["enabled"])
+            self.assertEqual(totp["pending_secret"], payload["secret"])
+
+            verify_handler = self._handler(
+                {"code": SERVER._totp_code(payload["secret"]), "enable": True}
+            )
+            verify_handler.handle_setup_2fa()
+            verify_code, verified, verify_headers = verify_handler.responses[-1]
+            self.assertEqual(verify_code, 200)
+            self.assertEqual(verified["step"], "done")
+            self.assertTrue(verified["totp_enabled"])
+            self.assertFalse(verified["totp_skipped"])
+            self.assertEqual(len(verified["recovery_codes"]), 10)
+            self.assertIn("Set-Cookie", verify_headers)
+            self.assertFalse(SERVER.SETUP_PENDING)
+            self.assertFalse(SERVER.setup_required())
+            admin = SERVER.load_admin()
+            self.assertFalse(admin["setup_pending"])
+            self.assertTrue(admin["totp"]["enabled"])
+            totp = SERVER._load_totp()
+            self.assertTrue(totp["enabled"])
+            self.assertEqual(totp["pending_secret"], "")
+            self.assertTrue(totp["secret"])
+
+    def test_optional_setup_can_skip_pending_2fa(self):
+        with self._auth_state(False):
+            handler = self._handler(
+                {
+                    "username": "admin",
+                    "password": "Password123",
+                    "confirm": "Password123",
+                    "enable_2fa": True,
+                }
+            )
+            handler.handle_setup_account()
+            self.assertTrue(SERVER.SETUP_PENDING)
+
+            skip_handler = self._handler({})
+            skip_handler.handle_setup_skip()
+            code, payload, headers = skip_handler.responses[-1]
+            self.assertEqual(code, 200)
+            self.assertEqual(payload["step"], "done")
+            self.assertFalse(payload["totp_enabled"])
+            self.assertTrue(payload["can_skip"])
+            self.assertIn("Set-Cookie", headers)
+            self.assertFalse(SERVER.SETUP_PENDING)
+            self.assertFalse(SERVER.setup_required())
+            admin = SERVER.load_admin()
+            self.assertFalse(admin["setup_pending"])
+            self.assertFalse(admin["totp"]["enabled"])
+            totp = SERVER._load_totp()
+            self.assertFalse(totp["enabled"])
+            self.assertEqual(totp.get("pending_secret"), "")
+            self.assertEqual(totp.get("secret"), "")
+
+    def test_require_2fa_override_still_forces_enrollment(self):
+        with self._auth_state(True):
+            handler = self._handler(
+                {
+                    "username": "admin",
+                    "password": "Password123",
+                    "confirm": "Password123",
+                    "enable_2fa": False,
+                }
+            )
+            handler.handle_setup_account()
+            code, payload, _ = handler.responses[-1]
+            self.assertEqual(code, 200)
+            self.assertEqual(payload["step"], "totp")
+            self.assertTrue(payload["require_2fa"])
+            self.assertFalse(payload["can_skip"])
+            self.assertTrue(SERVER.SETUP_PENDING)
+
+            skip_handler = self._handler({})
+            skip_handler.handle_setup_skip()
+            skip_code, skip_payload, _ = skip_handler.responses[-1]
+            self.assertEqual(skip_code, 403)
+            self.assertIn("SETUP_REQUIRE_2FA=true", skip_payload["error"])
+            self.assertTrue(SERVER.SETUP_PENDING)
+
+            status_handler = self._handler()
+            status_handler.handle_setup_status()
+            _, status_payload, _ = status_handler.responses[-1]
+            self.assertEqual(status_payload["step"], "totp")
+            self.assertTrue(status_payload["require_2fa"])
+            self.assertFalse(status_payload["can_skip"])
+
+    def test_setup_ui_surfaces_optional_2fa_as_a_choice(self):
+        setup = (ROOT / "dashboard" / "static" / "setup.html").read_text()
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text()
+        i18n = (ROOT / "dashboard" / "static" / "i18n.js").read_text()
+        for marker in (
+            'id="setupEnable2fa"',
+            "enable2faOpt",
+            "enable2faOptHint",
+            "enable2faRequired",
+            "verifyNoEnable",
+            "update2faChoiceUi",
+            "enable_2fa: enable2fa",
+            'id="setupSkip"',
+        ):
+            self.assertIn(marker, setup)
+        for marker in (
+            "กำลังตั้งค่า 2FA — สแกน QR หรือข้ามได้",
+            "ไม่ได้เปิดใช้ (ไม่บังคับ) — เปิดภายหลังได้ที่หน้าตั้งค่าความปลอดภัย",
+            "ไม่บังคับ (ตัวเลือก)",
+            "ไม่บังคับ — จะเปิดตอนสร้างบัญชีหรือภายหลังก็ได้",
+        ):
+            self.assertIn(marker, app)
+        for marker in (
+            "2FA ตอนติดตั้ง",
+            "กำลังตั้งค่า 2FA — สแกน QR หรือข้ามได้",
+            "ไม่ได้เปิดใช้ (ไม่บังคับ) — เปิดภายหลังได้ที่หน้าตั้งค่าความปลอดภัย",
+            "ต้องตั้งค่าหลังสร้างบัญชี",
+            "ไม่บังคับ — จะเปิดตอนสร้างบัญชีหรือภายหลังก็ได้",
+            "ไม่บังคับ (ตัวเลือก)",
+        ):
+            self.assertIn(marker, i18n)
 
 
 class LlamaSwapUpdateTests(unittest.TestCase):

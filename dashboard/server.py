@@ -569,7 +569,7 @@ TOTP_MAX_FAILS = max(3, env_int("TOTP_MAX_FAILS", 5))
 TOTP_WINDOW = max(60, env_int("TOTP_WINDOW", 300))
 TOTP_BLOCK = max(60, env_int("TOTP_BLOCK", 900))
 TOTP_ISSUER = str(env("TOTP_ISSUER", "Arch Local AI Dashboard"))
-SETUP_REQUIRE_2FA = env_bool("SETUP_REQUIRE_2FA", True)
+SETUP_REQUIRE_2FA = env_bool("SETUP_REQUIRE_2FA", False)
 _login_guard = threading.Lock()
 _login_state: dict = {}
 _totp_guard = threading.Lock()
@@ -16527,9 +16527,47 @@ class Handler(BaseHTTPRequestHandler):
         if password != confirm:
             self.send_json(400, {"ok": False, "error": "รหัสผ่านกับรหัสยืนยันไม่ตรงกัน"})
             return
+        # 2FA is opt-in by default. Managed installs can still force it with
+        # SETUP_REQUIRE_2FA=true, and the user can opt in from the setup form.
+        enable_2fa = bool(SETUP_REQUIRE_2FA) or str(
+            body.get("enable_2fa") or ""
+        ).strip().lower() in ("1", "true", "yes", "on")
+        if not enable_2fa:
+            create_admin(username, password, totp_secret="", setup_pending=False)
+            with _totp_lock:
+                _save_totp(
+                    {
+                        "enabled": False,
+                        "secret": "",
+                        "pending_secret": "",
+                        "recovery_hashes": [],
+                        "created_at": time.time(),
+                    }
+                )
+            login_ok(ip)
+            token, expires = make_session(SESSION_DAYS)
+            print(
+                f"[setup] admin account created for {username!r} from {ip} — "
+                "2FA left disabled (optional), setup complete",
+                flush=True,
+            )
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "step": "done",
+                    "username": username,
+                    "require_2fa": False,
+                    "can_skip": True,
+                    "totp_enabled": False,
+                    "totp_skipped": True,
+                    "recovery_codes": [],
+                },
+                {"Set-Cookie": self.session_cookie(token, int(expires - time.time()))},
+            )
+            return
         secret = new_totp_secret()
-        # Always enter the 2FA step after creating the account; when 2FA is
-        # optional the user can skip it explicitly from that step.
+        # Enter the 2FA step only when the user opted in (or policy requires it).
         create_admin(username, password, totp_secret=secret, setup_pending=True)
         with _totp_lock:
             _save_totp(
