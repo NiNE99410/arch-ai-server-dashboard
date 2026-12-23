@@ -21,4 +21,11 @@ else
 fi
 
 cd "$INSTALL_DIR"
+if [[ ! -t 0 ]]; then
+  if [[ -e /dev/tty ]] && (exec < /dev/tty) 2>/dev/null; then
+    exec ./install.sh "$@" < /dev/tty
+  fi
+  echo "bootstrap: ต้องมี terminal สำหรับตอบคำถามของ install.sh — clone repo แล้วรัน ./install.sh เอง" >&2
+  exit 1
+fi
 exec ./install.sh "$@"
