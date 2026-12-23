@@ -21,8 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/NiNE99410/arch-ai-server-dashboard/
 
 The bootstrap script installs `git` if needed, clones the repository to `~/arch-ai-server-dashboard` (or updates an existing checkout with `git pull --ff-only`), then runs `./install.sh`.
 
-<details>
-<summary>Alternative: manual install with git clone</summary>
+Or install manually:
 
 ```bash
 sudo pacman -S --needed --noconfirm git
@@ -30,8 +29,6 @@ git clone https://github.com/NiNE99410/arch-ai-server-dashboard.git ~/arch-ai-se
 cd ~/arch-ai-server-dashboard
 ./install.sh
 ```
-
-</details>
 
 Then open `http://<IP>:3001/setup` to create the admin account.
 Put your models in `~/.local/share/arch-local-ai/models`.
@@ -41,15 +38,13 @@ The installer makes the machine boot without a desktop. To undo that:
 
 ## Services
 
-| Service | Port | |
+| Service | Port | Description |
 |---|---|---|
 | Dashboard | 3001 | main web UI |
 | llama-swap | 1234 | OpenAI-compatible API |
 | Open WebUI | 3000 | chat (optional) |
 | ComfyUI | 8188 | image generation (optional) |
 | Strata | 8080 | alternative backend (optional) |
-
-Tailscale and OpenRGB are optional too.
 
 The dashboard can load and unload models, chat, show GPU/RAM/CPU usage, download from Hugging Face, manage API keys, show logs, open a terminal and reboot or shut down the machine.
 

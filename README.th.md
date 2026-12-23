@@ -21,8 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/NiNE99410/arch-ai-server-dashboard/
 
 สคริปต์ bootstrap จะติดตั้ง `git` ให้ถ้ายังไม่มี, clone repo ไปที่ `~/arch-ai-server-dashboard` (หรืออัปเดตโฟลเดอร์เดิมด้วย `git pull --ff-only`) แล้วรัน `./install.sh` ให้อัตโนมัติ
 
-<details>
-<summary>ทางเลือก: ติดตั้งเองด้วย git clone</summary>
+หรือติดตั้งเอง:
 
 ```bash
 sudo pacman -S --needed --noconfirm git
@@ -30,8 +29,6 @@ git clone https://github.com/NiNE99410/arch-ai-server-dashboard.git ~/arch-ai-se
 cd ~/arch-ai-server-dashboard
 ./install.sh
 ```
-
-</details>
 
 เสร็จแล้วเปิด `http://<IP>:3001/setup` เพื่อสร้างบัญชี admin
 ไฟล์โมเดลวางไว้ที่ `~/.local/share/arch-local-ai/models`
@@ -41,15 +38,13 @@ cd ~/arch-ai-server-dashboard
 
 ## บริการ
 
-| บริการ | พอร์ต | |
+| บริการ | พอร์ต | รายละเอียด |
 |---|---|---|
 | Dashboard | 3001 | หน้าเว็บหลัก |
 | llama-swap | 1234 | API แบบ OpenAI |
 | Open WebUI | 3000 | หน้าแชท (เสริม) |
 | ComfyUI | 8188 | สร้างรูป (เสริม) |
 | Strata | 8080 | backend ทางเลือก (เสริม) |
-
-Tailscale กับ OpenRGB ก็เลือกติดตั้งได้
 
 ในแดชบอร์ดโหลด/unload โมเดล, แชท, ดู GPU/RAM/CPU, ดาวน์โหลดจาก Hugging Face, จัดการ API key, ดู log, เปิด terminal และสั่งรีบูต/ปิดเครื่องได้
 
