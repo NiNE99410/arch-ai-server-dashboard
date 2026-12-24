@@ -1414,7 +1414,6 @@
 
     /* --- API key copy / encrypted export-import --- */
     "คัดลอกคีย์ไม่สำเร็จ:": "Copy key failed:",
-    "คัดลอกไม่ได้": "Copy unavailable",
     "คีย์เก่าเก็บแค่ hash — ต้อง Rotate ก่อนจึงจะคัดลอกได้":
       "Legacy key stores only a hash — rotate it first to copy",
     "คีย์นี้เก็บแค่ hash (คีย์เก่าหรือ import จาก Backup .json) — ต้องกด “หมุนคีย์” สร้างคีย์ใหม่ก่อนจึงจะคัดลอกได้":

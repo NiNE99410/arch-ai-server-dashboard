@@ -6350,7 +6350,7 @@
         const copy = document.createElement("button");
         copy.className = "btn ghost small key-copy-btn";
         copy.type = "button";
-        copy.textContent = "คัดลอกไม่ได้";
+        copy.textContent = "คัดลอก";
         copy.title = legacyTip;
         copy.addEventListener("click", () => toast(legacyTip, true));
         wrap.appendChild(copy);
