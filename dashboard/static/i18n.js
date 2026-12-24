@@ -1414,8 +1414,15 @@
 
     /* --- API key copy / encrypted export-import --- */
     "คัดลอกคีย์ไม่สำเร็จ:": "Copy key failed:",
+    "คัดลอกไม่ได้": "Copy unavailable",
     "คีย์เก่าเก็บแค่ hash — ต้อง Rotate ก่อนจึงจะคัดลอกได้":
       "Legacy key stores only a hash — rotate it first to copy",
+    "คีย์นี้เก็บแค่ hash (คีย์เก่าหรือ import จาก Backup .json) — ต้องกด “หมุนคีย์” สร้างคีย์ใหม่ก่อนจึงจะคัดลอกได้":
+      "This key stores only a hash (legacy key or imported from Backup .json) — press “Rotate key” to create a new key before copying",
+    "คัดลอก API key": "Copy API key",
+    "คัดลอกอัตโนมัติไม่สำเร็จ — เลือกข้อความแล้วกด Ctrl+C หรือกดปุ่มคัดลอก":
+      "Automatic copy failed — select the text and press Ctrl+C, or press Copy",
+    "ปิดหน้าต่าง": "Close",
     "Rotate เพื่อสร้างคีย์ใหม่และเปิดให้คัดลอกได้ (คีย์เดิมเก็บแค่ hash)":
       "Rotate to create a new key that can be copied (the legacy key only has a hash)",
     "ยืนยันรหัสผ่านบัญชีผู้ดูแล": "Confirm admin account password",
@@ -1662,8 +1669,13 @@
     [/^หมุนคีย์ไม่สำเร็จ: (.*)$/, function (m) { return "Rotate key failed:" + " " + trPart(m[1]); }],
     [/^คัดลอกคีย์ไม่สำเร็จ: (.*)$/, function (m) { return "Copy key failed:" + " " + trPart(m[1]); }],
     [/^Export API keys แล้ว — (.*)$/, function (m) { return "API keys exported — " + trPart(m[1]); }],
+    [/^Import API keys สำเร็จ: เพิ่ม (\d+) คีย์ · คัดลอกได้ (\d+) · ข้าม (\d+)$/,
+      function (m) { return "API keys imported: added " + m[1] + " keys · copyable " + m[2] + " · skipped " + m[3]; }],
     [/^Import API keys สำเร็จ: เพิ่ม (\d+) คีย์ · ข้าม (\d+)$/,
       function (m) { return "API keys imported: added " + m[1] + " keys · skipped " + m[2]; }],
+    [/^ชื่อคีย์: (.+)$/, function (m) { return "Key name: " + trPart(m[1]); }],
+    [/^คีย์ “(.+?)” ไม่มี token ในไฟล์ \(คีย์เก่า\/Backup \.json\) — นำเข้าแล้วแต่ต้องกด “หมุนคีย์” ก่อนจึงจะคัดลอกได้$/,
+      function (m) { return "Key “" + m[1] + "” is missing a token in the file (legacy key / Backup .json) — imported, but press “Rotate key” before copying"; }],
     [/^บันทึกค่าค่าไฟฟ้าไม่สำเร็จ: (.*)$/, function (m) { return "Failed to save power settings: " + trPart(m[1]); }],
     [/^ไฟล์สำรอง API keys ไม่ถูกต้อง: (.*)$/, function (m) { return "Invalid API keys backup file: " + trPart(m[1]); }],
     [/^เพิ่ม (\d+) คีย์ · ข้าม (\d+)$/, function (m) { return "Added " + m[1] + " keys · skipped " + m[2]; }],

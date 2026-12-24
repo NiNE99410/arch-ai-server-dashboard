@@ -6346,16 +6346,14 @@
         copy.addEventListener("click", () => copyApiKey(k, copy));
         wrap.appendChild(copy);
       } else {
-        const legacyTip = "คีย์เก่าเก็บแค่ hash — ต้อง Rotate ก่อนจึงจะคัดลอกได้";
+        const legacyTip = "คีย์นี้เก็บแค่ hash (คีย์เก่าหรือ import จาก Backup .json) — ต้องกด “หมุนคีย์” สร้างคีย์ใหม่ก่อนจึงจะคัดลอกได้";
         const copy = document.createElement("button");
         copy.className = "btn ghost small key-copy-btn";
         copy.type = "button";
-        copy.textContent = "คัดลอก";
-        copy.disabled = true;
+        copy.textContent = "คัดลอกไม่ได้";
         copy.title = legacyTip;
+        copy.addEventListener("click", () => toast(legacyTip, true));
         wrap.appendChild(copy);
-        // Disabled buttons do not reliably show title tooltips on touch devices,
-        // so also expose the hint on the row and action wrapper.
         tr.title = legacyTip;
         wrap.title = legacyTip;
         const rotate = document.createElement("button");
@@ -6378,6 +6376,49 @@
     }
   }
 
+  function openKeyRevealModal(name, token, copyFailed) {
+    const modal = $("keyRevealModal");
+    const input = $("keyRevealValue");
+    if (!modal || !input) return;
+    $("keyRevealName").textContent = name ? `ชื่อคีย์: ${name}` : "";
+    input.value = token || "";
+    $("keyRevealHint")?.classList.toggle("hidden", !copyFailed);
+    modal.classList.remove("hidden");
+    setTimeout(() => {
+      input.focus();
+      input.select();
+      try { input.setSelectionRange(0, input.value.length); } catch {}
+    }, 20);
+  }
+
+  function closeKeyRevealModal() {
+    $("keyRevealModal")?.classList.add("hidden");
+    const input = $("keyRevealValue");
+    if (input) input.value = "";
+  }
+
+  async function copyRevealedKey(btn) {
+    const input = $("keyRevealValue");
+    const value = input ? input.value : "";
+    if (!value) return;
+    const ok = await copyText(value);
+    if (!ok && input) {
+      input.focus();
+      input.select();
+      try { input.setSelectionRange(0, value.length); } catch {}
+      return;
+    }
+    if (ok && btn) {
+      btn.textContent = "คัดลอกแล้ว";
+      btn.disabled = true;
+      clearTimeout(btn._copyTimer);
+      btn._copyTimer = setTimeout(() => {
+        btn.textContent = "คัดลอก";
+        btn.disabled = false;
+      }, 1500);
+    }
+  }
+
   async function copyApiKey(k, btn) {
     if (!k || !k.id) return;
     try {
@@ -6387,7 +6428,13 @@
       });
       if (!res || !res.token) throw new Error("ไม่พบคีย์นี้");
       const copied = await copyText(res.token);
-      if (!copied) return;
+      if (!copied) {
+        // Async clipboard access can be blocked after the network request
+        // (e.g. non-HTTPS LAN access or stricter browsers). Show the revealed
+        // key so the user can select/copy it manually or press copy again.
+        openKeyRevealModal(k.name, res.token, true);
+        return;
+      }
       if (btn) {
         btn.textContent = "คัดลอกแล้ว";
         btn.disabled = true;
@@ -6640,7 +6687,7 @@
       });
       closeKeyImportModal();
       await loadApi();
-      const summary = `Import API keys สำเร็จ: เพิ่ม ${res.imported || 0} คีย์ · ข้าม ${res.skipped || 0}`;
+      const summary = `Import API keys สำเร็จ: เพิ่ม ${res.imported || 0} คีย์ · คัดลอกได้ ${res.copyable || 0} · ข้าม ${res.skipped || 0}`;
       toast(summary);
       if (Array.isArray(res.warnings) && res.warnings.length) {
         const tr = (txt) => {
@@ -12327,7 +12374,28 @@
     $("hfJobsClear").addEventListener("click", clearHfFinished);
 
     $("keyCreate").addEventListener("click", createKey);
-    $("newKeyCopy").addEventListener("click", () => copyText($("newKeyValue").textContent));
+    $("newKeyCopy").addEventListener("click", async () => {
+      const el = $("newKeyValue");
+      const ok = await copyText(el.textContent);
+      if (!ok && el) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      }
+    });
+    $("keyRevealClose")?.addEventListener("click", closeKeyRevealModal);
+    $("keyRevealCopy")?.addEventListener("click", (e) => copyRevealedKey(e.currentTarget));
+    $("keyRevealValue")?.addEventListener("focus", (e) => {
+      try { e.currentTarget.select(); } catch {}
+    });
+    $("keyRevealModal")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); copyRevealedKey($("keyRevealCopy")); }
+      if (e.key === "Escape") { e.preventDefault(); closeKeyRevealModal(); }
+    });
     $("keysExportBtn")?.addEventListener("click", openKeyExportAdmin);
     $("keyExportAdminCancel")?.addEventListener("click", closeKeyExportAdmin);
     $("keyExportAdminNext")?.addEventListener("click", keyExportAdminNext);

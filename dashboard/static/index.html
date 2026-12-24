@@ -2732,6 +2732,23 @@
   </div>
 </div>
 
+<!-- API key reveal/copy fallback (when async clipboard copy is blocked) -->
+<div id="keyRevealModal" class="confirm-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="keyRevealTitle">
+  <div class="confirm-card" role="document">
+    <h2 id="keyRevealTitle">คัดลอก API key</h2>
+    <p id="keyRevealName" class="hint"></p>
+    <div class="confirm-phrase">
+      <label for="keyRevealValue">API key</label>
+      <input id="keyRevealValue" class="input mono" type="text" readonly autocomplete="off" spellcheck="false">
+    </div>
+    <p id="keyRevealHint" class="hint">คัดลอกอัตโนมัติไม่สำเร็จ — เลือกข้อความแล้วกด Ctrl+C หรือกดปุ่มคัดลอก</p>
+    <div class="confirm-actions">
+      <button id="keyRevealClose" class="btn ghost" type="button">ปิดหน้าต่าง</button>
+      <button id="keyRevealCopy" class="btn" type="button">คัดลอก</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
 
 <!-- generic confirmation modal (returns a promise) -->

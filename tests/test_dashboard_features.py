@@ -3145,6 +3145,9 @@ class ApiKeyEncryptionExportTests(unittest.TestCase):
         )
         self.assertTrue(SERVER.public_key(imported)["copyable"])
         self.assertEqual(SERVER.reveal_api_key(imported["id"])[0], original_token)
+        code, payload, _ = self._post("/api/keys/reveal", {"id": imported["id"]})
+        self.assertEqual(code, 200, payload)
+        self.assertEqual(payload.get("token"), original_token)
 
         # The imported key is re-encrypted with the new machine's key, not plaintext.
         raw_text = self.keys_file.read_text(encoding="utf-8")
@@ -3173,6 +3176,30 @@ class ApiKeyEncryptionExportTests(unittest.TestCase):
         self.assertEqual(code, 400)
         self.assertEqual(payload.get("code"), "invalid_file")
         self.assertEqual(len(SERVER._gateway_state["keys"]), 2)
+
+    def test_import_legacy_hash_only_key_warns_and_stays_non_copyable(self):
+        SERVER.create_api_key("legacy-export", "chat")
+        SERVER._gateway_state["keys"][0]["token"] = None
+        envelope = SERVER.export_api_keys("file-secret", iterations=1000)
+        self.secret_file = self.root / "api-key-secret-legacy-target"
+        SERVER.API_KEY_SECRET_FILE = str(self.secret_file)
+        SERVER._gateway_state["keys"] = []
+
+        code, payload, _ = self._post(
+            "/api/keys/import",
+            {"envelope": envelope, "file_password": "file-secret"},
+        )
+        self.assertEqual(code, 200, payload)
+        self.assertEqual(payload["imported"], 1)
+        self.assertEqual(payload["skipped"], 0)
+        self.assertEqual(payload["copyable"], 0)
+        self.assertTrue(any("ไม่มี token" in w for w in payload["warnings"]))
+        imported = SERVER._gateway_state["keys"][0]
+        self.assertFalse(SERVER.public_key(imported)["copyable"])
+        self.assertTrue(SERVER.public_key(imported)["legacy"])
+        code, rv, _ = self._post("/api/keys/reveal", {"id": imported["id"]})
+        self.assertEqual(code, 404)
+        self.assertFalse(rv.get("ok"))
 
 
 class LoggingAndLogFilterTests(unittest.TestCase):
@@ -3463,6 +3490,12 @@ class DashboardFeatureUiMarkerTests(unittest.TestCase):
         self.assertIn("keyExportAdminModal", index)
         self.assertIn("keyExportFileModal", index)
         self.assertIn("keyImportModal", index)
+        self.assertIn("keyRevealModal", index)
+        self.assertIn("keyRevealValue", app)
+        self.assertIn("openKeyRevealModal", app)
+        self.assertIn("copyRevealedKey", app)
+        self.assertIn("คัดลอกไม่ได้", app)
+        self.assertIn('"คัดลอกไม่ได้": "Copy unavailable"', i18n)
         self.assertIn("keyExportAdminPw", app)
         self.assertIn("file_password", app)
         self.assertIn("keysExportBtn", app)

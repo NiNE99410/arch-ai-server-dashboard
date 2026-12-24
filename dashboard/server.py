@@ -16697,25 +16697,35 @@ def import_api_keys(envelope, file_password: str) -> dict:
         old_require = _gateway_state["require_key"]
         added = []
         warnings = []
+        skipped = 0
         for cand in candidates:
             name = cand["name"]
             if cand["id"] in ids:
                 warnings.append(f"ข้ามคีย์ “{name}” (id ซ้ำ)")
+                skipped += 1
                 continue
             if cand["hash"] in hashes:
                 warnings.append(f"ข้ามคีย์ “{name}” (คีย์ซ้ำ)")
+                skipped += 1
                 continue
             if cand["prefix"] in prefixes:
                 warnings.append(f"ข้ามคีย์ “{name}” (prefix ซ้ำ)")
+                skipped += 1
                 continue
             if name in names:
                 warnings.append(f"ข้ามคีย์ “{name}” (ชื่อซ้ำ)")
+                skipped += 1
                 continue
             ids.add(cand["id"])
             hashes.add(cand["hash"])
             prefixes.add(cand["prefix"])
             names.add(name)
             added.append(cand)
+            if not cand.get("token"):
+                warnings.append(
+                    f"คีย์ “{name}” ไม่มี token ในไฟล์ (คีย์เก่า/Backup .json) — "
+                    "นำเข้าแล้วแต่ต้องกด “หมุนคีย์” ก่อนจึงจะคัดลอกได้"
+                )
         # Keep the local gateway switches untouched; import only adds keys.
         _gateway_state["keys"] = old_keys + added
         _gateway_state["api_enabled"] = old_enabled
@@ -16732,7 +16742,7 @@ def import_api_keys(envelope, file_password: str) -> dict:
     return {
         "ok": True,
         "imported": len(added),
-        "skipped": len(warnings),
+        "skipped": skipped,
         "warnings": warnings,
         "copyable": sum(1 for k in added if k.get("token")),
         "keys": [public_key(k) for k in added],
