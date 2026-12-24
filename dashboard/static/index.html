@@ -324,6 +324,8 @@
           <div class="stat"><span>เฉลี่ย</span><b id="powerAvg" class="mono">—</b></div>
           <div class="stat"><span>สูงสุด</span><b id="powerMax" class="mono">—</b></div>
           <div class="stat"><span>พลังงาน</span><b id="powerEnergy" class="mono">—</b></div>
+          <div class="stat"><span>ค่าไฟประมาณการ</span><b id="powerCost" class="mono">—</b></div>
+          <div class="stat"><span>Idle / Inference</span><b id="powerIdleInference" class="mono">—</b></div>
           <div class="stat"><span>Samples</span><b id="powerSamples" class="mono">—</b></div>
         </div>
         <div class="power-chart-wrap">
@@ -1029,8 +1031,15 @@
 
     <div class="panel">
       <div class="panel-head wrap">
-        <h2>API keys</h2>
-        <span id="keysCount" class="muted"></span>
+        <div>
+          <h2>API keys</h2>
+          <span id="keysCount" class="muted"></span>
+        </div>
+        <div class="toolbar">
+          <button id="keysExportBtn" class="btn ghost small" type="button">Export keys</button>
+          <button id="keysImportBtn" class="btn ghost small" type="button">Import keys</button>
+          <input id="keysImportInput" type="file" accept="application/json,.json" class="hidden">
+        </div>
       </div>
       <div class="key-form">
         <input id="keyName" class="input" type="text" placeholder="ชื่อคีย์ เช่น laptop / bot">
@@ -1047,7 +1056,7 @@
           <button id="newKeyCopy" class="btn small" type="button">Copy</button>
         </div>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap key-table-wrap">
         <table class="table key-table">
           <thead>
             <tr><th>Name</th><th>Prefix</th><th>Scope</th><th>Requests</th><th>Last used</th><th></th></tr>
@@ -1150,6 +1159,7 @@
             <option value="500">500 lines</option>
             <option value="1000">1000 lines</option>
           </select>
+          <label class="check"><input id="logHidePolling" type="checkbox" checked> ซ่อน polling GET</label>
           <label class="check"><input id="logAuto" type="checkbox" checked> auto refresh</label>
           <button class="btn ghost" id="logRefresh" type="button">Refresh</button>
           <button class="btn ghost" id="logPrune" type="button">Prune</button>
@@ -1481,6 +1491,43 @@
       <div class="quick">
         <button id="saveIdle" class="btn" type="button">บันทึก</button>
         <button id="idleUnloadNow" class="btn ghost" type="button">Unload ตอนนี้</button>
+      </div>
+    </div>
+
+    <div class="panel" id="powerSettingsPanel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>ตั้งค่าค่าไฟฟ้า / Power</h2>
+          <p class="muted small">ใช้คำนวณพลังงานจริง (wall power = total / PSU efficiency) และค่าไฟประมาณการแยก Idle / Inference</p>
+        </div>
+        <span id="powerSettingsStatus" class="badge">—</span>
+      </div>
+      <div class="row2">
+        <label class="field">
+          <span>อัตราค่าไฟ (ต่อ kWh)</span>
+          <input id="powerRate" class="input" type="number" min="0" step="0.01" value="4.5">
+        </label>
+        <label class="field">
+          <span>สกุลเงิน</span>
+          <select id="powerCurrency" class="input">
+            <option value="THB">THB (บาท)</option>
+            <option value="USD">USD</option>
+          </select>
+        </label>
+      </div>
+      <div class="row2">
+        <label class="field">
+          <span>Base Power (W)</span>
+          <input id="powerBaseW" class="input" type="number" min="0" step="0.5" value="35">
+        </label>
+        <label class="field">
+          <span>PSU Efficiency (%)</span>
+          <input id="powerPsuEff" class="input" type="number" min="1" max="100" step="1" value="100">
+        </label>
+      </div>
+      <p class="hint">PSU Efficiency 100% = คำนวณจากไฟที่การ์ด/CPU รายงานตรง ๆ • ถ้าใช้ PSU ประสิทธิภาพ ~85–90% ให้ใส่ค่าจริงเพื่อประมาณไฟที่ปลั๊ก</p>
+      <div class="quick">
+        <button id="savePowerSettings" class="btn" type="button">บันทึก</button>
       </div>
     </div>
 
@@ -2549,6 +2596,61 @@
         <button id="presetSave" class="btn" type="submit">บันทึก preset</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- API keys export: step 1 verify admin password -->
+<div id="keyExportAdminModal" class="confirm-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="keyExportAdminTitle">
+  <div class="confirm-card" role="document">
+    <h2 id="keyExportAdminTitle">ยืนยันรหัสผ่านบัญชีผู้ดูแล</h2>
+    <p>ต้องยืนยันรหัสผ่านบัญชีผู้ดูแลก่อน Export API keys (ตรวจสอบฝั่งเซิร์ฟเวอร์)</p>
+    <div class="confirm-phrase">
+      <label for="keyExportAdminPw">รหัสผ่านบัญชีผู้ดูแล</label>
+      <input id="keyExportAdminPw" class="input" type="password" autocomplete="current-password" spellcheck="false">
+    </div>
+    <p id="keyExportAdminError" class="hint warn-text hidden"></p>
+    <div class="confirm-actions">
+      <button id="keyExportAdminCancel" class="btn ghost" type="button">ยกเลิก</button>
+      <button id="keyExportAdminNext" class="btn" type="button">ถัดไป</button>
+    </div>
+  </div>
+</div>
+
+<!-- API keys export: step 2 set file password + confirm -->
+<div id="keyExportFileModal" class="confirm-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="keyExportFileTitle">
+  <div class="confirm-card" role="document">
+    <h2 id="keyExportFileTitle">ตั้งรหัสผ่านไฟล์สำรอง</h2>
+    <p>ไฟล์ Export จะถูกเข้ารหัสด้วย AES-256-GCM + PBKDF2 — ต้องกรอกรหัสผ่านนี้ตอน Import (ห้ามเว้นว่าง)</p>
+    <div class="confirm-phrase">
+      <label for="keyExportFilePw">รหัสผ่านไฟล์</label>
+      <input id="keyExportFilePw" class="input" type="password" autocomplete="new-password" spellcheck="false">
+    </div>
+    <div class="confirm-phrase">
+      <label for="keyExportFilePw2">ยืนยันรหัสผ่านไฟล์</label>
+      <input id="keyExportFilePw2" class="input" type="password" autocomplete="new-password" spellcheck="false">
+    </div>
+    <p id="keyExportFileError" class="hint warn-text hidden"></p>
+    <div class="confirm-actions">
+      <button id="keyExportFileBack" class="btn ghost" type="button">ย้อนกลับ</button>
+      <button id="keyExportFileSubmit" class="btn" type="button">Export ไฟล์เข้ารหัส</button>
+    </div>
+  </div>
+</div>
+
+<!-- API keys import: file password modal -->
+<div id="keyImportModal" class="confirm-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="keyImportTitle">
+  <div class="confirm-card" role="document">
+    <h2 id="keyImportTitle">Import API keys</h2>
+    <p id="keyImportFileName" class="hint"></p>
+    <div class="confirm-phrase">
+      <label for="keyImportPw">รหัสผ่านไฟล์</label>
+      <input id="keyImportPw" class="input" type="password" autocomplete="off" spellcheck="false">
+    </div>
+    <p id="keyImportError" class="hint warn-text hidden"></p>
+    <div class="confirm-actions">
+      <button id="keyImportCancel" class="btn ghost" type="button">ยกเลิก</button>
+      <button id="keyImportSubmit" class="btn" type="button">Import keys</button>
+    </div>
   </div>
 </div>
 

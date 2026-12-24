@@ -2819,3 +2819,23 @@ body { overscroll-behavior-y: none; }
 .chat-shell.chat-empty-mode .chat-empty { padding-top: 16px; }
 :root[data-theme] .composer textarea.input { background: transparent; border: 0; }
 .chat-actions .chat-model-quick { min-width: 140px; }
+
+/* ---------- API keys responsive table + actions ---------- */
+.key-table-wrap { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
+.key-table { min-width: 680px; }
+.key-table th:last-child,
+.key-table td:last-child { white-space: nowrap; }
+.key-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.key-actions .btn { white-space: nowrap; }
+.key-actions .btn:disabled { opacity: .55; cursor: not-allowed; }
+@media (max-width: 900px) {
+  .key-table { min-width: 620px; }
+  .key-table :is(th, td) { padding-left: 8px; padding-right: 8px; }
+}
+@media (max-width: 640px) {
+  .key-form { grid-template-columns: 1fr; }
+  .key-table { min-width: 540px; }
+  .key-actions { gap: 4px; }
+  .key-actions .btn { padding: 5px 8px; font-size: 11px; }
+  #keysExportBtn, #keysImportBtn { flex: 1 1 auto; }
+}

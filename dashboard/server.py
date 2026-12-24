@@ -44,6 +44,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse, urlunpar
 from urllib.request import Request, urlopen
 
 import backend_core as core
+import crypto_box as cbox
 
 # --------------------------------------------------------------------------
 # .env configuration layer
@@ -150,6 +151,7 @@ PORT = env_int("DASHBOARD_PORT", 3001)
 STATIC = os.path.join(DASHBOARD_DIR, "static")
 STATE_DIR = str(env("DASHBOARD_STATE", os.path.join(DASHBOARD_DIR, "state")))
 KEYS_FILE = os.path.join(STATE_DIR, "api-keys.json")
+API_KEY_SECRET_FILE = str(env("DASHBOARD_API_KEY_SECRET_FILE", "")).strip()
 USAGE_FILE = os.path.join(STATE_DIR, "usage.jsonl")
 MODELS_DIR = os.path.abspath(
     os.path.expanduser(
@@ -299,9 +301,35 @@ _API_LOG_SKIP = {
 }
 
 
-def api_log_request(method: str, path: str) -> None:
-    if path.startswith("/api/") and path not in _API_LOG_SKIP:
-        log_event("api", f"{method} {path}")
+def api_log_request(method: str, path: str, status: int | None = None) -> None:
+    """Log API requests without drowning the log in successful polling GETs.
+
+    Successful GET requests (status < 400) are intentionally not logged.
+    Failed GETs and any non-2xx POST/PUT/DELETE are logged at WARNING/ERROR.
+    """
+    if not path.startswith("/api/"):
+        return
+    method = str(method or "").upper()
+    code = None
+    if status is not None:
+        try:
+            code = int(status)
+        except Exception:
+            code = 0
+    if method == "GET":
+        # Successful polling GETs are intentionally silent; errors always log.
+        if code is None or code < 400:
+            return
+        level = "ERROR" if code >= 500 else "WARNING"
+        log_event("api", f"{method} {path} -> {code}", level)
+        return
+    if code is not None and code >= 400:
+        level = "ERROR" if code >= 500 else "WARNING"
+        log_event("api", f"{method} {path} -> {code}", level)
+        return
+    if path in _API_LOG_SKIP:
+        return
+    log_event("api", f"{method} {path}")
 
 
 # ---- power usage SQLite store (never kept in RAM) ---------------------------
@@ -311,6 +339,9 @@ POWER_RETENTION_DAYS = max(7.0, env_float("DASHBOARD_POWER_RETENTION_DAYS", 400.
 POWER_CPU_IDLE_W = max(0.0, env_float("DASHBOARD_POWER_CPU_IDLE_W", 10.0))
 POWER_CPU_MAX_W = max(POWER_CPU_IDLE_W, env_float("DASHBOARD_POWER_CPU_MAX_W", 58.0))
 POWER_BASE_W = max(0.0, env_float("DASHBOARD_POWER_BASE_W", 35.0))
+POWER_CONFIG_FILE = str(
+    env("DASHBOARD_POWER_CONFIG_FILE", os.path.join(STATE_DIR, "power-config.json"))
+)
 POWER_STORE = core.PowerStore(
     POWER_DB,
     sample_interval=POWER_SAMPLE_SEC,
@@ -320,6 +351,73 @@ POWER_STORE = core.PowerStore(
     base_w=POWER_BASE_W,
 )
 _power_rapl = core._RaplReader()
+
+
+def power_config() -> dict:
+    """Current electricity cost / PSU efficiency settings."""
+    return {
+        "base_w": POWER_STORE.base_w,
+        "rate_per_kwh": POWER_STORE.rate_per_kwh,
+        "currency": POWER_STORE.currency,
+        "psu_efficiency": POWER_STORE.psu_efficiency,
+    }
+
+
+def load_power_config() -> dict:
+    """Load persisted power settings (power-config.json) if present."""
+    data = read_json(POWER_CONFIG_FILE, None)
+    if isinstance(data, dict):
+        POWER_STORE.configure(
+            base_w=data.get("base_w"),
+            rate_per_kwh=data.get("rate_per_kwh"),
+            currency=data.get("currency"),
+            psu_efficiency=data.get("psu_efficiency"),
+        )
+    return power_config()
+
+
+def _power_num(value, name: str, lo: float, hi: float) -> float:
+    try:
+        n = float(value)
+    except Exception as exc:
+        raise ValueError(f"{name} ต้องเป็นตัวเลข") from exc
+    if not math.isfinite(n):
+        raise ValueError(f"{name} ต้องเป็นตัวเลข")
+    if n < lo or n > hi:
+        raise ValueError(f"{name} ต้องอยู่ระหว่าง {lo:g}–{hi:g}")
+    return n
+
+
+def save_power_config(patch: dict) -> dict:
+    """Validate, persist and apply power settings."""
+    patch = patch if isinstance(patch, dict) else {}
+    cur = power_config()
+    base_w = cur["base_w"]
+    rate = cur["rate_per_kwh"]
+    currency = cur["currency"]
+    efficiency = cur["psu_efficiency"]
+    if "base_w" in patch and patch.get("base_w") not in (None, ""):
+        base_w = _power_num(patch.get("base_w"), "Base Power (W)", 0.0, 10_000.0)
+    if "rate_per_kwh" in patch and patch.get("rate_per_kwh") not in (None, ""):
+        rate = _power_num(patch.get("rate_per_kwh"), "อัตราค่าไฟ/kWh", 0.0, 100_000.0)
+    if "currency" in patch and patch.get("currency") not in (None, ""):
+        cur_code = str(patch.get("currency")).strip().upper()
+        if cur_code not in ("THB", "USD"):
+            raise ValueError("currency must be THB or USD")
+        currency = cur_code
+    if "psu_efficiency" in patch and patch.get("psu_efficiency") not in (None, ""):
+        efficiency = _power_num(
+            patch.get("psu_efficiency"), "PSU Efficiency (%)", 1.0, 100.0
+        )
+    POWER_STORE.configure(
+        base_w=base_w,
+        rate_per_kwh=rate,
+        currency=currency,
+        psu_efficiency=efficiency,
+    )
+    cfg = power_config()
+    write_json(POWER_CONFIG_FILE, cfg)
+    return cfg
 
 
 def power_collect() -> dict:
@@ -15816,7 +15914,9 @@ def log_store_query(qs: dict) -> dict:
     lines = max(1, min(2000, lines))
     level = str(qs.get("level", [""])[0] or "").strip().upper()[:16] or None
     q = str(qs.get("q", [""])[0] or "").strip()[:200] or None
-    out = LOG_STORE.tail(cat, lines, level, q)
+    hide_raw = str(qs.get("hide_polling", [""])[0] or "").strip().lower()
+    hide_polling = hide_raw in ("1", "true", "yes", "on")
+    out = LOG_STORE.tail(cat, lines, level, q, hide_polling=hide_polling)
     out["source"] = "dashboard-log-store"
     out["categories"] = list(core.LOG_CATEGORIES)
     return out
@@ -15995,6 +16095,121 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+# ---- encrypted API-key storage (encrypted at rest, 0600 key file) ----------
+_API_KEY_TOKEN_AAD = b"arch-ai-api-key-token:v1"
+API_KEYS_EXPORT_FORMAT = "arch-ai-api-keys"
+API_KEYS_EXPORT_VERSION = 1
+API_KEYS_EXPORT_KDF = "pbkdf2-sha256"
+API_KEYS_EXPORT_KDF_ITERATIONS = max(
+    100_000, env_int("DASHBOARD_API_KEYS_EXPORT_ITERATIONS", 210_000)
+)
+
+
+class ApiKeysFileError(ValueError):
+    def __init__(self, message: str, code: str = "invalid_file"):
+        super().__init__(message)
+        self.code = code
+
+
+def _api_key_secret_path() -> str:
+    if API_KEY_SECRET_FILE:
+        return API_KEY_SECRET_FILE
+    return os.path.join(os.path.dirname(KEYS_FILE) or STATE_DIR, "api-key-secret")
+
+
+def _get_api_keys_master_key() -> bytes:
+    """Derive the at-rest encryption key from env or a 0600 key file."""
+    env_secret = str(env("DASHBOARD_API_KEY_SECRET", "") or "").strip()
+    if env_secret:
+        return hashlib.sha256(
+            ("arch-ai-api-keys-v1:" + env_secret).encode("utf-8")
+        ).digest()
+    path = _api_key_secret_path()
+    raw = ""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = f.read().strip()
+    except OSError:
+        raw = ""
+    key = None
+    if raw:
+        try:
+            b = bytes.fromhex(raw)
+            if len(b) >= 32:
+                key = b[:32]
+        except ValueError:
+            pass
+        if key is None:
+            try:
+                b = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+                if len(b) >= 32:
+                    key = b[:32]
+            except Exception:
+                pass
+    if key is None:
+        key = secrets.token_bytes(32)
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(key.hex() + "\n")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return key
+
+
+def _encrypt_api_token(token: str) -> str:
+    key = _get_api_keys_master_key()
+    nonce = secrets.token_bytes(12)
+    ct = cbox.aes_gcm_encrypt(
+        key, nonce, str(token).encode("utf-8"), _API_KEY_TOKEN_AAD
+    )
+    return "v1:" + cbox.b64e(nonce + ct)
+
+
+def _decrypt_api_token(blob) -> str | None:
+    if not blob:
+        return None
+    text = str(blob)
+    if text.startswith("v1:"):
+        text = text[3:]
+    try:
+        raw = cbox.b64d(text)
+        if len(raw) < 12 + 16:
+            return None
+        key = _get_api_keys_master_key()
+        plain = cbox.aes_gcm_decrypt(
+            key, raw[:12], raw[12:], _API_KEY_TOKEN_AAD
+        )
+        return plain.decode("utf-8")
+    except Exception:
+        return None
+
+
+def _api_key_for_disk(k: dict) -> dict:
+    entry = {
+        "id": k["id"],
+        "name": k["name"],
+        "prefix": k["prefix"],
+        "hash": k["hash"],
+        "scope": k.get("scope") if k.get("scope") == "full" else "chat",
+        "created_at": float(k.get("created_at") or time.time()),
+        "last_used": k.get("last_used"),
+        "requests": int(k.get("requests") or 0),
+    }
+    token = k.get("token")
+    if token:
+        entry["token_enc"] = _encrypt_api_token(str(token))
+    elif k.get("_token_enc"):
+        # Decryption failed (e.g. master key temporarily unavailable): keep
+        # the original ciphertext intact so restoring the key recovers it.
+        entry["token_enc"] = str(k["_token_enc"])
+    return entry
+
+
 def load_gateway_state():
     global _gateway_state
     data = read_json(KEYS_FILE, None)
@@ -16004,29 +16219,44 @@ def load_gateway_state():
     if not isinstance(keys, list):
         keys = []
     clean = []
+    migrated = False
     for k in keys:
         if not isinstance(k, dict):
             continue
         if not k.get("id") or not k.get("hash"):
             continue
-        clean.append(
-            {
-                "id": str(k.get("id"))[:80],
-                "name": str(k.get("name") or "key")[:80],
-                "prefix": str(k.get("prefix") or "lmsd_…")[:24],
-                "hash": str(k.get("hash")),
-                "scope": "full" if k.get("scope") == "full" else "chat",
-                "created_at": float(k.get("created_at") or time.time()),
-                "last_used": k.get("last_used"),
-                "requests": int(k.get("requests") or 0),
-                "token": str(k["token"]) if k.get("token") else None,
-            }
-        )
+        token = None
+        enc = k.get("token_enc")
+        if enc:
+            token = _decrypt_api_token(enc)
+        elif k.get("token"):
+            # Legacy plaintext token: read it and flag the file for migration.
+            token = str(k["token"])
+            migrated = True
+        item = {
+            "id": str(k.get("id"))[:80],
+            "name": str(k.get("name") or "key")[:80],
+            "prefix": str(k.get("prefix") or "lmsd_…")[:24],
+            "hash": str(k.get("hash")),
+            "scope": "full" if k.get("scope") == "full" else "chat",
+            "created_at": float(k.get("created_at") or time.time()),
+            "last_used": k.get("last_used"),
+            "requests": int(k.get("requests") or 0),
+            "token": token,
+        }
+        if enc and token is None:
+            item["_token_enc"] = str(enc)
+        clean.append(item)
     _gateway_state = {
         "api_enabled": bool(data.get("api_enabled", True)),
         "require_key": bool(data.get("require_key", True)),
         "keys": clean,
     }
+    if migrated:
+        try:
+            save_gateway_state()
+        except Exception:
+            pass
     return _gateway_state
 
 
@@ -16037,13 +16267,13 @@ def save_gateway_state():
             {
                 "api_enabled": _gateway_state["api_enabled"],
                 "require_key": _gateway_state["require_key"],
-                "keys": _gateway_state["keys"],
+                "keys": [_api_key_for_disk(k) for k in _gateway_state["keys"]],
             },
         )
 
 
 def public_key(k: dict) -> dict:
-    token = k.get("token") or None
+    copyable = bool(k.get("token"))
     return {
         "id": k["id"],
         "name": k["name"],
@@ -16052,9 +16282,26 @@ def public_key(k: dict) -> dict:
         "created_at": k["created_at"],
         "last_used": k.get("last_used"),
         "requests": k.get("requests", 0),
-        "token": token,
-        "copyable": bool(token),
+        "copyable": copyable,
+        "legacy": not copyable,
     }
+
+
+def reveal_api_key(kid: str):
+    """Return (full_token, public_info) for an existing copyable key."""
+    kid = (kid or "").strip()
+    if not kid:
+        raise ValueError("ต้องระบุ id ของคีย์")
+    with _state_lock:
+        for k in _gateway_state["keys"]:
+            if k["id"] == kid:
+                token = k.get("token")
+                if not token:
+                    raise LookupError(
+                        "คีย์นี้เก็บแค่ hash (คีย์เก่า) — ต้อง Rotate สร้างคีย์ใหม่ก่อนจึงจะคัดลอกได้"
+                    )
+                return str(token), public_key(k)
+    raise LookupError("ไม่พบคีย์นี้")
 
 
 def create_api_key(name: str, scope: str):
@@ -16094,6 +16341,231 @@ def rotate_api_key(kid: str):
         raise ValueError("ไม่พบคีย์นี้")
     save_gateway_state()
     return token, public_key(found)
+
+
+def _api_keys_export_aad(meta: dict) -> bytes:
+    return (
+        f"{API_KEYS_EXPORT_FORMAT}|{meta.get('version')}|{meta.get('kdf')}|"
+        f"{meta.get('iterations')}|{meta.get('salt')}|{meta.get('nonce')}"
+    ).encode("utf-8")
+
+
+def build_api_keys_export_payload() -> dict:
+    keys = []
+    for k in _gateway_state["keys"]:
+        keys.append(
+            {
+                "id": k["id"],
+                "name": k["name"],
+                "prefix": k["prefix"],
+                "hash": k["hash"],
+                "scope": k["scope"],
+                "created_at": k.get("created_at"),
+                "last_used": k.get("last_used"),
+                "requests": int(k.get("requests") or 0),
+                "token": k.get("token") or None,
+            }
+        )
+    return {
+        "version": API_KEYS_EXPORT_VERSION,
+        "format": API_KEYS_EXPORT_FORMAT,
+        "exported_at": time.time(),
+        "gateway": {
+            "api_enabled": bool(_gateway_state["api_enabled"]),
+            "require_key": bool(_gateway_state["require_key"]),
+        },
+        "keys": keys,
+    }
+
+
+def export_api_keys(file_password: str, iterations: int | None = None) -> dict:
+    """Build an encrypted API-key export envelope (PBKDF2-SHA256 + AES-GCM)."""
+    password = str(file_password or "")
+    if not password.strip():
+        raise ApiKeysFileError("ต้องตั้งรหัสผ่านไฟล์ก่อน", "file_password_required")
+    if iterations is None:
+        iters = API_KEYS_EXPORT_KDF_ITERATIONS
+    else:
+        try:
+            iters = int(iterations)
+        except Exception as exc:
+            raise ApiKeysFileError("ค่า iterations ไม่ถูกต้อง", "invalid_iterations") from exc
+    if iters < 1_000 or iters > 10_000_000:
+        raise ApiKeysFileError("ค่า iterations ไม่ถูกต้อง", "invalid_iterations")
+    salt = secrets.token_bytes(16)
+    nonce = secrets.token_bytes(12)
+    meta = {
+        "version": API_KEYS_EXPORT_VERSION,
+        "format": API_KEYS_EXPORT_FORMAT,
+        "kdf": API_KEYS_EXPORT_KDF,
+        "iterations": iters,
+        "salt": cbox.b64e(salt),
+        "nonce": cbox.b64e(nonce),
+    }
+    payload = build_api_keys_export_payload()
+    plaintext = json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    key = cbox.pbkdf2_key(password, salt, iters, 32)
+    ciphertext = cbox.aes_gcm_encrypt(
+        key, nonce, plaintext, _api_keys_export_aad(meta)
+    )
+    return {
+        **meta,
+        "cipher": "aes-256-gcm",
+        "ciphertext": cbox.b64e(ciphertext),
+        "exported_at": payload["exported_at"],
+        "key_count": len(payload["keys"]),
+    }
+
+
+def import_api_keys(envelope, file_password: str) -> dict:
+    """Decrypt and merge an API-key export. Never mutates state on error."""
+    raw = envelope
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            raw = raw.decode("utf-8")
+        except Exception as exc:
+            raise ApiKeysFileError("ไฟล์สำรอง API keys ไม่ถูกต้อง", "invalid_file") from exc
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception as exc:
+            raise ApiKeysFileError("ไฟล์สำรอง API keys ไม่ถูกต้อง", "invalid_file") from exc
+    if not isinstance(raw, dict) or not raw.get("ciphertext"):
+        raise ApiKeysFileError("ไฟล์สำรอง API keys ไม่ถูกต้อง", "invalid_file")
+    password = str(file_password or "")
+    if not password:
+        raise ApiKeysFileError("กรุณากรอกรหัสผ่านไฟล์", "file_password_required")
+    version = raw.get("version")
+    try:
+        version_int = int(version)
+    except Exception:
+        version_int = 0
+    kdf = str(raw.get("kdf") or "").strip().lower()
+    if version_int != API_KEYS_EXPORT_VERSION or kdf not in (
+        "pbkdf2-sha256",
+        "pbkdf2_hmac_sha256",
+    ):
+        raise ApiKeysFileError("ไฟล์สำรอง API keys ไม่ถูกต้อง", "invalid_file")
+    try:
+        iterations = int(raw.get("iterations") or 0)
+    except Exception:
+        iterations = 0
+    if iterations < 1_000 or iterations > 10_000_000:
+        raise ApiKeysFileError("ไฟล์สำรอง API keys ไม่ถูกต้อง", "invalid_file")
+    salt_b64 = str(raw.get("salt") or "")
+    nonce_b64 = str(raw.get("nonce") or "")
+    ct_b64 = str(raw.get("ciphertext") or "")
+    try:
+        salt = cbox.b64d(salt_b64)
+        nonce = cbox.b64d(nonce_b64)
+        ciphertext = cbox.b64d(ct_b64)
+    except Exception as exc:
+        raise ApiKeysFileError("ไฟล์สำรอง API keys ไม่ถูกต้อง", "invalid_file") from exc
+    if len(salt) < 8 or len(nonce) < 12 or len(ciphertext) < 16:
+        raise ApiKeysFileError("ไฟล์สำรอง API keys ไม่ถูกต้อง", "invalid_file")
+    meta = {
+        "version": version_int,
+        "kdf": kdf,
+        "iterations": iterations,
+        "salt": salt_b64,
+        "nonce": nonce_b64,
+    }
+    key = cbox.pbkdf2_key(password, salt, iterations, 32)
+    try:
+        plaintext = cbox.aes_gcm_decrypt(
+            key, nonce, ciphertext, _api_keys_export_aad(meta)
+        )
+    except Exception as exc:
+        raise ApiKeysFileError(
+            "รหัสผ่านไฟล์ไม่ถูกต้องหรือไฟล์เสียหาย", "invalid_file_password"
+        ) from exc
+    try:
+        payload = json.loads(plaintext.decode("utf-8"))
+    except Exception as exc:
+        raise ApiKeysFileError("ไฟล์สำรอง API keys ไม่ถูกต้อง", "invalid_file") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("keys"), list):
+        raise ApiKeysFileError("ไฟล์สำรอง API keys ไม่ถูกต้อง", "invalid_file")
+    if payload.get("format") not in (None, API_KEYS_EXPORT_FORMAT):
+        raise ApiKeysFileError("ไฟล์สำรอง API keys ไม่ถูกต้อง", "invalid_file")
+
+    candidates = []
+    for item in payload.get("keys") or []:
+        if not isinstance(item, dict):
+            continue
+        kid = str(item.get("id") or "").strip()[:80]
+        khash = str(item.get("hash") or "").strip()
+        if not kid or not khash:
+            continue
+        token = item.get("token")
+        token = str(token) if token else None
+        prefix = str(item.get("prefix") or (token[:12] + "…" if token else "lmsd_…"))[:24]
+        candidates.append(
+            {
+                "id": kid,
+                "name": str(item.get("name") or "key")[:80],
+                "prefix": prefix,
+                "hash": khash,
+                "scope": "full" if item.get("scope") == "full" else "chat",
+                "created_at": float(item.get("created_at") or time.time()),
+                "last_used": item.get("last_used"),
+                "requests": int(item.get("requests") or 0),
+                "token": token,
+            }
+        )
+
+    with _state_lock:
+        existing = list(_gateway_state["keys"])
+        ids = {k["id"] for k in existing}
+        hashes = {k["hash"] for k in existing}
+        prefixes = {k["prefix"] for k in existing}
+        names = {k["name"] for k in existing}
+        old_keys = list(_gateway_state["keys"])
+        old_enabled = _gateway_state["api_enabled"]
+        old_require = _gateway_state["require_key"]
+        added = []
+        warnings = []
+        for cand in candidates:
+            name = cand["name"]
+            if cand["id"] in ids:
+                warnings.append(f"ข้ามคีย์ “{name}” (id ซ้ำ)")
+                continue
+            if cand["hash"] in hashes:
+                warnings.append(f"ข้ามคีย์ “{name}” (คีย์ซ้ำ)")
+                continue
+            if cand["prefix"] in prefixes:
+                warnings.append(f"ข้ามคีย์ “{name}” (prefix ซ้ำ)")
+                continue
+            if name in names:
+                warnings.append(f"ข้ามคีย์ “{name}” (ชื่อซ้ำ)")
+                continue
+            ids.add(cand["id"])
+            hashes.add(cand["hash"])
+            prefixes.add(cand["prefix"])
+            names.add(name)
+            added.append(cand)
+        # Keep the local gateway switches untouched; import only adds keys.
+        _gateway_state["keys"] = old_keys + added
+        _gateway_state["api_enabled"] = old_enabled
+        _gateway_state["require_key"] = old_require
+
+    try:
+        save_gateway_state()
+    except Exception:
+        with _state_lock:
+            _gateway_state["keys"] = old_keys
+            _gateway_state["api_enabled"] = old_enabled
+            _gateway_state["require_key"] = old_require
+        raise
+    return {
+        "ok": True,
+        "imported": len(added),
+        "skipped": len(warnings),
+        "warnings": warnings,
+        "copyable": sum(1 for k in added if k.get("token")),
+        "keys": [public_key(k) for k in added],
+    }
 
 
 def rename_api_key(kid: str, name: str):
@@ -16893,7 +17365,25 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "LocalAIDashboard/3.0"
 
     # ---- low level ----
+    def _begin_api_log(self, method: str, path: str) -> None:
+        self._api_log = (
+            {"method": method, "path": path, "done": False}
+            if path.startswith("/api/")
+            else None
+        )
+
+    def _finish_api_log(self, code: int) -> None:
+        ctx = getattr(self, "_api_log", None)
+        if not ctx or ctx.get("done"):
+            return
+        ctx["done"] = True
+        try:
+            api_log_request(ctx.get("method", "GET"), ctx.get("path", ""), code)
+        except Exception:
+            pass
+
     def send_json(self, code: int, obj, extra_headers=None):
+        self._finish_api_log(code)
         raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -16909,6 +17399,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def send_bytes(self, code: int, raw: bytes, ctype: str, extra_headers=None):
+        self._finish_api_log(code)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
@@ -16923,6 +17414,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def send_text(self, code: int, text: str, ctype="text/plain; charset=utf-8"):
+        self._finish_api_log(code)
         raw = text.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -18661,7 +19153,7 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = parse_qs(parsed.query)
         self._mcp_ok = False
-        api_log_request("GET", path)
+        self._begin_api_log("GET", path)
 
         # ---- first-run / incomplete-setup gate --------------------------
         if setup_required():
@@ -18802,6 +19294,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(500, {"ok": False, "error": str(e)})
         elif path == "/api/settings/idle":
             self.send_json(200, {"ok": True, **idle_settings()})
+        elif path == "/api/settings/power":
+            self.send_json(200, {"ok": True, **power_config()})
         elif path == "/api/benchmark":
             self.send_json(200, {"ok": True, "items": read_benchmarks()})
         elif path == "/api/estimate":
@@ -19308,7 +19802,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
-        api_log_request("POST", path)
+        self._begin_api_log("POST", path)
 
         if path == "/api/setup/status":
             self.handle_setup_status()
@@ -19499,6 +19993,20 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/settings/idle":
             cfg = save_idle_settings(body.get("enabled"), body.get("minutes"))
             self.send_json(200, {"ok": True, **cfg})
+        elif path == "/api/settings/power":
+            try:
+                cfg = save_power_config(body if isinstance(body, dict) else {})
+                log_event(
+                    "system",
+                    "power settings updated: "
+                    f"base_w={cfg['base_w']} rate={cfg['rate_per_kwh']} "
+                    f"{cfg['currency']} efficiency={cfg['psu_efficiency']}%",
+                )
+                self.send_json(200, {"ok": True, **cfg})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
         elif path == "/api/benchmark":
             model = (body.get("model") or "").strip()
             if not model:
@@ -19717,6 +20225,86 @@ class Handler(BaseHTTPRequestHandler):
             scope = "full" if body.get("scope") == "full" else "chat"
             token, info = create_api_key(name, scope)
             self.send_json(200, {"ok": True, "token": token, "key": info})
+        elif path == "/api/keys/reveal":
+            kid = str(body.get("id") or "").strip()
+            try:
+                token, info = reveal_api_key(kid)
+                self.send_json(200, {"ok": True, "token": token, "key": info})
+            except LookupError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+        elif path == "/api/keys/export/verify":
+            if not _current_pw_ok(
+                body.get("password") or body.get("admin_password") or body.get("current_password")
+            ):
+                log_event("api", "API keys export rejected: invalid admin password", "WARNING")
+                self.send_json(
+                    403,
+                    {
+                        "ok": False,
+                        "code": "bad_admin_password",
+                        "error": "รหัสผ่านบัญชีผู้ดูแลไม่ถูกต้อง",
+                    },
+                )
+                return
+            self.send_json(200, {"ok": True})
+        elif path == "/api/keys/export":
+            if not _current_pw_ok(
+                body.get("password") or body.get("admin_password") or body.get("current_password")
+            ):
+                log_event("api", "API keys export rejected: invalid admin password", "WARNING")
+                self.send_json(
+                    403,
+                    {
+                        "ok": False,
+                        "code": "bad_admin_password",
+                        "error": "รหัสผ่านบัญชีผู้ดูแลไม่ถูกต้อง",
+                    },
+                )
+                return
+            try:
+                envelope = export_api_keys(
+                    body.get("file_password") or body.get("filePassword") or "",
+                    body.get("iterations"),
+                )
+            except ApiKeysFileError as e:
+                self.send_json(400, {"ok": False, "code": e.code, "error": str(e)})
+                return
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+                return
+            filename = "api-keys-" + time.strftime("%Y%m%d-%H%M%S") + ".json"
+            log_event("api", f"exported encrypted API keys ({envelope.get('key_count', 0)} keys)")
+            self.send_json(200, {"ok": True, "filename": filename, **envelope})
+        elif path == "/api/keys/import":
+            envelope = body.get("envelope")
+            if envelope is None:
+                envelope = body.get("file")
+            if envelope is None:
+                envelope = body.get("data")
+            if envelope is None and body.get("ciphertext"):
+                envelope = body
+            try:
+                res = import_api_keys(
+                    envelope,
+                    body.get("file_password")
+                    or body.get("filePassword")
+                    or body.get("password")
+                    or "",
+                )
+                log_event(
+                    "api",
+                    f"imported API keys: added={res.get('imported', 0)} "
+                    f"skipped={res.get('skipped', 0)}",
+                )
+                self.send_json(200, res)
+            except ApiKeysFileError as e:
+                self.send_json(400, {"ok": False, "code": e.code, "error": str(e)})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
         elif path == "/api/keys/rotate":
             kid = str(body.get("id") or "").strip()
             try:
@@ -21354,6 +21942,7 @@ def main():
     os.makedirs(STATE_DIR, exist_ok=True)
     init_auth()
     load_gateway_state()
+    load_power_config()
     load_presets()
     _hf_load_jobs()
     log_event("system", f"dashboard starting on {BIND}:{PORT} (log_dir={LOG_DIR})")

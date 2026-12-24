@@ -74,8 +74,8 @@
     statusBusy: false,
     modelsBusy: false,
     logsBusy: false,
-    logs: { category: "all", level: "", q: "", meta: null, last: null },
-    power: { period: "day", seq: 0, busy: false, data: null, samples: null, points: [], error: null },
+    logs: { category: "all", level: "", q: "", hidePolling: true, meta: null, last: null },
+    power: { period: "day", seq: 0, busy: false, data: null, samples: null, points: [], error: null, config: null },
     health: { busy: false, data: null },
     systemOps: { busy: false, data: null, restarting: false },
     resetAi: { challenge: null, preview: null, busy: false, timer: null },
@@ -6173,6 +6173,7 @@
     }
     if (ok) toast("คัดลอกแล้ว");
     else toast("คัดลอกไม่สำเร็จ — เลือกข้อความแล้วกด Ctrl+C", true);
+    return ok;
   }
 
   async function loadApi() {
@@ -6212,26 +6213,31 @@
       body.innerHTML = `<tr><td colspan="6" class="muted">ยังไม่มีคีย์ — สร้างด้านบนได้เลย</td></tr>`;
       return;
     }
+    const cell = (label, text, cls) => {
+      const td = document.createElement("td");
+      if (cls) td.className = cls;
+      td.dataset.label = label;
+      td.textContent = text;
+      return td;
+    };
     for (const k of keys) {
       const tr = document.createElement("tr");
-      const name = document.createElement("td");
-      name.className = "model-name";
-      name.textContent = k.name;
+      const name = cell("Name", k.name, "model-name");
       const prefix = document.createElement("td");
+      prefix.dataset.label = "Prefix";
       const pc = document.createElement("code");
       pc.textContent = k.prefix;
       prefix.appendChild(pc);
       const scope = document.createElement("td");
+      scope.dataset.label = "Scope";
       const pill = document.createElement("span");
       pill.className = `pill ${k.scope === "full" ? "loaded" : "embedding"}`;
       pill.textContent = k.scope;
       scope.appendChild(pill);
-      const reqs = document.createElement("td");
-      reqs.textContent = fmtNum(k.requests);
-      const last = document.createElement("td");
-      last.className = "ctx";
-      last.textContent = fmtAgo(k.last_used);
+      const reqs = cell("Requests", fmtNum(k.requests));
+      const last = cell("Last used", fmtAgo(k.last_used), "ctx");
       const act = document.createElement("td");
+      act.className = "key-actions-cell";
       const wrap = document.createElement("div");
       wrap.className = "key-actions";
       const rename = document.createElement("button");
@@ -6241,20 +6247,33 @@
       rename.title = "เปลี่ยนชื่อคีย์ (คีย์เดิมใช้งานต่อได้)";
       rename.addEventListener("click", () => renameKey(k));
       wrap.appendChild(rename);
-      if (k.token) {
+      const copyable = k.copyable !== undefined ? !!k.copyable : !!k.token;
+      if (copyable) {
         const copy = document.createElement("button");
-        copy.className = "btn ghost small";
+        copy.className = "btn ghost small key-copy-btn";
         copy.type = "button";
         copy.textContent = "คัดลอก";
         copy.title = "คัดลอก API key นี้";
-        copy.addEventListener("click", () => copyText(k.token));
+        copy.addEventListener("click", () => copyApiKey(k, copy));
         wrap.appendChild(copy);
       } else {
+        const legacyTip = "คีย์เก่าเก็บแค่ hash — ต้อง Rotate ก่อนจึงจะคัดลอกได้";
+        const copy = document.createElement("button");
+        copy.className = "btn ghost small key-copy-btn";
+        copy.type = "button";
+        copy.textContent = "คัดลอก";
+        copy.disabled = true;
+        copy.title = legacyTip;
+        wrap.appendChild(copy);
+        // Disabled buttons do not reliably show title tooltips on touch devices,
+        // so also expose the hint on the row and action wrapper.
+        tr.title = legacyTip;
+        wrap.title = legacyTip;
         const rotate = document.createElement("button");
-        rotate.className = "btn ghost small";
+        rotate.className = "btn ghost small key-rotate-btn";
         rotate.type = "button";
         rotate.textContent = "หมุนคีย์";
-        rotate.title = "คีย์เดิมเก็บแบบ hash เท่านั้น — สร้างคีย์ใหม่แทน";
+        rotate.title = "Rotate เพื่อสร้างคีย์ใหม่และเปิดให้คัดลอกได้ (คีย์เดิมเก็บแค่ hash)";
         rotate.addEventListener("click", () => rotateKey(k));
         wrap.appendChild(rotate);
       }
@@ -6267,6 +6286,30 @@
       act.appendChild(wrap);
       tr.append(name, prefix, scope, reqs, last, act);
       body.appendChild(tr);
+    }
+  }
+
+  async function copyApiKey(k, btn) {
+    if (!k || !k.id) return;
+    try {
+      const res = await api("/api/keys/reveal", {
+        method: "POST",
+        body: JSON.stringify({ id: k.id }),
+      });
+      if (!res || !res.token) throw new Error("ไม่พบคีย์นี้");
+      const copied = await copyText(res.token);
+      if (!copied) return;
+      if (btn) {
+        btn.textContent = "คัดลอกแล้ว";
+        btn.disabled = true;
+        clearTimeout(btn._copyTimer);
+        btn._copyTimer = setTimeout(() => {
+          btn.textContent = "คัดลอก";
+          btn.disabled = false;
+        }, 1500);
+      }
+    } catch (e) {
+      toast(`คัดลอกคีย์ไม่สำเร็จ: ${e.message}`, true);
     }
   }
 
@@ -6333,6 +6376,202 @@
       await loadApi();
     } catch (e) {
       toast(`หมุนคีย์ไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  let keyExportAdminPw = "";
+  let keyImportEnvelope = null;
+
+  function setKeyModalError(id, msg) {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = msg || "";
+    el.classList.toggle("hidden", !msg);
+  }
+
+  function downloadJsonFile(filename, obj) {
+    const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename || "api-keys.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function openKeyExportAdmin() {
+    keyExportAdminPw = "";
+    if ($("keyExportAdminPw")) $("keyExportAdminPw").value = "";
+    setKeyModalError("keyExportAdminError", "");
+    $("keyExportAdminModal")?.classList.remove("hidden");
+    setTimeout(() => $("keyExportAdminPw")?.focus(), 20);
+  }
+
+  function closeKeyExportAdmin() {
+    $("keyExportAdminModal")?.classList.add("hidden");
+    if ($("keyExportAdminPw")) $("keyExportAdminPw").value = "";
+    setKeyModalError("keyExportAdminError", "");
+  }
+
+  function openKeyExportFile() {
+    if ($("keyExportFilePw")) $("keyExportFilePw").value = "";
+    if ($("keyExportFilePw2")) $("keyExportFilePw2").value = "";
+    setKeyModalError("keyExportFileError", "");
+    $("keyExportFileModal")?.classList.remove("hidden");
+    setTimeout(() => $("keyExportFilePw")?.focus(), 20);
+  }
+
+  function closeKeyExportFile() {
+    $("keyExportFileModal")?.classList.add("hidden");
+    if ($("keyExportFilePw")) $("keyExportFilePw").value = "";
+    if ($("keyExportFilePw2")) $("keyExportFilePw2").value = "";
+    setKeyModalError("keyExportFileError", "");
+  }
+
+  async function keyExportAdminNext() {
+    const pw = $("keyExportAdminPw")?.value || "";
+    if (!pw) {
+      setKeyModalError("keyExportAdminError", "กรุณากรอกรหัสผ่านบัญชีผู้ดูแล");
+      return;
+    }
+    const btn = $("keyExportAdminNext");
+    if (btn) btn.disabled = true;
+    setKeyModalError("keyExportAdminError", "");
+    try {
+      // Verify against the backend before advancing to the file-password step.
+      await api("/api/keys/export/verify", {
+        method: "POST",
+        body: JSON.stringify({ password: pw }),
+      });
+      keyExportAdminPw = pw;
+      if ($("keyExportAdminPw")) $("keyExportAdminPw").value = "";
+      $("keyExportAdminModal")?.classList.add("hidden");
+      openKeyExportFile();
+    } catch (e) {
+      setKeyModalError(
+        "keyExportAdminError",
+        e.status === 403
+          ? "รหัสผ่านบัญชีผู้ดูแลไม่ถูกต้อง"
+          : (e.message || "ตรวจสอบรหัสผ่านไม่สำเร็จ")
+      );
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function submitKeyExport() {
+    const pw = $("keyExportFilePw")?.value || "";
+    const pw2 = $("keyExportFilePw2")?.value || "";
+    if (!pw.trim()) {
+      setKeyModalError("keyExportFileError", "ต้องตั้งรหัสผ่านไฟล์ก่อน");
+      return;
+    }
+    if (pw !== pw2) {
+      setKeyModalError("keyExportFileError", "รหัสผ่านไฟล์กับรหัสยืนยันไม่ตรงกัน");
+      return;
+    }
+    const btn = $("keyExportFileSubmit");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/keys/export", {
+        method: "POST",
+        body: JSON.stringify({ password: keyExportAdminPw, file_password: pw }),
+      });
+      const { ok, filename, ...envelope } = res || {};
+      downloadJsonFile(filename || "api-keys-export.json", envelope);
+      toast("Export API keys แล้ว — เก็บไฟล์และรหัสผ่านไฟล์ไว้ให้ปลอดภัย");
+      keyExportAdminPw = "";
+      closeKeyExportFile();
+      closeKeyExportAdmin();
+    } catch (e) {
+      const code = e.body && e.body.code;
+      if (code === "bad_admin_password" || e.status === 403) {
+        closeKeyExportFile();
+        openKeyExportAdmin();
+        setKeyModalError("keyExportAdminError", e.message || "รหัสผ่านบัญชีผู้ดูแลไม่ถูกต้อง");
+      } else {
+        setKeyModalError("keyExportFileError", e.message || "Export API keys ไม่สำเร็จ");
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function openKeyImportModal(filename, envelope) {
+    keyImportEnvelope = envelope;
+    const label = $("keyImportFileName");
+    if (label) label.textContent = filename || "api-keys.json";
+    if ($("keyImportPw")) $("keyImportPw").value = "";
+    setKeyModalError("keyImportError", "");
+    $("keyImportModal")?.classList.remove("hidden");
+    setTimeout(() => $("keyImportPw")?.focus(), 20);
+  }
+
+  function closeKeyImportModal() {
+    $("keyImportModal")?.classList.add("hidden");
+    if ($("keyImportPw")) $("keyImportPw").value = "";
+    setKeyModalError("keyImportError", "");
+    keyImportEnvelope = null;
+  }
+
+  async function handleKeyImportFile(file) {
+    if (!file) return;
+    let envelope;
+    try {
+      const text = await file.text();
+      envelope = JSON.parse(text);
+      if (!envelope || typeof envelope !== "object" || !envelope.ciphertext) {
+        throw new Error("ไฟล์สำรอง API keys ไม่ถูกต้อง");
+      }
+    } catch (e) {
+      toast(`ไฟล์สำรอง API keys ไม่ถูกต้อง: ${e.message}`, true);
+      return;
+    }
+    openKeyImportModal(file.name || "api-keys.json", envelope);
+  }
+
+  async function submitKeyImport() {
+    const pw = $("keyImportPw")?.value || "";
+    if (!pw.trim()) {
+      setKeyModalError("keyImportError", "กรุณากรอกรหัสผ่านไฟล์");
+      return;
+    }
+    if (!keyImportEnvelope) {
+      setKeyModalError("keyImportError", "ไฟล์สำรอง API keys ไม่ถูกต้อง");
+      return;
+    }
+    const btn = $("keyImportSubmit");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/keys/import", {
+        method: "POST",
+        body: JSON.stringify({ envelope: keyImportEnvelope, file_password: pw }),
+      });
+      closeKeyImportModal();
+      await loadApi();
+      const summary = `Import API keys สำเร็จ: เพิ่ม ${res.imported || 0} คีย์ · ข้าม ${res.skipped || 0}`;
+      toast(summary);
+      if (Array.isArray(res.warnings) && res.warnings.length) {
+        const tr = (txt) => {
+          const i18n = window.LMI18N;
+          const fn = i18n && typeof i18n.t === "function" ? i18n.t : null;
+          return fn ? fn(String(txt)) : String(txt);
+        };
+        await uiConfirm({
+          title: "Import API keys",
+          message: summary,
+          detail: res.warnings.map(tr).join("\n"),
+          confirmText: "ตกลง",
+          cancelText: "ปิด",
+          danger: false,
+        });
+      }
+    } catch (e) {
+      setKeyModalError("keyImportError", e.message || "Import API keys ไม่สำเร็จ");
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -7962,12 +8201,16 @@
     const lines = Number($("logLines")?.value) || 200;
     const level = $("logLevel")?.value || "";
     const q = ($("logSearch")?.value || "").trim();
+    const hidePollingEl = $("logHidePolling");
+    const hidePolling = hidePollingEl ? !!hidePollingEl.checked : true;
     state.logs.level = level;
     state.logs.q = q;
+    state.logs.hidePolling = hidePolling;
     try {
       const params = new URLSearchParams({ category, lines: String(lines) });
       if (level) params.set("level", level);
       if (q) params.set("q", q);
+      if (hidePolling) params.set("hide_polling", "1");
       const data = await api(`/api/logs/stream?${params.toString()}`);
       state.logs.last = data;
       const fileEl = $("logFile");
@@ -7975,7 +8218,7 @@
       const items = Array.isArray(data.lines) ? data.lines : [];
       const countEl = $("logCount");
       if (countEl) {
-        countEl.textContent = `${fmtNum(items.length)} บรรทัด · หมวด ${logCatLabel(data.category || category)}${level ? ` · ระดับ ${level}` : ""}${q ? ` · ค้นหา “${q}”` : ""}`;
+        countEl.textContent = `${fmtNum(items.length)} บรรทัด · หมวด ${logCatLabel(data.category || category)}${level ? ` · ระดับ ${level}` : ""}${q ? ` · ค้นหา “${q}”` : ""}${hidePolling ? " · ซ่อน polling GET" : ""}`;
       }
       setBadge($("logsBadge"), `${fmtNum(items.length)} lines`, items.length ? "up" : "");
       const atBottom = pre ? pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30 : true;
@@ -7988,7 +8231,7 @@
         const rawMeta = state.logs.meta || {};
         raw.textContent = JSON.stringify(
           {
-            query: { category, lines, level: level || null, q: q || null },
+            query: { category, lines, level: level || null, q: q || null, hide_polling: hidePolling },
             category: data.category,
             file: data.file,
             count: data.count ?? items.length,
@@ -8172,16 +8415,45 @@
     }
   }
 
+  function powerCurrencySymbol(cur) {
+    return String(cur || "THB").trim().toUpperCase() === "USD" ? "$" : "฿";
+  }
+
+  function fmtPowerCost(n, currency) {
+    const v = Number(n);
+    if (!Number.isFinite(v)) return "—";
+    const sym = powerCurrencySymbol(currency);
+    const abs = Math.abs(v);
+    const dec = abs >= 1 || abs === 0 ? 2 : 4;
+    return `${sym}${v.toFixed(dec)}`;
+  }
+
   function renderPower(data, samples) {
     const period = data.period || state.power.period;
     const latest = data.latest || null;
     const cur = data.current || {};
     const stats = data.stats || {};
+    const cfg = data.config || {};
+    const currency = cfg.currency || stats.currency || "THB";
+    const rate = Number(cfg.rate_per_kwh ?? stats.rate_per_kwh ?? 4.5);
+    const eff = Number(cfg.psu_efficiency ?? stats.psu_efficiency ?? 100);
     const isNow = period === "now";
     const total = isNow ? (cur.total_w ?? latest?.total_w ?? 0) : (latest?.total_w ?? stats.avg_w ?? 0);
     const gpu = isNow ? (cur.gpu_w ?? latest?.gpu_w ?? 0) : (latest?.gpu_w ?? stats.avg_gpu_w ?? 0);
     const cpu = isNow ? (cur.cpu_w ?? latest?.cpu_w ?? 0) : (latest?.cpu_w ?? stats.avg_cpu_w ?? 0);
     const base = isNow ? (cur.base_w ?? latest?.base_w ?? 0) : (latest?.base_w ?? stats.avg_base_w ?? 0);
+    const energy = Number(stats.energy_kwh || 0);
+    const cost = Number(stats.cost || 0);
+    const idleKwh = Number(stats.idle_kwh || 0);
+    const infKwh = Number(stats.inference_kwh || 0);
+    const idleCost = Number(stats.idle_cost ?? idleKwh * rate);
+    const infCost = Number(stats.inference_cost ?? infKwh * rate);
+    const hourlyKwh = Number((isNow ? (cur.hourly_kwh ?? latest?.hourly_kwh) : stats.hourly_kwh) || 0);
+    const costPerHour = Number((isNow ? (cur.cost_per_hour ?? cur.estimated_cost_per_hour) : stats.cost_per_hour) || 0);
+    const gpuUtil = cur.gpu_util ?? latest?.gpu_util;
+    const isInference = isNow
+      ? !!(cur.is_inference ?? (gpuUtil != null && Number(gpuUtil) > 5))
+      : false;
     const setText = (id, txt) => { const el = $(id); if (el) el.textContent = txt; };
     setText("powerTotal", fmtW(total));
     setText("powerGpu", fmtW(gpu));
@@ -8189,12 +8461,20 @@
     setText("powerBase", fmtW(base));
     setText("powerAvg", fmtW(stats.avg_w));
     setText("powerMax", fmtW(stats.max_w));
-    setText("powerEnergy", isNow ? "—" : `${Number(stats.energy_kwh || 0).toFixed(3)} kWh`);
+    if (isNow) {
+      setText("powerEnergy", hourlyKwh > 0 ? `${hourlyKwh.toFixed(3)} kWh/h · ${fmtPowerCost(costPerHour, currency)}/h` : "—");
+      setText("powerCost", `${fmtPowerCost(costPerHour, currency)}/h`);
+      setText("powerIdleInference", `${isInference ? "Inference" : "Idle"}${gpuUtil != null ? ` · ${Number(gpuUtil).toFixed(0)}%` : ""}`);
+    } else {
+      setText("powerEnergy", `${energy.toFixed(3)} kWh · ${fmtPowerCost(cost, currency)}`);
+      setText("powerCost", fmtPowerCost(cost, currency));
+      setText("powerIdleInference", `Idle ${idleKwh.toFixed(3)} · Inf ${infKwh.toFixed(3)} kWh`);
+    }
     setText("powerSamples", fmtNum(stats.samples ?? 0));
     const meta = $("powerMeta");
     if (meta) {
       const lastTs = latest?.ts || data.generated_at;
-      meta.textContent = `${powerPeriodLabel(period)} · อัปเดต ${fmtAgo(lastTs)} · ตัวอย่างทุก ${data.sample_interval_sec ?? "?"} วิ · เก็บย้อนหลัง ${data.retention_days ?? "?"} วัน${stats.window_sec ? ` · ช่วง ${fmtNum(Math.round(stats.window_sec / 60))} นาที` : ""}`;
+      meta.textContent = `${powerPeriodLabel(period)} · อัปเดต ${fmtAgo(lastTs)} · ตัวอย่างทุก ${data.sample_interval_sec ?? "?"} วิ · เก็บย้อนหลัง ${data.retention_days ?? "?"} วัน${stats.window_sec ? ` · ช่วง ${fmtNum(Math.round(stats.window_sec / 60))} นาที` : ""} · ${fmtPowerCost(rate, currency)}/kWh · PSU ${eff}%`;
     }
     const okLive = !!latest;
     setBadge($("powerStatus"), `${powerPeriodLabel(period)}${okLive ? "" : " · ไม่มีข้อมูล"}`, okLive ? "up" : "warn");
@@ -8205,8 +8485,13 @@
     ];
     if (isNow) {
       rows.push({ label: "GPU util / CPU util", value: `${cur.gpu_util != null ? `${Number(cur.gpu_util).toFixed(0)}%` : "—"} / ${cur.cpu_util != null ? `${Number(cur.cpu_util).toFixed(0)}%` : "—"}`, cls: "" });
+      rows.push({ label: "โหลดปัจจุบัน", value: isInference ? "Inference" : "Idle", cls: isInference ? "up" : "" });
+      rows.push({ label: "ประมาณการต่อชั่วโมง", value: `${fmtPowerCost(costPerHour, currency)}/h · ${eff}% PSU`, cls: "" });
       rows.push({ label: "ตัวอย่างล่าสุด", value: latest?.time ? fmtTime(latest.ts) : "—", cls: "" });
     } else {
+      rows.push({ label: "Idle", value: `${idleKwh.toFixed(3)} kWh · ${fmtPowerCost(idleCost, currency)}`, cls: "" });
+      rows.push({ label: "Inference", value: `${infKwh.toFixed(3)} kWh · ${fmtPowerCost(infCost, currency)}`, cls: "up" });
+      rows.push({ label: "PSU / rate", value: `${eff}% · ${fmtPowerCost(rate, currency)}/kWh`, cls: "warn" });
       rows.push({ label: "ช่วงเวลา / bucket", value: `${fmtWindow(stats.window_sec)} · ${stats.bucket_sec ? `${fmtNum(stats.bucket_sec)}s` : "—"}`, cls: "" });
       rows.push({ label: "ข้อมูลล่าสุด", value: latest?.time ? fmtTime(latest.ts) : "—", cls: "" });
     }
@@ -10083,11 +10368,68 @@
       loadConfig(),
       loadLmSettings(),
       loadIdle(),
+      loadPowerSettings(),
       loadOwImageSettings(),
       loadComfySettings(),
       loadSystemSettings(),
       loadDiskOverview(),
     ]);
+  }
+
+  async function loadPowerSettings() {
+    try {
+      const res = await api("/api/settings/power");
+      if ($("powerRate")) $("powerRate").value = res.rate_per_kwh ?? 4.5;
+      if ($("powerCurrency")) $("powerCurrency").value = res.currency || "THB";
+      if ($("powerBaseW")) $("powerBaseW").value = res.base_w ?? 35;
+      if ($("powerPsuEff")) $("powerPsuEff").value = res.psu_efficiency ?? 100;
+      state.power.config = res;
+      setBadge(
+        $("powerSettingsStatus"),
+        `${res.rate_per_kwh ?? 4.5} ${res.currency || "THB"}/kWh · ${res.base_w ?? 35}W · PSU ${res.psu_efficiency ?? 100}%`,
+        "up"
+      );
+    } catch (e) {
+      setBadge($("powerSettingsStatus"), `โหลดไม่ได้: ${e.message}`, "down");
+    }
+  }
+
+  async function savePowerSettings() {
+    const btn = $("savePowerSettings");
+    const payload = {
+      rate_per_kwh: Number($("powerRate")?.value),
+      currency: $("powerCurrency")?.value || "THB",
+      base_w: Number($("powerBaseW")?.value),
+      psu_efficiency: Number($("powerPsuEff")?.value),
+    };
+    if (!Number.isFinite(payload.rate_per_kwh) || !Number.isFinite(payload.base_w) || !Number.isFinite(payload.psu_efficiency)) {
+      toast("กรุณากรอกตัวเลขให้ถูกต้อง", true);
+      return;
+    }
+    if (payload.psu_efficiency <= 0 || payload.psu_efficiency > 100) {
+      toast("PSU Efficiency ต้องอยู่ระหว่าง 1–100%", true);
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/settings/power", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      state.power.config = res;
+      setBadge(
+        $("powerSettingsStatus"),
+        `${res.rate_per_kwh} ${res.currency}/kWh · ${res.base_w}W · PSU ${res.psu_efficiency}%`,
+        "up"
+      );
+      toast("บันทึกค่าค่าไฟฟ้าแล้ว");
+      if ($("powerBaseW")) $("powerBaseW").value = res.base_w;
+      loadPower();
+    } catch (e) {
+      toast(`บันทึกค่าค่าไฟฟ้าไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   async function restartLm() {
@@ -11738,6 +12080,23 @@
 
     $("keyCreate").addEventListener("click", createKey);
     $("newKeyCopy").addEventListener("click", () => copyText($("newKeyValue").textContent));
+    $("keysExportBtn")?.addEventListener("click", openKeyExportAdmin);
+    $("keyExportAdminCancel")?.addEventListener("click", closeKeyExportAdmin);
+    $("keyExportAdminNext")?.addEventListener("click", keyExportAdminNext);
+    $("keyExportAdminPw")?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); keyExportAdminNext(); } });
+    $("keyExportFileBack")?.addEventListener("click", () => { closeKeyExportFile(); openKeyExportAdmin(); });
+    $("keyExportFileSubmit")?.addEventListener("click", submitKeyExport);
+    $("keyExportFileModal")?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submitKeyExport(); } });
+    $("keysImportBtn")?.addEventListener("click", () => $("keysImportInput")?.click());
+    $("keysImportInput")?.addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      handleKeyImportFile(file);
+    });
+    $("keyImportCancel")?.addEventListener("click", closeKeyImportModal);
+    $("keyImportSubmit")?.addEventListener("click", submitKeyImport);
+    $("keyImportModal")?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submitKeyImport(); } });
+    $("savePowerSettings")?.addEventListener("click", savePowerSettings);
     $("apiEnabled").addEventListener("change", saveApiToggle);
     $("apiRequireKey").addEventListener("change", saveApiToggle);
     document.querySelectorAll("[data-copy]").forEach((b) => {
@@ -11772,6 +12131,7 @@
     $("logRefresh").addEventListener("click", () => { loadLogs(); loadLogsMeta(); });
     $("logLines").addEventListener("change", loadLogs);
     $("logAuto").addEventListener("change", () => { if ($("logAuto").checked) loadLogs(); });
+    $("logHidePolling")?.addEventListener("change", loadLogs);
     $("logLevel")?.addEventListener("change", loadLogs);
     $("logPrune")?.addEventListener("click", pruneLogs);
     let logSearchTimer = null;
@@ -12034,6 +12394,7 @@
       loadPresets(),
       loadBenchmarks(),
       loadIdle(),
+      loadPowerSettings(),
       loadAuthInfo(),
       loadSetupStatus(),
       loadComponents(),

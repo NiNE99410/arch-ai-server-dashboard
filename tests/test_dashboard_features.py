@@ -2918,5 +2918,600 @@ class ModelsDirDefaultTests(unittest.TestCase):
         resync.assert_called_once_with(reason="dashboard-settings")
 
 
+
+class ApiKeyEncryptionExportTests(unittest.TestCase):
+    def setUp(self):
+        import stat  # noqa: F401  (used in assertions below)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.keys_file = self.root / "api-keys.json"
+        self.secret_file = self.root / "api-key-secret"
+        self.state = {"api_enabled": True, "require_key": True, "keys": []}
+        self._patches = [
+            mock.patch.object(SERVER, "STATE_DIR", str(self.root)),
+            mock.patch.object(SERVER, "KEYS_FILE", str(self.keys_file)),
+            mock.patch.object(SERVER, "API_KEY_SECRET_FILE", str(self.secret_file)),
+            mock.patch.object(SERVER, "_gateway_state", self.state),
+            mock.patch.object(SERVER, "ENV", {}),
+            mock.patch.dict(os.environ, {"DASHBOARD_API_KEY_SECRET": ""}),
+            mock.patch.object(SERVER, "API_KEYS_EXPORT_KDF_ITERATIONS", 1000),
+        ]
+        for patch in self._patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in reversed(self._patches):
+            patch.stop()
+        self._tmp.cleanup()
+
+    def _post(self, path, body):
+        handler = object.__new__(SERVER.Handler)
+        handler.path = path
+        handler.client_address = ("127.0.0.1", 50000)
+        handler._body = body
+        handler.responses = []
+        handler.read_body = lambda: handler._body
+        handler.is_authed = lambda: True
+        handler.send_json = (
+            lambda code, obj, extra_headers=None: handler.responses.append(
+                (code, obj, extra_headers or {})
+            )
+        )
+        handler.send_text = handler.send_json
+        with mock.patch.object(SERVER, "setup_required", lambda: False):
+            handler.do_POST()
+        return handler.responses[-1]
+
+    def test_create_key_encrypts_at_rest_reveal_and_copyable(self):
+        import stat
+
+        token, info = SERVER.create_api_key("laptop", "chat")
+        self.assertTrue(token.startswith("lmsd_"))
+        self.assertNotIn("token", info)
+        self.assertTrue(info["copyable"])
+        self.assertFalse(info["legacy"])
+
+        raw_text = self.keys_file.read_text(encoding="utf-8")
+        self.assertNotIn(token, raw_text)
+        stored = json.loads(raw_text)
+        self.assertIn("token_enc", stored["keys"][0])
+        self.assertNotIn("token", stored["keys"][0])
+
+        self.assertTrue(self.secret_file.exists())
+        self.assertEqual(stat.S_IMODE(os.stat(self.secret_file).st_mode), 0o600)
+
+        # Reload from disk (new process equivalent) and reveal the full token.
+        SERVER._gateway_state["keys"] = []
+        SERVER.load_gateway_state()
+        kid = SERVER._gateway_state["keys"][0]["id"]
+        public = SERVER.public_key(SERVER._gateway_state["keys"][0])
+        self.assertNotIn("token", public)
+        self.assertTrue(public["copyable"])
+        revealed, pub = SERVER.reveal_api_key(kid)
+        self.assertEqual(revealed, token)
+        self.assertEqual(pub["id"], kid)
+
+        # Reveal endpoint returns the full token only for a valid id.
+        code, payload, _ = self._post("/api/keys/reveal", {"id": kid})
+        self.assertEqual(code, 200)
+        self.assertEqual(payload["token"], token)
+        code, payload, _ = self._post("/api/keys/reveal", {"id": "missing"})
+        self.assertEqual(code, 404)
+        self.assertFalse(payload["ok"])
+
+    def test_legacy_key_without_ciphertext_is_not_crash_and_asks_rotate(self):
+        legacy_id = "key_legacy00000001"
+        data = {
+            "api_enabled": True,
+            "require_key": True,
+            "keys": [
+                {
+                    "id": legacy_id,
+                    "name": "old-key",
+                    "prefix": "lmsd_old…",
+                    "hash": hashlib.sha256(b"lmsd_old_token").hexdigest(),
+                    "scope": "chat",
+                    "created_at": time.time(),
+                    "last_used": None,
+                    "requests": 0,
+                },
+                {
+                    "id": "key_broken0000001",
+                    "name": "broken-enc",
+                    "prefix": "lmsd_brk…",
+                    "hash": hashlib.sha256(b"lmsd_broken").hexdigest(),
+                    "scope": "chat",
+                    "created_at": time.time(),
+                    "last_used": None,
+                    "requests": 0,
+                    "token_enc": "v1:not-valid-base64!!!",
+                },
+            ],
+        }
+        self.keys_file.write_text(json.dumps(data), encoding="utf-8")
+        SERVER.load_gateway_state()
+        keys = {k["id"]: k for k in SERVER._gateway_state["keys"]}
+        info = SERVER.public_key(keys[legacy_id])
+        self.assertFalse(info["copyable"])
+        self.assertTrue(info["legacy"])
+        with self.assertRaises(LookupError) as ctx:
+            SERVER.reveal_api_key(legacy_id)
+        self.assertIn("Rotate", str(ctx.exception))
+        # Corrupted ciphertext is treated like a legacy key instead of crashing.
+        broken = SERVER.public_key(keys["key_broken0000001"])
+        self.assertFalse(broken["copyable"])
+        code, payload, _ = self._post("/api/keys/reveal", {"id": legacy_id})
+        self.assertEqual(code, 404)
+        self.assertIn("Rotate", payload["error"])
+
+        # Saving unrelated state must not drop an undecryptable ciphertext:
+        # restoring the correct master key can still recover that key later.
+        SERVER.save_gateway_state()
+        saved = {k["id"]: k for k in json.loads(self.keys_file.read_text())["keys"]}
+        self.assertEqual(
+            saved["key_broken0000001"].get("token_enc"), "v1:not-valid-base64!!!"
+        )
+        self.assertNotIn("token", saved["key_broken0000001"])
+
+    def test_export_requires_admin_password_and_non_empty_file_password(self):
+        token, info = SERVER.create_api_key("export-me", "full")
+        admin_pw = "AdminPass123!"
+        admin_hash = SERVER.hash_password(admin_pw, salt=b"0123456789abcdef")
+        with mock.patch.object(SERVER, "ADMIN_PW_HASH", admin_hash):
+            # Step 1 of the export modal verifies the admin password server-side.
+            code, payload, _ = self._post(
+                "/api/keys/export/verify", {"password": "wrong-admin"}
+            )
+            self.assertEqual(code, 403)
+            self.assertEqual(payload.get("code"), "bad_admin_password")
+            code, payload, _ = self._post(
+                "/api/keys/export/verify", {"password": admin_pw}
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(payload.get("ok"))
+
+            code, payload, _ = self._post(
+                "/api/keys/export",
+                {"password": "wrong-admin", "file_password": "file-secret"},
+            )
+            self.assertEqual(code, 403)
+            self.assertEqual(payload.get("code"), "bad_admin_password")
+
+            code, payload, _ = self._post(
+                "/api/keys/export",
+                {"password": admin_pw, "file_password": "   "},
+            )
+            self.assertEqual(code, 400)
+            self.assertEqual(payload.get("code"), "file_password_required")
+
+            code, payload, _ = self._post(
+                "/api/keys/export",
+                {"password": admin_pw, "file_password": "file-secret"},
+            )
+            self.assertEqual(code, 200)
+            for field in ("version", "kdf", "salt", "nonce", "ciphertext"):
+                self.assertIn(field, payload)
+            self.assertEqual(payload["kdf"], "pbkdf2-sha256")
+            self.assertEqual(payload["version"], 1)
+            self.assertNotIn(token, json.dumps(payload))
+            self.assertNotIn(token, payload["ciphertext"])
+
+        with self.assertRaises(SERVER.ApiKeysFileError):
+            SERVER.export_api_keys("", iterations=1000)
+        with self.assertRaises(SERVER.ApiKeysFileError):
+            SERVER.export_api_keys("file-secret", iterations=1)
+        with self.assertRaises(SERVER.ApiKeysFileError):
+            SERVER.export_api_keys("file-secret", iterations=999_999_999)
+
+    def test_import_wrong_password_does_not_touch_existing_then_valid_import_copyable(self):
+        original_token, original_info = SERVER.create_api_key("laptop", "chat")
+        envelope = SERVER.export_api_keys("file-secret", iterations=1000)
+
+        # Simulate a fresh machine with its own local master key and an existing key.
+        self.secret_file = self.root / "api-key-secret-machine-b"
+        SERVER.API_KEY_SECRET_FILE = str(self.secret_file)
+        self.state["keys"] = []
+        SERVER.create_api_key("existing", "chat")
+        before_state = json.loads(self.keys_file.read_text(encoding="utf-8"))
+        existing_token, _ = SERVER.reveal_api_key(
+            next(k["id"] for k in SERVER._gateway_state["keys"] if k["name"] == "existing")
+        )
+
+        code, payload, _ = self._post(
+            "/api/keys/import",
+            {"envelope": envelope, "file_password": "wrong-file-password"},
+        )
+        self.assertEqual(code, 400)
+        self.assertEqual(payload.get("code"), "invalid_file_password")
+        after_bad = json.loads(self.keys_file.read_text(encoding="utf-8"))
+        self.assertEqual(before_state, after_bad)
+        self.assertEqual(len(SERVER._gateway_state["keys"]), 1)
+        self.assertEqual(SERVER._gateway_state["keys"][0]["name"], "existing")
+        self.assertEqual(
+            SERVER.reveal_api_key(SERVER._gateway_state["keys"][0]["id"])[0],
+            existing_token,
+        )
+
+        code, payload, _ = self._post(
+            "/api/keys/import",
+            {"envelope": envelope, "file_password": "file-secret"},
+        )
+        self.assertEqual(code, 200, payload)
+        self.assertEqual(payload["imported"], 1)
+        self.assertEqual(payload["skipped"], 0)
+        self.assertEqual(len(SERVER._gateway_state["keys"]), 2)
+        imported = next(
+            k for k in SERVER._gateway_state["keys"] if k["name"] == "laptop"
+        )
+        self.assertTrue(SERVER.public_key(imported)["copyable"])
+        self.assertEqual(SERVER.reveal_api_key(imported["id"])[0], original_token)
+
+        # The imported key is re-encrypted with the new machine's key, not plaintext.
+        raw_text = self.keys_file.read_text(encoding="utf-8")
+        self.assertNotIn(original_token, raw_text)
+        stored = json.loads(raw_text)
+        imported_disk = next(k for k in stored["keys"] if k["id"] == imported["id"])
+        self.assertIn("token_enc", imported_disk)
+        self.assertNotIn("token", imported_disk)
+
+        # Importing the same file again skips duplicates with a warning.
+        code, payload, _ = self._post(
+            "/api/keys/import",
+            {"envelope": envelope, "file_password": "file-secret"},
+        )
+        self.assertEqual(code, 200, payload)
+        self.assertEqual(payload["imported"], 0)
+        self.assertGreaterEqual(payload["skipped"], 1)
+        self.assertTrue(payload["warnings"])
+        self.assertEqual(len(SERVER._gateway_state["keys"]), 2)
+
+        # Corrupted/invalid envelope is rejected clearly.
+        code, payload, _ = self._post(
+            "/api/keys/import",
+            {"envelope": {"version": 1, "kdf": "pbkdf2-sha256"}, "file_password": "x"},
+        )
+        self.assertEqual(code, 400)
+        self.assertEqual(payload.get("code"), "invalid_file")
+        self.assertEqual(len(SERVER._gateway_state["keys"]), 2)
+
+
+class LoggingAndLogFilterTests(unittest.TestCase):
+    def test_api_logging_skips_successful_get_polling_and_logs_errors(self):
+        calls = []
+
+        def fake_log(category, message, level="INFO"):
+            calls.append((category, message, level))
+
+        with mock.patch.object(SERVER, "log_event", fake_log):
+            for path in (
+                "/api/usage",
+                "/api/images/models",
+                "/api/service/llama-swap/status",
+                "/api/health/status",
+                "/api/power/summary",
+            ):
+                SERVER.api_log_request("GET", path, 200)
+            self.assertEqual(calls, [])
+
+            SERVER.api_log_request("GET", "/api/usage", 404)
+            SERVER.api_log_request("GET", "/api/service/foo/status", 503)
+            SERVER.api_log_request("GET", "/api/health/status", 500)
+            SERVER.api_log_request("POST", "/api/keys", 200)
+            SERVER.api_log_request("POST", "/api/keys", 400)
+
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(calls[0], ("api", "GET /api/usage -> 404", "WARNING"))
+        self.assertEqual(calls[1], ("api", "GET /api/service/foo/status -> 503", "ERROR"))
+        self.assertEqual(calls[2], ("api", "GET /api/health/status -> 500", "ERROR"))
+        self.assertEqual(calls[3], ("api", "POST /api/keys", "INFO"))
+        self.assertEqual(calls[4], ("api", "POST /api/keys -> 400", "WARNING"))
+
+        # Handler context finalizes with the response status.
+        calls.clear()
+        handler = object.__new__(SERVER.Handler)
+        with mock.patch.object(SERVER, "log_event", fake_log):
+            handler._begin_api_log("GET", "/api/usage")
+            handler._finish_api_log(200)
+            self.assertEqual(calls, [])
+            handler._begin_api_log("GET", "/api/usage")
+            handler._finish_api_log(500)
+            handler._begin_api_log("GET", "/api/health/status")
+            handler._finish_api_log(503)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][2], "ERROR")
+        self.assertIn("-> 500", calls[0][1])
+        self.assertEqual(calls[1][2], "ERROR")
+        self.assertIn("-> 503", calls[1][1])
+
+    def test_hide_polling_filters_old_log_lines_and_query_param(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SERVER.core.LogStore(tmp, 1024 * 1024, 14.0, 3)
+            store.log("api", "GET /api/usage", "INFO")
+            store.log("api", "GET /api/images/models", "INFO")
+            store.log("api", "GET /api/service/llama-swap/status", "INFO")
+            store.log("api", "GET /api/usage -> 500", "ERROR")
+            store.log("api", "POST /api/keys", "INFO")
+            store.log("system", "dashboard started", "INFO")
+
+            all_lines = "\n".join(store.tail("all", 200)["lines"])
+            self.assertIn("GET /api/usage", all_lines)
+            self.assertIn("GET /api/images/models", all_lines)
+
+            hidden = store.tail("all", 200, hide_polling=True)
+            hidden_text = "\n".join(hidden["lines"])
+            self.assertTrue(hidden["hide_polling"])
+            self.assertNotIn("GET /api/images/models", hidden_text)
+            self.assertNotIn("GET /api/service/llama-swap/status", hidden_text)
+            self.assertNotIn("GET /api/usage\n", hidden_text)
+            self.assertIn("GET /api/usage -> 500", hidden_text)
+            self.assertIn("POST /api/keys", hidden_text)
+            self.assertIn("dashboard started", hidden_text)
+
+            # Category + search still compose with hide_polling.
+            api_hidden = store.tail("api", 200, q="usage", hide_polling=True)
+            api_text = "\n".join(api_hidden["lines"])
+            self.assertIn("-> 500", api_text)
+            self.assertNotIn("GET /api/images/models", api_text)
+
+            self.assertTrue(
+                SERVER.core.is_polling_log_line(
+                    "2026-01-01T00:00:00+00:00 [INFO] GET /api/usage"
+                )
+            )
+            self.assertTrue(
+                SERVER.core.is_polling_log_line(
+                    "2026-01-01T00:00:00+00:00 [INFO] GET /healthz"
+                )
+            )
+            self.assertTrue(
+                SERVER.core.is_polling_log_line(
+                    "2026-01-01T00:00:00+00:00 [INFO] GET /ready?full=1"
+                )
+            )
+            self.assertFalse(
+                SERVER.core.is_polling_log_line(
+                    "2026-01-01T00:00:00+00:00 [INFO] GET /api/usage -> 500"
+                )
+            )
+            self.assertFalse(
+                SERVER.core.is_polling_log_line(
+                    "2026-01-01T00:00:00+00:00 [INFO] POST /api/keys"
+                )
+            )
+
+            with mock.patch.object(SERVER, "LOG_STORE", store):
+                query = SERVER.log_store_query(
+                    {"category": ["all"], "lines": ["200"], "hide_polling": ["1"]}
+                )
+                self.assertTrue(query["hide_polling"])
+                self.assertNotIn("GET /api/images/models", "\n".join(query["lines"]))
+                default_query = SERVER.log_store_query(
+                    {"category": ["all"], "lines": ["200"]}
+                )
+                self.assertFalse(default_query["hide_polling"])
+
+
+class PowerCostConfigTests(unittest.TestCase):
+    def test_power_config_defaults_validation_and_persistence(self):
+        from backend_core import PowerStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = PowerStore(str(root / "power.db"))
+            cfg_path = root / "power-config.json"
+            with mock.patch.object(SERVER, "POWER_STORE", store), \
+                 mock.patch.object(SERVER, "POWER_CONFIG_FILE", str(cfg_path)):
+                defaults = SERVER.power_config()
+                self.assertEqual(defaults["rate_per_kwh"], 4.5)
+                self.assertEqual(defaults["currency"], "THB")
+                self.assertEqual(defaults["base_w"], 35.0)
+                self.assertEqual(defaults["psu_efficiency"], 100.0)
+
+                saved = SERVER.save_power_config(
+                    {
+                        "rate_per_kwh": 6.25,
+                        "currency": "USD",
+                        "base_w": 42.5,
+                        "psu_efficiency": 88,
+                    }
+                )
+                self.assertEqual(saved["rate_per_kwh"], 6.25)
+                self.assertEqual(saved["currency"], "USD")
+                self.assertEqual(saved["base_w"], 42.5)
+                self.assertEqual(saved["psu_efficiency"], 88.0)
+                self.assertTrue(cfg_path.exists())
+                self.assertEqual(json.loads(cfg_path.read_text()), saved)
+
+                # Reset in-memory values then reload from disk.
+                store.configure(
+                    base_w=35.0,
+                    rate_per_kwh=4.5,
+                    currency="THB",
+                    psu_efficiency=100.0,
+                )
+                loaded = SERVER.load_power_config()
+                self.assertEqual(loaded["rate_per_kwh"], 6.25)
+                self.assertEqual(loaded["currency"], "USD")
+                self.assertEqual(loaded["psu_efficiency"], 88.0)
+
+                with self.assertRaises(ValueError):
+                    SERVER.save_power_config({"currency": "EUR"})
+                with self.assertRaises(ValueError):
+                    SERVER.save_power_config({"psu_efficiency": 0})
+                with self.assertRaises(ValueError):
+                    SERVER.save_power_config({"rate_per_kwh": "abc"})
+
+    def test_summary_cost_psu_idle_inference_and_legacy_samples(self):
+        import sqlite3
+        from backend_core import PowerStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = PowerStore(str(root / "power.db"), sample_interval=60.0, base_w=35.0)
+            now = time.time()
+            # idle=100W, inference=200W, unknown util (old sample)=150W
+            store.insert(now - 120, 60.0, 5.0, 35.0, gpu_util=0.0)
+            store.insert(now - 60, 110.0, 5.0, 35.0, gpu_util=None)
+            store.insert(now - 10, 160.0, 5.0, 35.0, gpu_util=80.0)
+            store.configure(
+                base_w=35.0,
+                rate_per_kwh=5.5,
+                currency="USD",
+                psu_efficiency=80.0,
+            )
+            res = store.summary("hour")
+            stats = res["stats"]
+            self.assertEqual(stats["samples"], 3)
+            self.assertEqual(stats["inference_samples"], 1)
+            self.assertEqual(stats["idle_samples"], 2)  # unknown util counts as idle
+            self.assertEqual(stats["unknown_util_samples"], 1)
+            # wall kWh = sum(total_w) * 60s / 3.6e6 / 0.8
+            expect_energy = 450 * 60 / 3_600_000 / 0.8
+            expect_inf = 200 * 60 / 3_600_000 / 0.8
+            expect_idle = expect_energy - expect_inf
+            self.assertAlmostEqual(stats["energy_kwh"], expect_energy, delta=0.0002)
+            self.assertAlmostEqual(stats["inference_kwh"], expect_inf, delta=0.0002)
+            self.assertAlmostEqual(stats["idle_kwh"], expect_idle, delta=0.0002)
+            self.assertAlmostEqual(
+                stats["idle_kwh"] + stats["inference_kwh"],
+                stats["energy_kwh"],
+                delta=0.0003,
+            )
+            self.assertAlmostEqual(stats["cost"], expect_energy * 5.5, delta=0.0005)
+            self.assertAlmostEqual(
+                stats["idle_cost"] + stats["inference_cost"],
+                stats["cost"],
+                delta=0.0005,
+            )
+            self.assertAlmostEqual(stats["avg_w"], 150.0, places=2)
+            self.assertAlmostEqual(stats["avg_wall_w"], 150.0 / 0.8, places=2)
+            self.assertEqual(stats["currency"], "USD")
+            self.assertEqual(stats["rate_per_kwh"], 5.5)
+            self.assertEqual(stats["psu_efficiency"], 80.0)
+            self.assertEqual(res["config"]["currency"], "USD")
+            self.assertEqual(res["config"]["rate_per_kwh"], 5.5)
+            self.assertEqual(res["config"]["psu_efficiency"], 80.0)
+            self.assertEqual(res["config"]["base_w"], 35.0)
+            # series entries include idle/inference split and cost.
+            self.assertTrue(res["series"])
+            for point in res["series"]:
+                self.assertIn("idle_kwh", point)
+                self.assertIn("inference_kwh", point)
+                self.assertIn("cost", point)
+
+            now_res = store.summary("now")
+            cur = now_res["current"]
+            self.assertEqual(cur["total_w"], 200.0)
+            self.assertAlmostEqual(cur["wall_w"], 250.0, places=2)
+            self.assertTrue(cur["is_inference"])
+            self.assertAlmostEqual(cur["hourly_kwh"], 0.25, places=4)
+            self.assertAlmostEqual(cur["cost_per_hour"], 0.25 * 5.5, places=3)
+            self.assertEqual(now_res["stats"]["currency"], "USD")
+
+            # Old database with only the legacy columns must not crash summary().
+            old_db = root / "old-power.db"
+            conn = sqlite3.connect(old_db)
+            conn.execute(
+                "CREATE TABLE power_samples (ts INTEGER PRIMARY KEY, gpu_w REAL,"
+                " cpu_w REAL, base_w REAL, total_w REAL)"
+            )
+            conn.execute(
+                "INSERT INTO power_samples (ts, gpu_w, cpu_w, base_w, total_w)"
+                " VALUES (?,?,?,?,?)",
+                (int(now * 1000), 60.0, 5.0, 35.0, 100.0),
+            )
+            conn.commit()
+            conn.close()
+            old_store = PowerStore(str(old_db), sample_interval=60.0, base_w=35.0)
+            old_store.configure(
+                base_w=35.0, rate_per_kwh=4.5, currency="THB", psu_efficiency=90.0
+            )
+            old_res = old_store.summary("day")
+            old_stats = old_res["stats"]
+            self.assertEqual(old_stats["samples"], 1)
+            self.assertEqual(old_stats["unknown_util_samples"], 1)
+            self.assertEqual(old_stats["inference_samples"], 0)
+            self.assertEqual(old_stats["idle_samples"], 1)
+            self.assertGreater(old_stats["energy_kwh"], 0.0)
+            self.assertAlmostEqual(
+                old_stats["energy_kwh"], old_stats["idle_kwh"], delta=0.0001
+            )
+            self.assertGreater(old_stats["cost"], 0.0)
+            self.assertIsNone(old_res["latest"]["gpu_util"])
+            # "now" for a legacy sample with no util must also report idle, not crash.
+            old_now = old_store.summary("now")
+            self.assertFalse(old_now["current"]["is_inference"])
+
+
+class DashboardFeatureUiMarkerTests(unittest.TestCase):
+    def test_api_keys_copy_export_import_and_responsive_markers(self):
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text()
+        index = (ROOT / "dashboard" / "static" / "index.html").read_text()
+        css = (ROOT / "dashboard" / "static" / "style.css").read_text()
+        i18n = (ROOT / "dashboard" / "static" / "i18n.js").read_text()
+
+        self.assertIn("/api/keys/reveal", app)
+        self.assertIn("/api/keys/export", app)
+        self.assertIn("/api/keys/export/verify", app)
+        self.assertIn("/api/keys/import", app)
+        self.assertIn("copyApiKey", app)
+        self.assertIn("คัดลอกแล้ว", app)
+        self.assertIn("key-table-wrap", index)
+        self.assertIn("overflow-x: auto", css)
+        self.assertIn(".key-table-wrap", css)
+        self.assertIn("flex-wrap: wrap", css)
+        self.assertIn("keyExportAdminModal", index)
+        self.assertIn("keyExportFileModal", index)
+        self.assertIn("keyImportModal", index)
+        self.assertIn("keyExportAdminPw", app)
+        self.assertIn("file_password", app)
+        self.assertIn("keysExportBtn", app)
+        self.assertIn("keysImportBtn", app)
+        self.assertIn(".key-table { min-width:", css)
+        self.assertIn('"คัดลอกแล้ว": "Copied!"', i18n)
+        for marker in (
+            "Hide polling GET",
+            "File password",
+            "Admin account password",
+            "Copied!",
+            "Idle / Inference",
+            "Estimated cost",
+        ):
+            self.assertIn(marker, i18n)
+
+    def test_log_hide_polling_toggle_and_power_settings_markers(self):
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text()
+        index = (ROOT / "dashboard" / "static" / "index.html").read_text()
+        i18n = (ROOT / "dashboard" / "static" / "i18n.js").read_text()
+
+        self.assertIn('id="logHidePolling"', index)
+        self.assertIn('id="logHidePolling" type="checkbox" checked', index)
+        self.assertIn('params.set("hide_polling", "1")', app)
+        self.assertIn('$("logHidePolling")?.addEventListener("change", loadLogs)', app)
+        self.assertIn("hide_polling", app)
+        self.assertIn('"ซ่อน polling GET": "Hide polling GET"', i18n)
+
+        # Power settings UI + estimated cost / Idle-Inference display.
+        self.assertIn('id="powerRate"', index)
+        self.assertIn('id="powerBaseW"', index)
+        self.assertIn('id="powerPsuEff"', index)
+        self.assertIn('id="powerCurrency"', index)
+        self.assertIn('value="4.5"', index)
+        self.assertIn("loadPowerSettings", app)
+        self.assertIn("savePowerSettings", app)
+        self.assertIn("/api/settings/power", app)
+        self.assertIn('id="powerCost"', index)
+        self.assertIn('id="powerIdleInference"', index)
+        self.assertIn("fmtPowerCost", app)
+        self.assertIn("inference_kwh", app)
+        self.assertIn("idle_kwh", app)
+        for marker in (
+            "Electricity rate (per kWh)",
+            "PSU Efficiency (%)",
+            "Estimated cost",
+            "Idle / Inference",
+        ):
+            self.assertIn(marker, i18n + index)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

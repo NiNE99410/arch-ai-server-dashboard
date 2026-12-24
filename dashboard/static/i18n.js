@@ -866,7 +866,7 @@
     "หยุด generation แล้ว": "Generation stopped",
     "ยังไม่มี request": "No request yet",
     "⏳ กำลัง benchmark…": "⏳ Running benchmark…",
-    "คัดลอกแล้ว": "Copied",
+    "คัดลอกแล้ว": "Copied!",
     "คัดลอกไม่สำเร็จ — เลือกข้อความแล้วกด Ctrl+C": "Copy failed — select the text and press Ctrl+C",
     "หมุนคีย์": "Rotate key",
     "คีย์เดิมเก็บแบบ hash เท่านั้น — สร้างคีย์ใหม่แทน": "The old key is stored only as a hash — create a new key instead",
@@ -1382,6 +1382,63 @@
     "ทรัพยากรเครื่องแบบสด": "Live machine resources",
     "ปลดโมเดลทั้งหมดและคืน VRAM": "Unload every model and free VRAM",
     "พิมพ์ข้อความ…": "Type a message…",
+
+    /* --- API key copy / encrypted export-import --- */
+    "คัดลอกคีย์ไม่สำเร็จ:": "Copy key failed:",
+    "คีย์เก่าเก็บแค่ hash — ต้อง Rotate ก่อนจึงจะคัดลอกได้":
+      "Legacy key stores only a hash — rotate it first to copy",
+    "Rotate เพื่อสร้างคีย์ใหม่และเปิดให้คัดลอกได้ (คีย์เดิมเก็บแค่ hash)":
+      "Rotate to create a new key that can be copied (the legacy key only has a hash)",
+    "ยืนยันรหัสผ่านบัญชีผู้ดูแล": "Confirm admin account password",
+    "ต้องยืนยันรหัสผ่านบัญชีผู้ดูแลก่อน Export API keys (ตรวจสอบฝั่งเซิร์ฟเวอร์)":
+      "Confirm the admin account password before exporting API keys (verified server-side)",
+    "รหัสผ่านบัญชีผู้ดูแล": "Admin account password",
+    "ถัดไป": "Next",
+    "ตั้งรหัสผ่านไฟล์สำรอง": "Set backup file password",
+    "ไฟล์ Export จะถูกเข้ารหัสด้วย AES-256-GCM + PBKDF2 — ต้องกรอกรหัสผ่านนี้ตอน Import (ห้ามเว้นว่าง)":
+      "The export file is encrypted with AES-256-GCM + PBKDF2 — enter this password when importing (cannot be blank)",
+    "รหัสผ่านไฟล์": "File password",
+    "ยืนยันรหัสผ่านไฟล์": "Confirm file password",
+    "ย้อนกลับ": "Back",
+    "Export ไฟล์เข้ารหัส": "Export encrypted file",
+    "ต้องตั้งรหัสผ่านไฟล์ก่อน": "Set a file password first",
+    "กรุณากรอกรหัสผ่านไฟล์": "Enter the file password",
+    "กรุณากรอกรหัสผ่านบัญชีผู้ดูแล": "Enter the admin account password",
+    "รหัสผ่านบัญชีผู้ดูแลไม่ถูกต้อง": "Incorrect admin account password",
+    "รหัสผ่านไฟล์กับรหัสยืนยันไม่ตรงกัน": "File password and confirmation do not match",
+    "ไฟล์สำรอง API keys ไม่ถูกต้อง": "Invalid API keys backup file",
+    "รหัสผ่านไฟล์ไม่ถูกต้องหรือไฟล์เสียหาย": "Incorrect file password or corrupted file",
+    "Export API keys แล้ว — เก็บไฟล์และรหัสผ่านไฟล์ไว้ให้ปลอดภัย":
+      "API keys exported — keep the file and its password safe",
+    "Export API keys ไม่สำเร็จ": "API keys export failed",
+    "Import API keys ไม่สำเร็จ": "API keys import failed",
+    "Import keys": "Import keys",
+    "Export keys": "Export keys",
+    "ตรวจสอบรหัสผ่านไม่สำเร็จ": "Password verification failed",
+    "ค่า iterations ไม่ถูกต้อง": "Invalid iterations value",
+
+    /* --- logs: hide polling --- */
+    "ซ่อน polling GET": "Hide polling GET",
+    "ซ่อน polling": "Hide polling GET",
+
+    /* --- power settings / cost display --- */
+    "ค่าไฟประมาณการ": "Estimated cost",
+    "Idle / Inference": "Idle / Inference",
+    "ตั้งค่าค่าไฟฟ้า / Power": "Power & electricity settings",
+    "ใช้คำนวณพลังงานจริง (wall power = total / PSU efficiency) และค่าไฟประมาณการแยก Idle / Inference":
+      "Used for real energy (wall power = total / PSU efficiency) and estimated cost split into Idle / Inference",
+    "อัตราค่าไฟ (ต่อ kWh)": "Electricity rate (per kWh)",
+    "สกุลเงิน": "Currency",
+    "THB (บาท)": "THB (baht)",
+    "PSU Efficiency 100% = คำนวณจากไฟที่การ์ด/CPU รายงานตรง ๆ • ถ้าใช้ PSU ประสิทธิภาพ ~85–90% ให้ใส่ค่าจริงเพื่อประมาณไฟที่ปลั๊ก":
+      "PSU Efficiency 100% = use the power directly reported by GPU/CPU • if the PSU is ~85–90% efficient, enter it to estimate wall power",
+    "บันทึกค่าค่าไฟฟ้าแล้ว": "Power settings saved",
+    "บันทึกค่าค่าไฟฟ้าไม่สำเร็จ:": "Failed to save power settings:",
+    "กรุณากรอกตัวเลขให้ถูกต้อง": "Enter valid numbers",
+    "PSU Efficiency ต้องอยู่ระหว่าง 1–100%": "PSU Efficiency must be between 1 and 100%",
+    "โหลดปัจจุบัน": "Current load",
+    "ประมาณการต่อชั่วโมง": "Estimated per hour",
+    "โหลดไม่ได้:": "Cannot load:",
   };
 
   /* ------------------------------------------------------------------------
@@ -1574,6 +1631,13 @@
     [/^Benchmark ไม่สำเร็จ: (.*)$/, function (m) { return "Benchmark failed:" + " " + trPart(m[1]); }],
     [/^เปลี่ยนชื่อคีย์ไม่สำเร็จ: (.*)$/, function (m) { return "Rename key failed:" + " " + trPart(m[1]); }],
     [/^หมุนคีย์ไม่สำเร็จ: (.*)$/, function (m) { return "Rotate key failed:" + " " + trPart(m[1]); }],
+    [/^คัดลอกคีย์ไม่สำเร็จ: (.*)$/, function (m) { return "Copy key failed:" + " " + trPart(m[1]); }],
+    [/^Export API keys แล้ว — (.*)$/, function (m) { return "API keys exported — " + trPart(m[1]); }],
+    [/^Import API keys สำเร็จ: เพิ่ม (\d+) คีย์ · ข้าม (\d+)$/,
+      function (m) { return "API keys imported: added " + m[1] + " keys · skipped " + m[2]; }],
+    [/^บันทึกค่าค่าไฟฟ้าไม่สำเร็จ: (.*)$/, function (m) { return "Failed to save power settings: " + trPart(m[1]); }],
+    [/^ไฟล์สำรอง API keys ไม่ถูกต้อง: (.*)$/, function (m) { return "Invalid API keys backup file: " + trPart(m[1]); }],
+    [/^เพิ่ม (\d+) คีย์ · ข้าม (\d+)$/, function (m) { return "Added " + m[1] + " keys · skipped " + m[2]; }],
     [/^โหลดข้อมูลความปลอดภัยไม่สำเร็จ: (.*)$/, function (m) { return "Cannot load security info:" + " " + trPart(m[1]); }],
     [/^ค้นหาไม่สำเร็จ: (.*)$/, function (m) { return "Search failed:" + " " + trPart(m[1]); }],
     [/^ดาวน์โหลดไม่สำเร็จ: (.*)$/, function (m) { return "Download failed:" + " " + trPart(m[1]); }],
@@ -1695,6 +1759,14 @@
       function (m) { return "Rotate key “" + m[1] + "”?\n\nThe old key stops working immediately and a new key will be shown to copy"; }],
     [/^หมุนคีย์ “(.+?)” แล้ว — คัดลอกคีย์ใหม่ก่อนปิด$/,
       function (m) { return "Key “" + m[1] + "” rotated — copy the new key before closing"; }],
+    [/^ข้ามคีย์ “(.+?)” \(id ซ้ำ\)$/,
+      function (m) { return "Skipped key “" + m[1] + "” (duplicate id)"; }],
+    [/^ข้ามคีย์ “(.+?)” \(คีย์ซ้ำ\)$/,
+      function (m) { return "Skipped key “" + m[1] + "” (duplicate key)"; }],
+    [/^ข้ามคีย์ “(.+?)” \(prefix ซ้ำ\)$/,
+      function (m) { return "Skipped key “" + m[1] + "” (duplicate prefix)"; }],
+    [/^ข้ามคีย์ “(.+?)” \(ชื่อซ้ำ\)$/,
+      function (m) { return "Skipped key “" + m[1] + "” (duplicate name)"; }],
     [/^remember\s*:\s*(.+?) วัน$/, function (m) { return "remember    : " + m[1] + " days"; }],
     [/^fallback\s*:\s*(.+?) ชั่วโมง \(ไม่เลือกจำ\)$/, function (m) { return "fallback    : " + m[1] + " hours (remember unchecked)"; }],
     [/^กำลังแสดงเฉพาะ “(.+?)” — ตาราง By API \/ key ยังแสดงทุกคีย์เพื่อเปรียบเทียบ$/,
@@ -1727,7 +1799,9 @@
     [/^คืน VRAM แล้ว · ใช้ (.+?) MiB$/, function (m) { return "VRAM freed · using " + m[1] + " MiB"; }],
     [/^ซิงก์ Open WebUI แล้ว · (.+?) โมเดล$/, function (m) { return "Synced Open WebUI · " + m[1] + " model(s)"; }],
     [/^(\S+) บรรทัด · หมวด (.*)$/, function (m) {
-      var cat = m[2], level = "", q = "";
+      var cat = m[2], level = "", q = "", hide = false;
+      var hm = cat.match(/ · ซ่อน polling GET$/);
+      if (hm) { hide = true; cat = cat.slice(0, hm.index); }
       var qm = cat.match(/ · ค้นหา “(.*)”$/);
       if (qm) { q = qm[1]; cat = cat.slice(0, qm.index); }
       var lm = cat.match(/ · ระดับ (.*)$/);
@@ -1735,10 +1809,17 @@
       var catOut = cat === "ทั้งหมด" ? "all" : trPart(cat);
       return m[1] + " lines · category " + catOut +
         (level ? " · level " + trPart(level) : "") +
-        (q ? " · search “" + q + "”" : "");
+        (q ? " · search “" + q + "”" : "") +
+        (hide ? " · hiding polling GET" : "");
     }],
     [/^(.+?) · อัปเดต (.+?) · ตัวอย่างทุก (.+?) วิ · เก็บย้อนหลัง (.+?) วัน(.*)$/, function (m) {
-      return trPart(m[1]) + " · updated " + m[2] + " · samples every " + m[3] + "s · retention " + m[4] + " days" + trPart(m[5]);
+      var tail = m[5] || "";
+      var extra = "";
+      var wm = tail.match(/^ · ช่วง (.+?) นาที(.*)$/);
+      if (wm) { extra += " · window " + wm[1] + " min"; tail = wm[2]; }
+      var rm = tail.match(/^ · ([^ ]+)\/kWh · PSU (.+?)%$/);
+      if (rm) { extra += " · " + rm[1] + "/kWh · PSU " + rm[2] + "%"; tail = ""; }
+      return trPart(m[1]) + " · updated " + m[2] + " · samples every " + m[3] + "s · retention " + m[4] + " days" + extra + (tail ? trPart(tail) : "");
     }],
     [/^Resync สำเร็จ \((.+?)\)$/, function (m) { return "Resync succeeded (" + m[1] + ")"; }],
     [/^Resync ไม่สำเร็จ: (.*)$/, function (m) { return "Resync failed: " + trPart(m[1]); }],
@@ -1965,16 +2046,26 @@
     [/^พิมพ์ (.+) เพื่อยืนยัน$/, function (m) { return "Type " + m[1] + " to confirm"; }],
     [/^· ระดับ (.+)$/, function (m) { return "· level " + trPart(m[1]); }],
     [/^· ค้นหา “(.+?)”$/, function (m) { return "· search “" + m[1] + "”"; }],
-    [/^([\d,]+) บรรทัด · หมวด (.+?)(?: · ระดับ (.+?))?(?: · ค้นหา “(.+)”)?$/,
-      function (m) { return m[1] + " lines · category " + m[2] + (m[3] ? " · level " + m[3] : "") + (m[4] ? " · search “" + m[4] + "”" : ""); }],
+    [/^([\d,]+) บรรทัด · หมวด (.+?)(?: · ระดับ (.+?))?(?: · ค้นหา “(.+)?”)?(?: · ซ่อน polling GET)?$/,
+      function (m) {
+        var hide = / · ซ่อน polling GET$/.test(m[0]);
+        return m[1] + " lines · category " + m[2] +
+          (m[3] ? " · level " + m[3] : "") +
+          (m[4] ? " · search “" + m[4] + "”" : "") +
+          (hide ? " · hiding polling GET" : "");
+      }],
     [/^(\d+) หมวด · (.+) · เก็บย้อนหลัง (.+?) วัน · สูงสุด (.+?) \/ ไฟล์ · (.+?) backups$/,
       function (m) { return m[1] + " categories · " + m[2] + " · retention " + m[3] + " days · max " + m[4] + " / file · " + m[5] + " backups"; }],
     [/^โหลดข้อมูล log ไม่สำเร็จ: (.+)$/, function (m) { return "Cannot load log metadata: " + m[1]; }],
     [/^Cannot load logs: (.+)$/, function (m) { return "Cannot load logs: " + m[1]; }],
     [/^Prune log แล้ว · ลบ ([\d,]+) ไฟล์$/, function (m) { return "Log pruned · removed " + m[1] + " file(s)"; }],
     [/^Prune log ไม่สำเร็จ: (.+)$/, function (m) { return "Prune log failed: " + m[1]; }],
-    [/^(Now|Hour|Day|Week|Month|Year) · อัปเดต (.+?) · ตัวอย่างทุก (.+?) วิ · เก็บย้อนหลัง (.+?) วัน(?: · ช่วง (.+?) นาที)?$/,
-      function (m) { return m[1] + " · updated " + m[2] + " · samples every " + m[3] + "s · retention " + m[4] + " days" + (m[5] ? " · window " + m[5] + " min" : ""); }],
+    [/^(Now|Hour|Day|Week|Month|Year) · อัปเดต (.+?) · ตัวอย่างทุก (.+?) วิ · เก็บย้อนหลัง (.+?) วัน(?: · ช่วง (.+?) นาที)?(?: · (.+?)\/kWh · PSU (.+?)%)?$/,
+      function (m) {
+        return m[1] + " · updated " + m[2] + " · samples every " + m[3] + "s · retention " + m[4] + " days" +
+          (m[5] ? " · window " + m[5] + " min" : "") +
+          (m[6] ? " · " + m[6] + "/kWh · PSU " + m[7] + "%" : "");
+      }],
     [/^(.+) · ไม่มีข้อมูล$/, function (m) { return m[1] + " · no data"; }],
     [/^โหลดข้อมูลการใช้ไฟไม่สำเร็จ: (.+)$/, function (m) { return "Cannot load power usage: " + m[1]; }],
 

@@ -84,6 +84,25 @@ def _sanitize_url(url: str) -> str:
 
 LOG_CATEGORIES = ("system", "service", "model", "api", "error")
 _LOG_LINE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T[0-9:.+\-]+) \[(\w+)\]")
+_POLLING_GET_RE = re.compile(r"\bGET\s+/(?:api/|health|readyz?|livez?|ping)\S*", re.I)
+_ERROR_STATUS_RE = re.compile(r"(?:->|status[=: ])\s*(?:4\d\d|5\d\d)\b", re.I)
+
+
+def is_polling_log_line(line) -> bool:
+    """True for successful background GET polling log lines.
+
+    Old dashboard versions logged every successful GET /api/... refresh
+    (usage, image models, service status, health ...).  Error responses and
+    non-GET requests are intentionally kept visible.
+    """
+    text = str(line or "")
+    if not _POLLING_GET_RE.search(text):
+        return False
+    if _ERROR_STATUS_RE.search(text):
+        return False
+    if re.search(r"\[(?:ERROR|WARNING|CRITICAL|FATAL)\]", text):
+        return False
+    return True
 
 
 class LogStore:
@@ -235,10 +254,12 @@ class LogStore:
         lines: int = 200,
         level: str | None = None,
         q: str | None = None,
+        hide_polling: bool = False,
     ) -> dict:
         lines = max(1, min(2000, int(lines or 200)))
         level = (level or "").strip().upper()
         needle = (q or "").strip().lower()
+        filtered = bool(level or needle or hide_polling)
 
         def filt(items: list[str]) -> list[str]:
             out = []
@@ -247,13 +268,15 @@ class LogStore:
                     continue
                 if needle and needle not in ln.lower():
                     continue
+                if hide_polling and is_polling_log_line(ln):
+                    continue
                 out.append(ln)
             return out
 
         def read_cat(cat: str, want: int) -> list[str]:
             # take from current log, and if needed from the newest rotated file
             base = self.path_for(cat)
-            cur = self._tail_file(base, want * 4 if (level or needle) else want)
+            cur = self._tail_file(base, want * 4 if filtered else want)
             out = cur
             if len(out) < want and os.path.exists(base + ".1"):
                 more = self._tail_file(base + ".1", want)
@@ -261,7 +284,7 @@ class LogStore:
             return out
 
         if category in LOG_CATEGORIES:
-            raw = read_cat(category, lines * 4 if (level or needle) else lines)
+            raw = read_cat(category, lines * 4 if filtered else lines)
             picked = filt(raw)[-lines:]
             return {
                 "ok": True,
@@ -269,12 +292,13 @@ class LogStore:
                 "file": self.path_for(category),
                 "lines": picked,
                 "count": len(picked),
+                "hide_polling": bool(hide_polling),
             }
 
         # "all": merge the tail of every category in timestamp order
         merged: list[tuple[str, int, str]] = []
         for cat in LOG_CATEGORIES:
-            want = lines * 2 if (level or needle) else lines
+            want = lines * 2 if filtered else lines
             src = read_cat(cat, want)
             for i, ln in enumerate(filt(src)):
                 m = _LOG_LINE_RE.match(ln)
@@ -288,10 +312,11 @@ class LogStore:
             "file": self.base_dir,
             "lines": picked,
             "count": len(picked),
+            "hide_polling": bool(hide_polling),
         }
 
-    def stream(self, category: str, lines: int = 200, level=None, q=None) -> list[str]:
-        return self.tail(category, lines, level, q)["lines"]
+    def stream(self, category: str, lines: int = 200, level=None, q=None, hide_polling=False) -> list[str]:
+        return self.tail(category, lines, level, q, hide_polling=hide_polling)["lines"]
 
     def categories_info(self) -> list[dict]:
         out = []
@@ -472,15 +497,79 @@ class PowerStore:
         cpu_idle_w: float = 10.0,
         cpu_max_w: float = 58.0,
         base_w: float = 35.0,
+        rate_per_kwh: float = 4.5,
+        currency: str = "THB",
+        psu_efficiency: float = 100.0,
     ):
         self.db_path = db_path
         self.sample_interval = max(1.0, float(sample_interval))
         self.retention_days = max(7.0, float(retention_days))
         self.cpu_idle_w = float(cpu_idle_w)
         self.cpu_max_w = float(cpu_max_w)
-        self.base_w = float(base_w)
+        self.base_w = self._norm_base_w(base_w)
+        self.rate_per_kwh = self._norm_rate(rate_per_kwh)
+        self.currency = self._norm_currency(currency)
+        self.psu_efficiency = self._norm_efficiency(psu_efficiency)
         os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
         self._init_db()
+
+    @staticmethod
+    def _norm_base_w(v) -> float:
+        try:
+            n = float(v)
+            if not math.isfinite(n):
+                return 35.0
+            return max(0.0, min(10_000.0, n))
+        except Exception:
+            return 35.0
+
+    @staticmethod
+    def _norm_rate(v) -> float:
+        try:
+            n = float(v)
+            if not math.isfinite(n):
+                return 4.5
+            return max(0.0, min(100_000.0, n))
+        except Exception:
+            return 4.5
+
+    @staticmethod
+    def _norm_currency(v) -> str:
+        cur = str(v or "THB").strip().upper()
+        return cur if cur in ("THB", "USD") else "THB"
+
+    @staticmethod
+    def _norm_efficiency(v) -> float:
+        try:
+            n = float(v)
+            if not math.isfinite(n) or n <= 0:
+                return 100.0
+            return max(1.0, min(100.0, n))
+        except Exception:
+            return 100.0
+
+    def configure(
+        self,
+        *,
+        base_w=None,
+        rate_per_kwh=None,
+        currency=None,
+        psu_efficiency=None,
+    ) -> dict:
+        if base_w is not None:
+            self.base_w = self._norm_base_w(base_w)
+        if rate_per_kwh is not None:
+            self.rate_per_kwh = self._norm_rate(rate_per_kwh)
+        if currency is not None:
+            self.currency = self._norm_currency(currency)
+        if psu_efficiency is not None:
+            self.psu_efficiency = self._norm_efficiency(psu_efficiency)
+        return {
+            "base_w": self.base_w,
+            "rate_per_kwh": self.rate_per_kwh,
+            "currency": self.currency,
+            "psu_efficiency": self.psu_efficiency,
+        }
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=8.0)
@@ -510,6 +599,22 @@ class PowerStore:
                 )
                 """
             )
+            # Add columns that may be missing in databases created by older
+            # dashboard versions so old samples never crash summary().
+            cols = {
+                str(r[1]) for r in conn.execute("PRAGMA table_info(power_samples)")
+            }
+            for col, decl in (
+                ("gpu_util", "REAL"),
+                ("cpu_util", "REAL"),
+                ("gpu_mem_used_mb", "REAL"),
+                ("gpu_mem_total_mb", "REAL"),
+                ("cpu_source", "TEXT"),
+            ):
+                if col not in cols:
+                    conn.execute(
+                        f"ALTER TABLE power_samples ADD COLUMN {col} {decl}"
+                    )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_power_samples_ts ON power_samples(ts)"
             )
@@ -624,17 +729,33 @@ class PowerStore:
             period = "day"
         now = time.time()
         latest = self.latest()
+        eff = self.psu_efficiency / 100.0
+        if eff <= 0:
+            eff = 1.0
+        rate = self.rate_per_kwh
+        currency = self.currency
+        config = {
+            "base_w": self.base_w,
+            "rate_per_kwh": rate,
+            "currency": currency,
+            "psu_efficiency": self.psu_efficiency,
+        }
         result = {
             "ok": True,
             "period": period,
             "generated_at": now,
             "sample_interval_sec": self.sample_interval,
             "retention_days": self.retention_days,
+            "config": dict(config),
             "model": {
                 "cpu_idle_w": self.cpu_idle_w,
                 "cpu_max_w": self.cpu_max_w,
                 "base_w": self.base_w,
-                "note": "total = GPU power draw + CPU package estimate/RAPL + system base",
+                "rate_per_kwh": rate,
+                "currency": currency,
+                "psu_efficiency": self.psu_efficiency,
+                "inference_gpu_util_pct": 5.0,
+                "note": "total = GPU power draw + CPU package estimate/RAPL + system base; wall = total / PSU efficiency",
             },
         }
         if latest:
@@ -646,25 +767,57 @@ class PowerStore:
 
         if period == "now":
             cur = latest or {}
+            total_w = float(cur.get("total_w", 0) or 0)
+            wall_w = total_w / eff
+            hourly_kwh = wall_w / 1000.0
+            cost_per_hour = hourly_kwh * rate
+            gpu_util = cur.get("gpu_util")
+            try:
+                is_inference = gpu_util is not None and float(gpu_util) > 5.0
+            except Exception:
+                is_inference = False
             result.update(
                 {
                     "current": {
                         "ts": cur.get("ts"),
                         "time": cur.get("time"),
-                        "total_w": cur.get("total_w", 0) or 0,
+                        "total_w": total_w,
+                        "wall_w": round(wall_w, 2),
                         "gpu_w": cur.get("gpu_w", 0) or 0,
                         "cpu_w": cur.get("cpu_w", 0) or 0,
                         "base_w": cur.get("base_w", 0) or 0,
-                        "gpu_util": cur.get("gpu_util"),
+                        "gpu_util": gpu_util,
                         "cpu_util": cur.get("cpu_util"),
                         "cpu_source": cur.get("cpu_source"),
+                        "is_inference": is_inference,
+                        "hourly_kwh": round(hourly_kwh, 6),
+                        "cost_per_hour": round(cost_per_hour, 4),
+                        "estimated_cost_per_hour": round(cost_per_hour, 4),
                     },
                     "stats": {
                         "samples": 1 if latest else 0,
-                        "avg_w": cur.get("total_w", 0) or 0,
-                        "min_w": cur.get("total_w", 0) or 0,
-                        "max_w": cur.get("total_w", 0) or 0,
+                        "avg_w": total_w,
+                        "min_w": total_w,
+                        "max_w": total_w,
+                        "avg_wall_w": round(wall_w, 2),
+                        "min_wall_w": round(wall_w, 2),
+                        "max_wall_w": round(wall_w, 2),
                         "energy_kwh": 0.0,
+                        "idle_kwh": 0.0,
+                        "inference_kwh": 0.0,
+                        "cost": 0.0,
+                        "idle_cost": 0.0,
+                        "inference_cost": 0.0,
+                        "hourly_kwh": round(hourly_kwh, 6),
+                        "cost_per_hour": round(cost_per_hour, 4),
+                        "idle_samples": 1 if latest and not is_inference else 0,
+                        "inference_samples": 1 if latest and is_inference else 0,
+                        "unknown_util_samples": 1
+                        if latest and gpu_util is None
+                        else 0,
+                        "rate_per_kwh": rate,
+                        "currency": currency,
+                        "psu_efficiency": self.psu_efficiency,
                     },
                     "series": [],
                     "bucket_sec": 0,
@@ -681,13 +834,20 @@ class PowerStore:
             agg = conn.execute(
                 "SELECT COUNT(*), AVG(total_w), MIN(total_w), MAX(total_w),"
                 " AVG(gpu_w), AVG(cpu_w), AVG(base_w),"
-                " AVG(gpu_util), AVG(cpu_util), MIN(ts), MAX(ts)"
+                " AVG(gpu_util), AVG(cpu_util), MIN(ts), MAX(ts),"
+                " COALESCE(SUM(CASE WHEN gpu_util IS NOT NULL AND gpu_util > 5.0 THEN total_w ELSE 0 END), 0),"
+                " COALESCE(SUM(CASE WHEN gpu_util IS NOT NULL AND gpu_util > 5.0 THEN 1 ELSE 0 END), 0),"
+                " COALESCE(SUM(total_w), 0),"
+                " COALESCE(SUM(CASE WHEN gpu_util IS NULL THEN 1 ELSE 0 END), 0)"
                 " FROM power_samples WHERE ts >= ?",
                 (since_ms,),
             ).fetchone()
             rows = conn.execute(
                 "SELECT (? - ts) / ? AS b, COUNT(*), AVG(total_w), MAX(total_w),"
-                " MIN(total_w), AVG(gpu_w), AVG(cpu_w), MIN(ts), MAX(ts)"
+                " MIN(total_w), AVG(gpu_w), AVG(cpu_w), MIN(ts), MAX(ts),"
+                " COALESCE(SUM(CASE WHEN gpu_util IS NOT NULL AND gpu_util > 5.0 THEN total_w ELSE 0 END), 0),"
+                " COALESCE(SUM(CASE WHEN gpu_util IS NOT NULL AND gpu_util > 5.0 THEN 1 ELSE 0 END), 0),"
+                " COALESCE(SUM(total_w), 0)"
                 " FROM power_samples WHERE ts >= ?"
                 " GROUP BY b ORDER BY b DESC",
                 (int((since + window_sec) * 1000), int(bucket_sec * 1000), since_ms),
@@ -696,21 +856,45 @@ class PowerStore:
             conn.close()
 
         count = int(agg[0] or 0) if agg else 0
+        inf_count = int(agg[12] or 0) if count and agg else 0
+        unknown_util_count = int(agg[14] or 0) if count and agg else 0
+        sum_w = float(agg[13] or 0) if count and agg else 0.0
+        inf_sum_w = float(agg[11] or 0) if count and agg else 0.0
         # Each stored sample represents `sample_interval` seconds of usage.
-        energy_kwh = round(
-            (float(agg[1] or 0) * count * self.sample_interval) / 3_600_000.0, 4
-        ) if count else 0.0
+        energy_kwh = (sum_w * self.sample_interval / 3_600_000.0) / eff
+        inference_kwh = (inf_sum_w * self.sample_interval / 3_600_000.0) / eff
+        idle_kwh = max(0.0, energy_kwh - inference_kwh)
+        avg_w = float(agg[1] or 0) if count else 0.0
+        min_w = float(agg[2] or 0) if count else 0.0
+        max_w = float(agg[3] or 0) if count else 0.0
+        cost = energy_kwh * rate
+        idle_cost = idle_kwh * rate
+        inference_cost = inference_kwh * rate
         result["stats"] = {
             "samples": count,
-            "avg_w": round(float(agg[1] or 0), 2) if count else 0,
-            "min_w": round(float(agg[2] or 0), 2) if count else 0,
-            "max_w": round(float(agg[3] or 0), 2) if count else 0,
+            "avg_w": round(avg_w, 2) if count else 0,
+            "min_w": round(min_w, 2) if count else 0,
+            "max_w": round(max_w, 2) if count else 0,
+            "avg_wall_w": round(avg_w / eff, 2) if count else 0,
+            "min_wall_w": round(min_w / eff, 2) if count else 0,
+            "max_wall_w": round(max_w / eff, 2) if count else 0,
             "avg_gpu_w": round(float(agg[4] or 0), 2) if count else 0,
             "avg_cpu_w": round(float(agg[5] or 0), 2) if count else 0,
             "avg_base_w": round(float(agg[6] or 0), 2) if count else 0,
             "avg_gpu_util": round(float(agg[7]), 1) if agg and agg[7] is not None else None,
             "avg_cpu_util": round(float(agg[8]), 1) if agg and agg[8] is not None else None,
-            "energy_kwh": energy_kwh,
+            "energy_kwh": round(energy_kwh, 4),
+            "idle_kwh": round(idle_kwh, 4),
+            "inference_kwh": round(inference_kwh, 4),
+            "cost": round(cost, 4),
+            "idle_cost": round(idle_cost, 4),
+            "inference_cost": round(inference_cost, 4),
+            "idle_samples": max(0, count - inf_count),
+            "inference_samples": inf_count,
+            "unknown_util_samples": unknown_util_count,
+            "rate_per_kwh": rate,
+            "currency": currency,
+            "psu_efficiency": self.psu_efficiency,
             "window_sec": window_sec,
             "bucket_sec": bucket_sec,
             "first_ts": (agg[9] / 1000.0) if count and agg[9] is not None else None,
@@ -721,6 +905,10 @@ class PowerStore:
             b = int(r[0])
             n = int(r[1] or 0)
             bucket_start = max(since, since + window_sec - (b + 1) * bucket_sec)
+            bucket_sum_w = float(r[11] or 0)
+            bucket_inf_w = float(r[9] or 0)
+            bucket_energy = (bucket_sum_w * self.sample_interval / 3_600_000.0) / eff
+            bucket_inf_kwh = (bucket_inf_w * self.sample_interval / 3_600_000.0) / eff
             series.append(
                 {
                     "ts": round(bucket_start, 3),
@@ -729,11 +917,14 @@ class PowerStore:
                     "avg_w": round(float(r[2] or 0), 2),
                     "max_w": round(float(r[3] or 0), 2),
                     "min_w": round(float(r[4] or 0), 2),
+                    "avg_wall_w": round(float(r[2] or 0) / eff, 2),
                     "avg_gpu_w": round(float(r[5] or 0), 2),
                     "avg_cpu_w": round(float(r[6] or 0), 2),
-                    "energy_kwh": round(
-                        (float(r[2] or 0) * n * self.sample_interval) / 3_600_000.0, 5
-                    ),
+                    "energy_kwh": round(bucket_energy, 5),
+                    "idle_kwh": round(max(0.0, bucket_energy - bucket_inf_kwh), 5),
+                    "inference_kwh": round(bucket_inf_kwh, 5),
+                    "cost": round(bucket_energy * rate, 5),
+                    "inference_samples": int(r[10] or 0),
                 }
             )
         result["series"] = series
