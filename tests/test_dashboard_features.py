@@ -4172,5 +4172,379 @@ printf '__A__=%s\n' "$a"
         self.assertIn(hint, i18n)
         self.assertIn("tmux or systemd-run", i18n)
 
+class CloudflareAndMcpTests(unittest.TestCase):
+    def test_cloudflare_component_registration_and_flags(self):
+        self.assertIn("cloudflare", SERVER.COMPONENT_IDS)
+        self.assertEqual(SERVER.COMPONENT_LABELS.get("cloudflare"), "Cloudflare")
+        self.assertEqual(
+            SERVER._COMPONENT_INSTALL_FLAGS.get("cloudflare"), "INSTALL_CLOUDFLARE"
+        )
+        self.assertEqual(
+            SERVER._COMPONENT_UPDATE_FLAGS.get("cloudflare"), "UPDATE_CLOUDFLARE"
+        )
+        self.assertEqual(
+            SERVER._COMPONENT_UNINSTALL_FLAGS.get("cloudflare"), "UNINSTALL_CLOUDFLARE"
+        )
+        self.assertEqual(
+            SERVER._COMPONENT_UPDATE_SOURCES.get("cloudflare"),
+            ("github", "cloudflare/cloudflared"),
+        )
+        env = SERVER._component_job_env("cloudflare", False, action="install")
+        self.assertEqual(env["INSTALL_CLOUDFLARE"], "1")
+        self.assertEqual(env["UPDATE_CLOUDFLARE"], "0")
+        self.assertEqual(env["UNINSTALL_CLOUDFLARE"], "0")
+        env = SERVER._component_job_env("cloudflare", False, action="update")
+        self.assertEqual(env["INSTALL_CLOUDFLARE"], "1")
+        self.assertEqual(env["UPDATE_CLOUDFLARE"], "1")
+        env = SERVER._component_job_env("cloudflare", False, action="uninstall")
+        self.assertEqual(env["INSTALL_CLOUDFLARE"], "0")
+        self.assertEqual(env["UNINSTALL_CLOUDFLARE"], "1")
+
+    def test_cloudflare_detector_reads_binary_service_and_config(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            binary = tmp / "cloudflared"
+            binary.write_text("#!/bin/sh\necho 'cloudflared version 2026.12.2 (built 2026-12-19)'\n")
+            binary.chmod(0o755)
+            token_file = tmp / "token"
+            token_file.write_text("tunnel-token-value\n")
+            config_file = tmp / "config.yml"
+            config_file.write_text("tunnel: test\n")
+
+            def fake_cmd(args, timeout=4.0, extra_env=None):
+                if "--version" in args:
+                    return 0, "cloudflared version 2026.12.2 (built 2026-12-19)"
+                if args[:2] == ["systemctl", "is-active"]:
+                    return 0, "active"
+                if args[:2] == ["systemctl", "is-enabled"]:
+                    return 0, "enabled"
+                return 1, ""
+
+            with mock.patch.dict(
+                os.environ,
+                {"CLOUDFLARED_BIN": str(binary)},
+                clear=False,
+            ), mock.patch.object(SERVER, "CLOUDFLARE_TOKEN_FILE", str(token_file)), \
+                 mock.patch.object(SERVER, "CLOUDFLARE_CONFIG_FILE", str(config_file)), \
+                 mock.patch.object(SERVER, "_cmd_out", side_effect=fake_cmd):
+                info = SERVER._component_cloudflare()
+            self.assertTrue(info["installed"])
+            self.assertTrue(info["running"])
+            self.assertEqual(info["version"], "2026.12.2")
+            self.assertEqual(info["path"], str(binary))
+            self.assertTrue(info["service_active"])
+            self.assertTrue(info["service_enabled"])
+            self.assertTrue(info["config_exists"])
+            self.assertTrue(info["token_configured"])
+            self.assertIsNone(info["error"])
+
+            with mock.patch.object(SERVER, "_cloudflared_bin", return_value=""), \
+                 mock.patch.object(SERVER, "CLOUDFLARE_TOKEN_FILE", str(tmp / "missing-token")), \
+                 mock.patch.object(SERVER, "CLOUDFLARE_CONFIG_FILE", str(tmp / "missing.yml")):
+                missing = SERVER._component_cloudflare()
+            self.assertFalse(missing["installed"])
+            self.assertFalse(missing["running"])
+            self.assertFalse(missing["token_configured"])
+            self.assertFalse(missing["config_exists"])
+
+    def test_cloudflare_installer_scripts_and_ui_markers(self):
+        install = (ROOT / "install.sh").read_text(encoding="utf-8")
+        stage03 = (ROOT / "scripts" / "03_ai_backends.sh").read_text(encoding="utf-8")
+        env_example = (ROOT / "dashboard" / ".env.example").read_text(encoding="utf-8")
+        index = (ROOT / "dashboard" / "static" / "index.html").read_text(encoding="utf-8")
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text(encoding="utf-8")
+        i18n = (ROOT / "dashboard" / "static" / "i18n.js").read_text(encoding="utf-8")
+
+        for marker in (
+            "--with-cloudflare",
+            "--without-cloudflare",
+            "INSTALL_CLOUDFLARE",
+            "CLOUDFLARE_TUNNEL_TOKEN",
+            "cloudflare) INSTALL_CLOUDFLARE=1 ;;",
+            '"cloudflare" "Cloudflare Tunnel',
+            "result=\"ollama openwebui comfyui openrgb strata tailscale cloudflare\"",
+            "7) Cloudflare Tunnel",
+            "numbers 1-7",
+            "- Cloudflare :",
+            "CLOUDFLARE_LINE=",
+        ):
+            self.assertIn(marker, install)
+        self.assertIn('"CLOUDFLARE_TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}"', install)
+
+        for marker in (
+            'UNINSTALL_CLOUDFLARE="${UNINSTALL_CLOUDFLARE:-0}"',
+            'INSTALL_CLOUDFLARE="${INSTALL_CLOUDFLARE:-0}"',
+            'UPDATE_CLOUDFLARE="${UPDATE_CLOUDFLARE:-0}"',
+            "UNINSTALL_CLOUDFLARE\" = \"1\"",
+            "section \"cloudflare (optional)\"",
+            "ensure_cloudflare_ready",
+            "pacman -Si cloudflared",
+            "aur_install cloudflared",
+            "CLOUDFLARE_TUNNEL_TOKEN",
+            "/etc/cloudflared/token",
+            "cloudflared.service",
+            "remove_pacman_pkg cloudflared",
+            "section \"cloudflare (uninstall)\"",
+        ):
+            self.assertIn(marker, stage03)
+
+        for marker in (
+            "INSTALL_CLOUDFLARE=0",
+            "CLOUDFLARE_TUNNEL_TOKEN=",
+            "MCP_CONFIG_FILE=",
+        ):
+            self.assertIn(marker, env_example)
+
+        for marker in (
+            'data-component="cloudflare"',
+            'id="componentInstall-cloudflare"',
+            'id="componentUpdate-cloudflare"',
+            'id="componentDelete-cloudflare"',
+            'id="installCmdCloudflare"',
+            "./install.sh --with-cloudflare",
+            "--with-tailscale --with-cloudflare",
+        ):
+            self.assertIn(marker, index)
+        self.assertIn(
+            'COMPONENT_IDS = ["llama_swap", "ollama", "openwebui", "comfyui", "openrgb", "strata", "tailscale", "cloudflare"]',
+            app,
+        )
+        for marker in (
+            '"ตั้งค่า tunnel แล้ว": "Tunnel configured"',
+            '"ยังไม่ได้ตั้งค่า tunnel": "Tunnel not configured"',
+            '"tunnel ทำงานอยู่": "Tunnel running"',
+            '"tunnel หยุดอยู่": "Tunnel stopped"',
+            '"optional — ติดตั้งด้วย --with-cloudflare": "optional — install with --with-cloudflare"',
+        ):
+            self.assertIn(marker, i18n)
+
+    def test_mcp_status_payload_and_config_persistence(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            token_file = tmp / "mcp-token"
+            config_file = tmp / "mcp-config.json"
+            with mock.patch.object(SERVER, "MCP_TOKEN_FILE", str(token_file)), \
+                 mock.patch.object(SERVER, "MCP_CONFIG_FILE", str(config_file)), \
+                 mock.patch.object(SERVER, "MCP_TOKEN", ""), \
+                 mock.patch.object(SERVER, "MCP_ENABLED", True), \
+                 mock.patch.object(SERVER, "MCP_ALLOW_TAILSCALE", True), \
+                 mock.patch.object(SERVER, "_MCP_ENABLED_DEFAULT", True), \
+                 mock.patch.object(SERVER, "_MCP_ALLOW_TAILSCALE_DEFAULT", True), \
+                 mock.patch.object(SERVER, "PORT", 3101):
+                cfg = SERVER.load_mcp_config()
+                self.assertEqual(cfg, {"enabled": True, "allow_tailscale": True})
+                status = SERVER.mcp_status_payload()
+                self.assertTrue(status["ok"])
+                self.assertTrue(status["enabled"])
+                self.assertTrue(status["allow_tailscale"])
+                token = status["token"]
+                self.assertGreaterEqual(len(token), 16)
+                self.assertEqual(token_file.read_text().strip(), token)
+                self.assertEqual(token_file.stat().st_mode & 0o777, 0o600)
+                self.assertNotEqual(status["token_masked"], token)
+                self.assertIn("…", status["token_masked"])
+                self.assertEqual(status["token_source"], "file")
+                self.assertEqual(status["token_file"], str(token_file))
+                self.assertEqual(status["config_file"], str(config_file))
+                self.assertEqual(status["dashboard_url"], "http://127.0.0.1:3101")
+                self.assertTrue(status["server_script"].endswith("dashboard/mcp_server.py"))
+                for path in ("/api/status", "/api/logs/stream", "/api/models"):
+                    self.assertIn(path, status["read_paths"])
+                self.assertEqual(set(status["tools"]), set(SERVER.MCP_TOOL_NAMES))
+                client_cfg = json.loads(status["client_config_json"])
+                server = client_cfg["mcpServers"]["arch-ai-dashboard"]
+                self.assertEqual(server["args"][0], status["server_script"])
+                self.assertEqual(server["env"]["MCP_TOKEN"], token)
+                self.assertEqual(server["env"]["MCP_DASHBOARD_URL"], "http://127.0.0.1:3101")
+
+                # Invalid payloads are rejected without changing state.
+                code, payload = SERVER.mcp_config_update({"enabled": "no"})
+                self.assertEqual(code, 400)
+                self.assertFalse(payload["ok"])
+                code, payload = SERVER.mcp_config_update({"allow_tailscale": 1})
+                self.assertEqual(code, 400)
+
+                logged = []
+                with mock.patch.object(
+                    SERVER,
+                    "log_event",
+                    lambda cat, msg, level="INFO": logged.append((cat, msg, level)),
+                ):
+                    code, payload = SERVER.mcp_config_update(
+                        {"enabled": False, "allow_tailscale": False}
+                    )
+                self.assertEqual(code, 200)
+                self.assertFalse(payload["enabled"])
+                self.assertFalse(payload["allow_tailscale"])
+                self.assertFalse(SERVER.MCP_ENABLED)
+                self.assertFalse(SERVER.MCP_ALLOW_TAILSCALE)
+                self.assertEqual(config_file.stat().st_mode & 0o777, 0o600)
+                saved = json.loads(config_file.read_text())
+                self.assertEqual(saved, {"enabled": False, "allow_tailscale": False})
+                self.assertEqual(len(logged), 1)
+                self.assertIn("enabled=False", logged[0][1])
+                self.assertNotIn(token, logged[0][1])
+
+                # load_mcp_config restores persisted values instead of env defaults.
+                SERVER.MCP_ENABLED = True
+                SERVER.MCP_ALLOW_TAILSCALE = True
+                cfg = SERVER.load_mcp_config()
+                self.assertEqual(cfg, {"enabled": False, "allow_tailscale": False})
+
+    def test_mcp_status_reports_env_token_source(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            with mock.patch.dict(os.environ, {"MCP_TOKEN": "fixed-env-token-1234567890"}), \
+                 mock.patch.object(SERVER, "MCP_TOKEN_FILE", str(tmp / "token")), \
+                 mock.patch.object(SERVER, "MCP_CONFIG_FILE", str(tmp / "cfg.json")), \
+                 mock.patch.object(SERVER, "MCP_TOKEN", "fixed-env-token-1234567890"), \
+                 mock.patch.object(SERVER, "MCP_ENABLED", True), \
+                 mock.patch.object(SERVER, "MCP_ALLOW_TAILSCALE", False):
+                status = SERVER.mcp_status_payload()
+            self.assertEqual(status["token_source"], "env")
+            self.assertEqual(status["token"], "fixed-env-token-1234567890")
+            self.assertFalse(status["allow_tailscale"])
+
+    def test_mcp_check_uses_runtime_config(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            token_file = tmp / "mcp-token"
+            config_file = tmp / "mcp-config.json"
+            token_file.write_text("test-mcp-token-1234567890\n")
+            handler = object.__new__(SERVER.Handler)
+            handler.headers = {"X-MCP-Token": "test-mcp-token-1234567890"}
+            seen_ips = []
+
+            def fake_allowed(ip, allow_tailscale=True):
+                seen_ips.append((ip, allow_tailscale))
+                if ip == "127.0.0.1":
+                    return True
+                return ip == "100.64.0.5" and bool(allow_tailscale)
+
+            with mock.patch.object(SERVER, "MCP_TOKEN_FILE", str(token_file)), \
+                 mock.patch.object(SERVER, "MCP_CONFIG_FILE", str(config_file)), \
+                 mock.patch.object(SERVER, "MCP_TOKEN", ""), \
+                 mock.patch.object(SERVER, "MCP_ENABLED", True), \
+                 mock.patch.object(SERVER, "MCP_ALLOW_TAILSCALE", True), \
+                 mock.patch.object(SERVER, "_MCP_ENABLED_DEFAULT", True), \
+                 mock.patch.object(SERVER, "_MCP_ALLOW_TAILSCALE_DEFAULT", True), \
+                 mock.patch.object(SERVER, "log_event", lambda *a, **k: None), \
+                 mock.patch.object(SERVER.core, "mcp_ip_allowed", side_effect=fake_allowed):
+                handler.client_address = ("127.0.0.1", 50000)
+                ok, code, _ = handler.mcp_check("/api/status")
+                self.assertTrue(ok)
+                self.assertEqual(code, 200)
+
+                # Runtime config change immediately affects access control.
+                SERVER.save_mcp_config(enabled=True, allow_tailscale=False)
+                handler.client_address = ("100.64.0.5", 50000)
+                ok, code, msg = handler.mcp_check("/api/status")
+                self.assertFalse(ok)
+                self.assertEqual(code, 403)
+                self.assertIn("localhost/Tailscale", msg)
+                self.assertEqual(seen_ips[-1], ("100.64.0.5", False))
+
+                SERVER.save_mcp_config(enabled=True, allow_tailscale=True)
+                ok, code, _ = handler.mcp_check("/api/status")
+                self.assertTrue(ok)
+                self.assertEqual(seen_ips[-1], ("100.64.0.5", True))
+
+                # Disabled MCP is rejected even for localhost with a valid token.
+                SERVER.save_mcp_config(enabled=False, allow_tailscale=True)
+                handler.client_address = ("127.0.0.1", 50000)
+                ok, code, msg = handler.mcp_check("/api/status")
+                self.assertFalse(ok)
+                self.assertEqual(code, 403)
+                self.assertIn("disabled", msg)
+
+                # Whitelist and token are enforced when enabled.
+                SERVER.save_mcp_config(enabled=True, allow_tailscale=True)
+                ok, code, msg = handler.mcp_check("/api/settings")
+                self.assertFalse(ok)
+                self.assertEqual(code, 403)
+                handler.headers = {"X-MCP-Token": "wrong-token"}
+                ok, code, msg = handler.mcp_check("/api/status")
+                self.assertFalse(ok)
+                self.assertEqual(code, 401)
+
+    def test_mcp_routes_ui_and_i18n_markers(self):
+        server_src = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")
+        index = (ROOT / "dashboard" / "static" / "index.html").read_text(encoding="utf-8")
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text(encoding="utf-8")
+        i18n = (ROOT / "dashboard" / "static" / "i18n.js").read_text(encoding="utf-8")
+
+        for marker in (
+            'elif path == "/api/mcp/status":',
+            'elif path == "/api/mcp/config":',
+            '"/api/mcp/status",',
+            "load_mcp_config()",
+            "def load_mcp_config",
+            "def save_mcp_config",
+            "def mcp_status_payload",
+        ):
+            self.assertIn(marker, server_src)
+
+        # Successful GET polling for /api/mcp/status is not logged.
+        calls = []
+        with mock.patch.object(
+            SERVER, "log_event", lambda cat, msg, level="INFO": calls.append((cat, msg, level))
+        ):
+            SERVER.api_log_request("GET", "/api/mcp/status", 200)
+            SERVER.api_log_request("GET", "/api/mcp/status", 500)
+        self.assertEqual(calls, [("api", "GET /api/mcp/status -> 500", "ERROR")])
+
+        for marker in (
+            'id="i-mcp"',
+            'data-tab="mcp"',
+            'id="tab-mcp"',
+            'id="mcpBadge"',
+            'id="mcpMeta"',
+            'id="mcpError"',
+            'id="mcpEnabledToggle"',
+            'id="mcpTailscaleToggle"',
+            'id="mcpSaveBtn"',
+            'id="mcpRefreshBtn"',
+            'id="mcpTokenValue"',
+            'id="mcpToggleTokenBtn"',
+            'id="mcpCopyTokenBtn"',
+            'id="mcpClientConfig"',
+            'id="mcpCopyConfigBtn"',
+            'id="mcpToolsList"',
+            'id="mcpReadPathsList"',
+            "MCP token (X-MCP-Token)",
+        ):
+            self.assertIn(marker, index)
+
+        for marker in (
+            "mcp: { loaded: false, busy: false, saving: false, data: null, error: null, showToken: false }",
+            "mcp: \"MCP\",",
+            'if (name === "mcp") loadMcpStatus(true);',
+            "async function loadMcpStatus",
+            "function renderMcpStatus",
+            "async function saveMcpConfig",
+            'api("/api/mcp/status")',
+            'api("/api/mcp/config"',
+            'method: "POST"',
+            "mcpCopyToken",
+            "mcpCopyConfig",
+            'loadMcpStatus(true)',
+        ):
+            self.assertIn(marker, app)
+        self.assertNotIn('setHiddenById("tab-mcp"', app)
+
+        for marker in (
+            '"กำลังโหลดสถานะ MCP…": "Loading MCP status…"',
+            '"เปิดใช้งาน MCP": "Enable MCP"',
+            '"อนุญาตคำขอจาก Tailscale": "Allow requests from Tailscale"',
+            '"บันทึกการตั้งค่า MCP": "Save MCP settings"',
+            '"บันทึกการตั้งค่า MCP แล้ว": "Saved MCP settings"',
+            '"อัปเดตสถานะ MCP แล้ว": "MCP status refreshed"',
+            '"คัดลอก config": "Copy config"',
+            '"ปิดใช้งาน": "Disabled"',
+            '"แสดง": "Show"',
+        ):
+            self.assertIn(marker, i18n)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

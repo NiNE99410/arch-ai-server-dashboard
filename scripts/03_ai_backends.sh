@@ -10,10 +10,12 @@ UNINSTALL_COMFYUI="${UNINSTALL_COMFYUI:-0}"
 UNINSTALL_OPENRGB="${UNINSTALL_OPENRGB:-0}"
 UNINSTALL_STRATA="${UNINSTALL_STRATA:-0}"
 UNINSTALL_TAILSCALE="${UNINSTALL_TAILSCALE:-0}"
+UNINSTALL_CLOUDFLARE="${UNINSTALL_CLOUDFLARE:-0}"
 UNINSTALL_ANY=0
 if [ "$UNINSTALL_OLLAMA" = "1" ] || [ "$UNINSTALL_OPENWEBUI" = "1" ] || \
    [ "$UNINSTALL_COMFYUI" = "1" ] || [ "$UNINSTALL_OPENRGB" = "1" ] || \
-   [ "$UNINSTALL_STRATA" = "1" ] || [ "$UNINSTALL_TAILSCALE" = "1" ]; then
+   [ "$UNINSTALL_STRATA" = "1" ] || [ "$UNINSTALL_TAILSCALE" = "1" ] || \
+   [ "$UNINSTALL_CLOUDFLARE" = "1" ]; then
   UNINSTALL_ANY=1
 fi
 STRATA_ONLY_RUN=0
@@ -24,11 +26,14 @@ if [ "$COMPONENTS_ONLY" = "1" ] && \
    [ "${INSTALL_COMFYUI:-0}" != "1" ] && \
    [ "${INSTALL_OPENRGB:-0}" != "1" ] && \
    [ "${INSTALL_TAILSCALE:-0}" != "1" ] && \
+   [ "${INSTALL_CLOUDFLARE:-0}" != "1" ] && \
+   [ "${UPDATE_CLOUDFLARE:-0}" != "1" ] && \
    [ "$UNINSTALL_OLLAMA" != "1" ] && \
    [ "$UNINSTALL_OPENWEBUI" != "1" ] && \
    [ "$UNINSTALL_COMFYUI" != "1" ] && \
    [ "$UNINSTALL_OPENRGB" != "1" ] && \
-   [ "$UNINSTALL_TAILSCALE" != "1" ]; then
+   [ "$UNINSTALL_TAILSCALE" != "1" ] && \
+   [ "$UNINSTALL_CLOUDFLARE" != "1" ]; then
   STRATA_ONLY_RUN=1
 fi
 if is_dry; then
@@ -346,21 +351,24 @@ fi
 fi  # COMPONENTS_ONLY
 
 # --- optional components ---------------------------------------------------
-# Ollama, Open WebUI, ComfyUI, OpenRGB, Strata and Tailscale are OPTIONAL and
-# OFF by default. Enable with: --with-openwebui / --with-comfyui /
-# --with-openrgb / --with-strata / --with-tailscale or env INSTALL_* =1.
+# Ollama, Open WebUI, ComfyUI, OpenRGB, Strata, Tailscale and Cloudflare are
+# OPTIONAL and OFF by default. Enable with: --with-openwebui / --with-comfyui /
+# --with-openrgb / --with-strata / --with-tailscale / --with-cloudflare or
+# env INSTALL_* =1.
 INSTALL_OLLAMA="${INSTALL_OLLAMA:-0}"
 INSTALL_OPENWEBUI="${INSTALL_OPENWEBUI:-0}"
 INSTALL_COMFYUI="${INSTALL_COMFYUI:-0}"
 INSTALL_OPENRGB="${INSTALL_OPENRGB:-0}"
 INSTALL_STRATA="${INSTALL_STRATA:-0}"
 INSTALL_TAILSCALE="${INSTALL_TAILSCALE:-0}"
+INSTALL_CLOUDFLARE="${INSTALL_CLOUDFLARE:-0}"
 STRATA_UPDATE="${STRATA_UPDATE:-0}"
 UPDATE_OLLAMA="${UPDATE_OLLAMA:-0}"
 UPDATE_OPENWEBUI="${UPDATE_OPENWEBUI:-0}"
 UPDATE_COMFYUI="${UPDATE_COMFYUI:-0}"
 UPDATE_OPENRGB="${UPDATE_OPENRGB:-0}"
 UPDATE_TAILSCALE="${UPDATE_TAILSCALE:-0}"
+UPDATE_CLOUDFLARE="${UPDATE_CLOUDFLARE:-0}"
 STRATA_PORT="${STRATA_PORT:-8080}"
 
 # --- shared helpers (Strata) -------------------------------------------------
@@ -715,6 +723,85 @@ else
   fi
 fi
 
+# --- Cloudflare Tunnel (optional) -------------------------------------------
+section "cloudflare (optional)"
+ensure_cloudflare_ready() {
+  local token="${CLOUDFLARE_TUNNEL_TOKEN:-}"
+  if is_dry; then
+    if [ -n "$token" ]; then
+      info "[dry-run] would write /etc/cloudflared/token (0600) and enable/start cloudflared.service"
+    else
+      info "[dry-run] would enable/start cloudflared.service if a token/config is configured (set CLOUDFLARE_TUNNEL_TOKEN to run a token tunnel)"
+    fi
+    return 0
+  fi
+  if [ -n "$token" ]; then
+    install -d -m 700 /etc/cloudflared
+    local old_umask
+    old_umask="$(umask)"
+    umask 077
+    printf '%s\n' "$token" > /etc/cloudflared/token
+    umask "$old_umask"
+    chmod 600 /etc/cloudflared/token
+    ok "Cloudflare tunnel token written: /etc/cloudflared/token (0600)"
+  fi
+  if svc_exists cloudflared.service; then
+    if [ -n "$token" ] || [ -s /etc/cloudflared/token ] || [ -s /etc/cloudflared/config.yml ]; then
+      run systemctl enable cloudflared.service >/dev/null 2>&1 || true
+      if ! systemctl is-active --quiet cloudflared.service; then
+        run systemctl start cloudflared.service || warn "could not start cloudflared.service"
+      fi
+    else
+      info "cloudflared installed — set CLOUDFLARE_TUNNEL_TOKEN or /etc/cloudflared/config.yml then enable cloudflared.service"
+    fi
+  else
+    warn "cloudflared.service not found — package install may be incomplete"
+  fi
+}
+if [ "$INSTALL_CLOUDFLARE" != "1" ]; then
+  if have cloudflared; then
+    ok "cloudflared already present — kept (optional, skipped)"
+  else
+    info "Cloudflare skipped (optional) — enable with --with-cloudflare / INSTALL_CLOUDFLARE=1"
+  fi
+else
+  if have cloudflared; then
+    if [ "$UPDATE_CLOUDFLARE" = "1" ]; then
+      if is_dry; then
+        info "[dry-run] would update cloudflared (pacman/AUR) and try-restart cloudflared.service"
+      else
+        if pacman -Si cloudflared >/dev/null 2>&1; then
+          pac_install cloudflared
+        else
+          aur_install cloudflared
+        fi
+        have cloudflared && ok "cloudflared updated: $(command -v cloudflared)" || warn "cloudflared update failed"
+        if systemctl is-active --quiet cloudflared.service; then
+          run systemctl try-restart cloudflared.service || warn "could not restart cloudflared.service"
+        fi
+      fi
+    else
+      ok "cloudflared already installed: $(command -v cloudflared)"
+    fi
+  elif is_dry; then
+    info "[dry-run] would install cloudflared (pacman/AUR)"
+  else
+    if pacman -Si cloudflared >/dev/null 2>&1; then
+      pac_install cloudflared
+    else
+      aur_install cloudflared
+    fi
+    if have cloudflared; then
+      ok "Cloudflare cloudflared installed: $(command -v cloudflared)"
+    else
+      warn "cloudflared not installed — install it with: sudo pacman -Syu --needed cloudflared"
+    fi
+  fi
+  if is_dry || have cloudflared; then
+    ensure_cloudflare_ready
+  fi
+fi
+
 # --- Strata (optional backend, separate port) -------------------------------
 section "strata (optional backend, port=$STRATA_PORT)"
 STRATA_EXISTING="$(find_strata_bin || true)"
@@ -875,6 +962,17 @@ if [ "$UNINSTALL_ANY" = "1" ]; then
       systemctl disable --now tailscaled.service >/dev/null 2>&1 || systemctl stop tailscaled.service >/dev/null 2>&1 || true
       remove_pacman_pkg tailscale
       ok "Tailscale removed (machine state kept in /var/lib/tailscale)"
+    fi
+  fi
+
+  if [ "$UNINSTALL_CLOUDFLARE" = "1" ]; then
+    section "cloudflare (uninstall)"
+    if is_dry; then
+      info "[dry-run] would disable/stop cloudflared.service and remove cloudflared package (config/token in /etc/cloudflared kept)"
+    else
+      systemctl disable --now cloudflared.service >/dev/null 2>&1 || systemctl stop cloudflared.service >/dev/null 2>&1 || true
+      remove_pacman_pkg cloudflared
+      ok "Cloudflare removed (config/token kept in /etc/cloudflared)"
     fi
   fi
 

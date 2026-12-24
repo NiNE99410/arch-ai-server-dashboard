@@ -85,6 +85,7 @@
     deleteAi: { plan: null, busy: false },
     components: { loaded: false, busy: false, data: null, error: null, job: null, poll: null, updates: null, updatesBusy: false, updatesError: null, updatesCheckedAt: 0 },
     tailscale: { loaded: false, busy: false, data: null, error: null, action: "" },
+    mcp: { loaded: false, busy: false, saving: false, data: null, error: null, showToken: false },
     strataFlow: { data: null, busy: false, error: null, loadedAt: 0 },
     strataPrepare: { jobs: {}, polls: {}, busy: {} },
     strataCatalog: {
@@ -377,6 +378,7 @@
     logs: "Log",
     terminal: "Terminal",
     tailscale: "Tailscale",
+    mcp: "MCP",
     setup: "คอมโพเนนต์",
     settings: "ตั้งค่า",
   };
@@ -387,7 +389,7 @@
   // keyboard shortcut: press "g" then the letter (e.g. g m = Models)
   const TAB_KEYS = {
     overview: "o", models: "m", chat: "c", images: "i", downloads: "d",
-    api: "a", logs: "l", terminal: "t", tailscale: "v", setup: "u", settings: "s",
+    api: "a", logs: "l", terminal: "t", tailscale: "v", mcp: "p", setup: "u", settings: "s",
   };
   const SETTINGS_TAB_NAMES = ["general", "system", "security", "danger"];
 
@@ -476,6 +478,7 @@
     }
     if (name === "logs") { loadLogs(); loadLogsMeta(); }
     if (name === "tailscale") loadTailscaleStatus(true);
+    if (name === "mcp") loadMcpStatus(true);
     if (name === "setup") {
       loadSetupStatus();
       loadComponents();
@@ -9080,7 +9083,7 @@
     }
   }
 
-  const COMPONENT_IDS = ["llama_swap", "ollama", "openwebui", "comfyui", "openrgb", "strata", "tailscale"];
+  const COMPONENT_IDS = ["llama_swap", "ollama", "openwebui", "comfyui", "openrgb", "strata", "tailscale", "cloudflare"];
 
   function renderComponentsPanel() {
     if (!state.components.loaded) return;
@@ -9143,6 +9146,10 @@
           if (info.ip) bits.push(String(info.ip));
           if (info.hostname) bits.push(String(info.hostname));
         }
+        if (cid === "cloudflare") {
+          if (info.token_configured || info.config_exists) bits.push("ตั้งค่า tunnel แล้ว");
+          else bits.push("ยังไม่ได้ตั้งค่า tunnel");
+        }
         if (cid === "llama_swap") {
           bits.push("core");
           if (info.url) bits.push(String(info.url));
@@ -9151,6 +9158,8 @@
           if (cid === "tailscale") {
             if (info.service_active === false) bits.push("service หยุดอยู่");
             else bits.push(info.running ? "เชื่อมต่อแล้ว" : "ยังไม่เชื่อมต่อ");
+          } else if (cid === "cloudflare") {
+            if (info.token_configured || info.config_exists) bits.push(info.running ? "tunnel ทำงานอยู่" : "tunnel หยุดอยู่");
           } else {
             bits.push(info.running ? "ทำงานอยู่" : "หยุดอยู่");
           }
@@ -9533,6 +9542,157 @@
     copyText(url);
   }
 
+  // ------------------------------------------------------- MCP tab
+  async function loadMcpStatus(force = false) {
+    if (state.mcp.busy && !force) return state.mcp.data;
+    state.mcp.busy = true;
+    try {
+      const res = await api("/api/mcp/status");
+      state.mcp.data = res;
+      state.mcp.loaded = true;
+      state.mcp.error = null;
+      renderMcpStatus();
+      return res;
+    } catch (e) {
+      state.mcp.error = e.message;
+      state.mcp.loaded = true;
+      renderMcpStatus();
+      return null;
+    } finally {
+      state.mcp.busy = false;
+    }
+  }
+
+  function renderMcpStatus() {
+    const data = state.mcp.data || {};
+    const busy = !!state.mcp.busy || !!state.mcp.saving;
+    const enabled = !!data.enabled;
+    const allowTailscale = !!data.allow_tailscale;
+    const badge = $("mcpBadge");
+    if (!state.mcp.loaded && !state.mcp.data) setBadge(badge, "—", "");
+    else if (state.mcp.error) setBadge(badge, "โหลดไม่ได้", "down");
+    else if (state.mcp.saving) setBadge(badge, "กำลังบันทึก…", "warn");
+    else if (enabled) setBadge(badge, "เปิดใช้งาน", "up");
+    else setBadge(badge, "ปิดใช้งาน", "warn");
+
+    const meta = $("mcpMeta");
+    if (meta) {
+      if (state.mcp.error) meta.textContent = state.mcp.error;
+      else if (!state.mcp.data) meta.textContent = "กำลังโหลดสถานะ MCP…";
+      else {
+        const bits = ["read-only", allowTailscale ? "localhost + Tailscale" : "localhost"];
+        if (data.token_source) bits.push(`token: ${data.token_source}`);
+        if (data.dashboard_url) bits.push(String(data.dashboard_url));
+        meta.textContent = bits.join(" · ");
+      }
+    }
+    const errEl = $("mcpError");
+    if (errEl) {
+      const msg = state.mcp.error || "";
+      errEl.textContent = msg;
+      errEl.classList.toggle("hidden", !msg);
+    }
+
+    const enabledToggle = $("mcpEnabledToggle");
+    if (enabledToggle) {
+      enabledToggle.checked = enabled;
+      enabledToggle.disabled = busy;
+    }
+    const tsToggle = $("mcpTailscaleToggle");
+    if (tsToggle) {
+      tsToggle.checked = allowTailscale;
+      tsToggle.disabled = busy;
+    }
+    const saveBtn = $("mcpSaveBtn");
+    if (saveBtn) {
+      saveBtn.disabled = busy;
+      saveBtn.textContent = state.mcp.saving ? "กำลังบันทึก…" : "บันทึกการตั้งค่า MCP";
+    }
+
+    const setText = (id, value) => {
+      const el = $(id);
+      if (el) el.textContent = value == null || value === "" ? "—" : String(value);
+    };
+    setText("mcpState", data.enabled == null ? "—" : (enabled ? "เปิดใช้งาน" : "ปิดใช้งาน"));
+    setText("mcpTokenSource", data.token_source || "—");
+    setText("mcpTokenFile", data.token_file || "—");
+    setText("mcpConfigFile", data.config_file || "—");
+    setText("mcpServerScript", data.server_script || "—");
+
+    const tokenInput = $("mcpTokenValue");
+    if (tokenInput) {
+      tokenInput.value = data.token || "";
+      tokenInput.type = state.mcp.showToken ? "text" : "password";
+    }
+    const toggleTokenBtn = $("mcpToggleTokenBtn");
+    if (toggleTokenBtn) toggleTokenBtn.textContent = state.mcp.showToken ? "ซ่อน" : "แสดง";
+    const copyTokenBtn = $("mcpCopyTokenBtn");
+    if (copyTokenBtn) copyTokenBtn.disabled = !data.token;
+
+    const cfgPre = $("mcpClientConfig");
+    if (cfgPre) {
+      cfgPre.textContent =
+        data.client_config_json ||
+        (data.client_config ? JSON.stringify(data.client_config, null, 2) : "—");
+    }
+    const copyCfgBtn = $("mcpCopyConfigBtn");
+    if (copyCfgBtn) copyCfgBtn.disabled = !data.client_config_json && !data.client_config;
+
+    const fillList = (id, items) => {
+      const list = $(id);
+      if (!list) return;
+      list.textContent = "";
+      for (const item of (Array.isArray(items) ? items : [])) {
+        const li = document.createElement("li");
+        li.textContent = String(item);
+        list.appendChild(li);
+      }
+      if (!list.children.length) {
+        const li = document.createElement("li");
+        li.textContent = "—";
+        list.appendChild(li);
+      }
+    };
+    fillList("mcpToolsList", data.tools);
+    fillList("mcpReadPathsList", data.read_paths);
+  }
+
+  async function saveMcpConfig() {
+    if (state.mcp.saving) return;
+    const enabled = !!($("mcpEnabledToggle") && $("mcpEnabledToggle").checked);
+    const allow_tailscale = !!($("mcpTailscaleToggle") && $("mcpTailscaleToggle").checked);
+    state.mcp.saving = true;
+    renderMcpStatus();
+    try {
+      const res = await api("/api/mcp/config", {
+        method: "POST",
+        body: JSON.stringify({ enabled, allow_tailscale }),
+      });
+      state.mcp.data = res;
+      state.mcp.loaded = true;
+      state.mcp.error = null;
+      toast("บันทึกการตั้งค่า MCP แล้ว");
+    } catch (e) {
+      toast(`บันทึกการตั้งค่า MCP ไม่สำเร็จ: ${e.message}`, true);
+    } finally {
+      state.mcp.saving = false;
+      renderMcpStatus();
+    }
+  }
+
+  function mcpCopyToken() {
+    const token = (state.mcp.data && state.mcp.data.token) || "";
+    if (token) copyText(token);
+  }
+
+  function mcpCopyConfig() {
+    const data = state.mcp.data || {};
+    const text =
+      data.client_config_json ||
+      (data.client_config ? JSON.stringify(data.client_config, null, 2) : "");
+    if (text) copyText(text);
+  }
+
   async function startComponentInstall(cid) {
     const info = componentInfo(cid) || {};
     const isStrata = cid === "strata";
@@ -9628,6 +9788,7 @@
       openrgb: "ปิด service และลบแพ็กเกจ OpenRGB (การ์ด RGB จะถูกซ่อนในหน้าเว็บ)",
       strata: "ลบ Strata CLI และโฟลเดอร์ข้อมูล/config ของ Strata — หยุดเฉพาะโปรเซสที่ Dashboard ดูแล",
       tailscale: "ปิด service และลบแพ็กเกจ Tailscale — สถานะเครื่องใน /var/lib/tailscale จะถูกเก็บไว้",
+      cloudflare: "ปิด service และลบแพ็กเกจ cloudflared — ไฟล์ตั้งค่า/โทเคนใน /etc/cloudflared จะถูกเก็บไว้",
     };
     const ok = await uiConfirm({
       title: `ลบ ${label}?`,
@@ -11571,6 +11732,7 @@
     logs: "logs log errors",
     terminal: "terminal shell ssh",
     tailscale: "tailscale vpn network",
+    mcp: "mcp read-only api token tools claude cursor",
     setup: "setup install components",
     settings: "settings security update backup reboot shutdown password 2fa",
   };
@@ -12365,6 +12527,17 @@
     $("tailscaleDownBtn")?.addEventListener("click", () => tailscaleAction("down"));
     $("tailscaleLogoutBtn")?.addEventListener("click", () => tailscaleAction("logout"));
     $("tailscaleCopyLogin")?.addEventListener("click", tailscaleCopyLoginUrl);
+    $("mcpRefreshBtn")?.addEventListener("click", async () => {
+      await loadMcpStatus(true);
+      toast("อัปเดตสถานะ MCP แล้ว");
+    });
+    $("mcpSaveBtn")?.addEventListener("click", saveMcpConfig);
+    $("mcpToggleTokenBtn")?.addEventListener("click", () => {
+      state.mcp.showToken = !state.mcp.showToken;
+      renderMcpStatus();
+    });
+    $("mcpCopyTokenBtn")?.addEventListener("click", mcpCopyToken);
+    $("mcpCopyConfigBtn")?.addEventListener("click", mcpCopyConfig);
     document.addEventListener("click", (e) => {
       const openComp = e.target.closest("[data-open-components]");
       if (openComp) {

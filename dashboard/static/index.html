@@ -61,6 +61,7 @@
     <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="m10.2 10.2 3.4 3.4"/></symbol>
     <symbol id="i-doc" viewBox="0 0 16 16"><path d="M4 2.4h5l3 3v8.2H4z"/><path d="M9 2.4v3h3"/><path d="M5.8 8h4.4M5.8 10.4h4.4"/></symbol>
     <symbol id="i-tailscale" viewBox="0 0 16 16"><circle cx="4" cy="4" r="1.2"/><circle cx="8" cy="4" r="1.2"/><circle cx="12" cy="4" r="1.2"/><circle cx="4" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12" cy="8" r="1.2"/><circle cx="4" cy="12" r="1.2"/><circle cx="8" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/></symbol>
+    <symbol id="i-mcp" viewBox="0 0 16 16"><path d="M3 12.4V6.4a2 2 0 0 1 4 0v1a2.8 2.8 0 0 1 5.6 0v5"/><circle cx="3" cy="13" r="1"/><circle cx="12.6" cy="13" r="1"/><path d="M8.6 10.2v2"/></symbol>
   </defs>
 </svg>
 
@@ -95,6 +96,7 @@
         <button class="tab" data-tab="logs" type="button"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg><span>Log</span></button>
         <button class="tab" data-tab="terminal" type="button"><svg class="ic" aria-hidden="true"><use href="#i-terminal"/></svg><span>Terminal</span></button>
         <button class="tab" data-tab="tailscale" type="button"><svg class="ic" aria-hidden="true"><use href="#i-tailscale"/></svg><span>Tailscale</span></button>
+        <button class="tab" data-tab="mcp" type="button"><svg class="ic" aria-hidden="true"><use href="#i-mcp"/></svg><span>MCP</span></button>
         <button class="tab" data-tab="setup" type="button"><svg class="ic" aria-hidden="true"><use href="#i-components"/></svg><span>คอมโพเนนต์</span></button>
       </div>
       <div class="nav-group nav-secondary">
@@ -1297,6 +1299,15 @@
               <button id="componentDelete-tailscale" class="btn danger-ghost small hidden" data-component-delete="tailscale" type="button">ลบ</button>
             </div>
           </div>
+          <div class="component-card" data-component="cloudflare">
+            <div class="component-head"><b>Cloudflare</b><span class="component-badges"><span id="componentUpdateBadge-cloudflare" class="badge hidden">—</span><span id="componentBadge-cloudflare" class="badge">—</span></span></div>
+            <small id="componentMeta-cloudflare" class="muted">—</small>
+            <div class="component-actions">
+              <button id="componentInstall-cloudflare" class="btn small" data-component-install="cloudflare" type="button">ติดตั้ง</button>
+              <button id="componentUpdate-cloudflare" class="btn ghost small hidden" data-component-update="cloudflare" type="button">อัปเดต</button>
+              <button id="componentDelete-cloudflare" class="btn danger-ghost small hidden" data-component-delete="cloudflare" type="button">ลบ</button>
+            </div>
+          </div>
         </div>
         <div id="componentsJobBox" class="component-job hidden">
           <div class="component-job-head">
@@ -1323,7 +1334,7 @@
           </div>
           <div class="copyrow">
             <span class="cmd-label">ครบชุด</span>
-            <code id="installCmdAll" class="code mono">./install.sh --with-openwebui --with-comfyui --with-openrgb --with-strata --with-tailscale</code>
+            <code id="installCmdAll" class="code mono">./install.sh --with-openwebui --with-comfyui --with-openrgb --with-strata --with-tailscale --with-cloudflare</code>
             <button class="btn ghost small" data-copy="installCmdAll" type="button">Copy</button>
           </div>
           <div class="copyrow">
@@ -1350,6 +1361,11 @@
             <span class="cmd-label">Tailscale</span>
             <code id="installCmdTailscale" class="code mono">./install.sh --with-tailscale</code>
             <button class="btn ghost small" data-copy="installCmdTailscale" type="button">Copy</button>
+          </div>
+          <div class="copyrow">
+            <span class="cmd-label">Cloudflare</span>
+            <code id="installCmdCloudflare" class="code mono">./install.sh --with-cloudflare</code>
+            <button class="btn ghost small" data-copy="installCmdCloudflare" type="button">Copy</button>
           </div>
         </div>
       </article>
@@ -1429,6 +1445,67 @@
             <span>งาน Tailscale: <b id="tailscaleJobBadge" class="badge">—</b></span>
           </div>
           <pre id="tailscaleJobLog" class="logbox small"></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= MCP ================= -->
+  <section id="tab-mcp" class="tab-panel">
+    <div class="panel" id="mcpPanel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>MCP <span id="mcpBadge" class="badge">—</span></h2>
+          <p class="muted" id="mcpMeta">กำลังโหลดสถานะ MCP…</p>
+        </div>
+        <div class="toolbar">
+          <button id="mcpRefreshBtn" class="btn ghost small" type="button">Refresh</button>
+        </div>
+      </div>
+      <p id="mcpError" class="hint warn-text hidden"></p>
+
+      <div id="mcpMainBox">
+        <div class="settings-grid">
+          <div>
+            <h3>เปิดใช้งาน MCP</h3>
+            <p class="muted small">MCP เป็น read-only API ภายใน Dashboard — ใช้ token แยกและรับเฉพาะจาก localhost หรือ Tailscale (ตามที่เปิดไว้) • ปิดได้ตลอดเวลาโดยไม่กระทบหน้าเว็บหลัก</p>
+            <label class="check"><input id="mcpEnabledToggle" type="checkbox"> เปิดใช้งาน MCP (read-only API)</label>
+            <label class="check"><input id="mcpTailscaleToggle" type="checkbox"> อนุญาตคำขอจาก Tailscale</label>
+            <div class="quick">
+              <button id="mcpSaveBtn" class="btn" type="button">บันทึกการตั้งค่า MCP</button>
+            </div>
+            <div class="kv"><span>สถานะ</span><b id="mcpState">—</b></div>
+            <div class="kv"><span>Token source</span><b id="mcpTokenSource" class="mono">—</b></div>
+            <div class="kv"><span>Token file</span><b id="mcpTokenFile" class="mono">—</b></div>
+            <div class="kv"><span>Config file</span><b id="mcpConfigFile" class="mono">—</b></div>
+            <div class="kv"><span>Server script</span><b id="mcpServerScript" class="mono">—</b></div>
+          </div>
+          <div>
+            <h3>Token &amp; Client config</h3>
+            <label class="field">
+              <span>MCP token (X-MCP-Token)</span>
+              <div class="copyrow">
+                <input id="mcpTokenValue" class="input mono" type="password" readonly autocomplete="off" spellcheck="false">
+                <button id="mcpToggleTokenBtn" class="btn ghost small" type="button">แสดง</button>
+                <button id="mcpCopyTokenBtn" class="btn ghost small" type="button">คัดลอก</button>
+              </div>
+            </label>
+            <p class="muted small">ตัวอย่าง config สำหรับ MCP client (Claude Desktop / Cursor / อื่น ๆ)</p>
+            <pre id="mcpClientConfig" class="logbox small mono">—</pre>
+            <div class="quick">
+              <button id="mcpCopyConfigBtn" class="btn ghost small" type="button">คัดลอก config</button>
+            </div>
+          </div>
+        </div>
+        <div class="settings-grid">
+          <div>
+            <h3>Tools (read-only)</h3>
+            <ul id="mcpToolsList" class="muted small mono"></ul>
+          </div>
+          <div>
+            <h3>Allowed GET paths</h3>
+            <ul id="mcpReadPathsList" class="muted small mono"></ul>
+          </div>
         </div>
       </div>
     </div>

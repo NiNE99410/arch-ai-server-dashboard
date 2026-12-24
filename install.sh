@@ -2,7 +2,7 @@
 # =============================================================================
 # Arch AI Server Dashboard — one-command installer
 # =============================================================================
-#   ./install.sh                     # essentials auto + interactive chooser for 6 optional components
+#   ./install.sh                     # essentials auto + interactive chooser for 7 optional components
 #   ./install.sh --dry-run           # show every action, change nothing
 #   ./install.sh --mock-gpu          # VM/GPU-less test: fake nvidia-smi (NVIDIA)
 #   ./install.sh --mock-gpu=AMD      # fake a different vendor
@@ -15,14 +15,15 @@
 #   ./install.sh --with-openrgb      # also install OpenRGB (RGB lighting control)
 #   ./install.sh --with-strata       # also install/update Strata Terminal (no model load)
 #   ./install.sh --with-tailscale    # preselect Tailscale (login later in Dashboard → Tailscale)
+#   ./install.sh --with-cloudflare   # preselect Cloudflare Tunnel (cloudflared; token via CLOUDFLARE_TUNNEL_TOKEN)
 #   ./install.sh --yes --with-tailscale  # non-interactive: skip the component chooser
-#   ./install.sh --without-ollama --without-openwebui --without-comfyui --without-openrgb --without-strata --without-tailscale
+#   ./install.sh --without-ollama --without-openwebui --without-comfyui --without-openrgb --without-strata --without-tailscale --without-cloudflare
 #                                    # explicit choices (still preselectable in the chooser; add --yes to skip it)
 #
 # Essentials are always installed automatically without asking: base packages,
 # Python/venv, GPU drivers/CUDA, llama.cpp + llama-swap, dashboard/deps, and
 # headless networking (sshd). Interactive runs (TTY, without --yes) show the
-# optional-component chooser for the 6 components above with --with-* /
+# optional-component chooser for the 7 components above with --with-* /
 # --without-* choices preselected (whiptail/dialog, auto-installs libnewt when
 # needed, or a numeric bash fallback), then show a short summary before starting.
 #
@@ -41,6 +42,7 @@
 #   INSTALL_OPENRGB=0|1            (optional RGB lighting via OpenRGB)
 #   INSTALL_STRATA=0|1             STRATA_PORT=8080   STRATA_BIN=~/.local/bin/strata
 #   INSTALL_TAILSCALE=0|1          (optional Tailscale; join/login from the Dashboard)
+#   INSTALL_CLOUDFLARE=0|1         CLOUDFLARE_TUNNEL_TOKEN=...   (optional Cloudflare Tunnel)
 #   COMFYUI_DIR=~/model local ai/ComfyUI
 # =============================================================================
 set -euo pipefail
@@ -70,6 +72,7 @@ INSTALL_COMFYUI="${INSTALL_COMFYUI:-0}"
 INSTALL_OPENRGB="${INSTALL_OPENRGB:-0}"
 INSTALL_STRATA="${INSTALL_STRATA:-0}"
 INSTALL_TAILSCALE="${INSTALL_TAILSCALE:-0}"
+INSTALL_CLOUDFLARE="${INSTALL_CLOUDFLARE:-0}"
 # Empty means "not specified": stage 03 defaults to 8080 and stage 05 keeps
 # any existing STRATA_PORT in dashboard/.env instead of overwriting it.
 STRATA_PORT="${STRATA_PORT:-}"
@@ -108,6 +111,8 @@ while [ $# -gt 0 ]; do
     --without-strata) INSTALL_STRATA=0 ;;
     --with-tailscale) INSTALL_TAILSCALE=1 ;;
     --without-tailscale) INSTALL_TAILSCALE=0 ;;
+    --with-cloudflare) INSTALL_CLOUDFLARE=1 ;;
+    --without-cloudflare) INSTALL_CLOUDFLARE=0 ;;
     --yes|-y)      ASSUME_YES=1 ;;
     --stages=*)    STAGES="${1#*=}" ;;
     -h|--help)
@@ -220,6 +225,7 @@ selected_optional_tokens() {
   [ "$INSTALL_OPENRGB" = "1" ] && out="$out openrgb"
   [ "$INSTALL_STRATA" = "1" ] && out="$out strata"
   [ "$INSTALL_TAILSCALE" = "1" ] && out="$out tailscale"
+  [ "$INSTALL_CLOUDFLARE" = "1" ] && out="$out cloudflare"
   printf '%s' "${out# }"
 }
 
@@ -253,6 +259,7 @@ apply_optional_selection() {
   INSTALL_OPENRGB=0
   INSTALL_STRATA=0
   INSTALL_TAILSCALE=0
+  INSTALL_CLOUDFLARE=0
   for tok in $picked; do
     case "$tok" in
       ollama) INSTALL_OLLAMA=1 ;;
@@ -261,6 +268,7 @@ apply_optional_selection() {
       openrgb) INSTALL_OPENRGB=1 ;;
       strata) INSTALL_STRATA=1 ;;
       tailscale) INSTALL_TAILSCALE=1 ;;
+      cloudflare) INSTALL_CLOUDFLARE=1 ;;
     esac
   done
 }
@@ -276,24 +284,26 @@ choose_optional_components() {
   if [ "$tool" = "whiptail" ]; then
     result="$(whiptail --title "Optional components" --checklist \
       "Essentials install automatically. Select optional components (Space toggles, Enter confirms):" \
-      23 82 12 \
+      24 88 14 \
       "ollama"    "Ollama — local LLM runtime"                "$([ "$INSTALL_OLLAMA" = "1" ] && echo ON || echo OFF)" \
       "openwebui" "Open WebUI — Docker web interface (:3000)"  "$([ "$INSTALL_OPENWEBUI" = "1" ] && echo ON || echo OFF)" \
       "comfyui"   "ComfyUI — image generation (venv)"         "$([ "$INSTALL_COMFYUI" = "1" ] && echo ON || echo OFF)" \
       "openrgb"   "OpenRGB — RGB lighting control"            "$([ "$INSTALL_OPENRGB" = "1" ] && echo ON || echo OFF)" \
       "strata"    "Strata — separate-port backend (no models auto-loaded)" "$([ "$INSTALL_STRATA" = "1" ] && echo ON || echo OFF)" \
       "tailscale" "Tailscale — private network (sign in from Dashboard)"   "$([ "$INSTALL_TAILSCALE" = "1" ] && echo ON || echo OFF)" \
+      "cloudflare" "Cloudflare Tunnel — cloudflared (token via env, set up later)"  "$([ "$INSTALL_CLOUDFLARE" = "1" ] && echo ON || echo OFF)" \
       3>&1 1>&2 2>&3)" || die "aborted by user"
   elif [ "$tool" = "dialog" ]; then
     result="$(dialog --stdout --title "Optional components" --checklist \
       "Essentials install automatically. Select optional components:" \
-      23 82 12 \
+      24 88 14 \
       "ollama"    "Ollama — local LLM runtime"                "$([ "$INSTALL_OLLAMA" = "1" ] && echo on || echo off)" \
       "openwebui" "Open WebUI — Docker web interface (:3000)"  "$([ "$INSTALL_OPENWEBUI" = "1" ] && echo on || echo off)" \
       "comfyui"   "ComfyUI — image generation (venv)"         "$([ "$INSTALL_COMFYUI" = "1" ] && echo on || echo off)" \
       "openrgb"   "OpenRGB — RGB lighting control"            "$([ "$INSTALL_OPENRGB" = "1" ] && echo on || echo off)" \
       "strata"    "Strata — separate-port backend (no models auto-loaded)" "$([ "$INSTALL_STRATA" = "1" ] && echo on || echo off)" \
-      "tailscale" "Tailscale — private network (sign in from Dashboard)"   "$([ "$INSTALL_TAILSCALE" = "1" ] && echo on || echo off)")" || die "aborted by user"
+      "tailscale" "Tailscale — private network (sign in from Dashboard)"   "$([ "$INSTALL_TAILSCALE" = "1" ] && echo on || echo off)" \
+      "cloudflare" "Cloudflare Tunnel — cloudflared (token via env, set up later)"  "$([ "$INSTALL_CLOUDFLARE" = "1" ] && echo on || echo off)")" || die "aborted by user"
   else
     local current bad tok reply
     current="$(selected_optional_tokens)"
@@ -306,6 +316,7 @@ Select optional components (essentials are installed automatically):
   4) OpenRGB                $([ "$INSTALL_OPENRGB" = "1" ] && echo "[x]" || echo "[ ]")
   5) Strata (separate port) $([ "$INSTALL_STRATA" = "1" ] && echo "[x]" || echo "[ ]")
   6) Tailscale              $([ "$INSTALL_TAILSCALE" = "1" ] && echo "[x]" || echo "[ ]")
+  7) Cloudflare Tunnel      $([ "$INSTALL_CLOUDFLARE" = "1" ] && echo "[x]" || echo "[ ]")
 EOF
       IFS= read -r -p "Numbers separated by spaces (Enter = keep current, 0 = none, a = all): " reply || reply=""
       reply="${reply//,/ }"
@@ -318,7 +329,7 @@ EOF
         break
       fi
       if [ "$reply" = "a" ] || [ "$reply" = "A" ] || [ "$reply" = "all" ]; then
-        result="ollama openwebui comfyui openrgb strata tailscale"
+        result="ollama openwebui comfyui openrgb strata tailscale cloudflare"
         break
       fi
       result=""
@@ -331,11 +342,12 @@ EOF
           4) result="$result openrgb" ;;
           5) result="$result strata" ;;
           6) result="$result tailscale" ;;
+          7) result="$result cloudflare" ;;
           *) bad=1 ;;
         esac
       done
       if [ "$bad" = "0" ]; then break; fi
-      echo "Invalid selection — enter numbers 1-6 separated by spaces (or Enter/0/a)." >&2
+      echo "Invalid selection — enter numbers 1-7 separated by spaces (or Enter/0/a)." >&2
       result=""
     done
   fi
@@ -492,6 +504,8 @@ export_vars=(
   "INSTALL_OPENRGB=$INSTALL_OPENRGB"
   "INSTALL_STRATA=$INSTALL_STRATA"
   "INSTALL_TAILSCALE=$INSTALL_TAILSCALE"
+  "INSTALL_CLOUDFLARE=$INSTALL_CLOUDFLARE"
+  "CLOUDFLARE_TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}"
   "STRATA_PORT=$STRATA_PORT"
   "STRATA_BIN=$STRATA_BIN"
   "STRATA_URL=${STRATA_URL:-}"
@@ -511,7 +525,7 @@ run_stage() {
 }
 
 # ---------------------------------------------------------------------------
-# optional components chooser (6 items only; essentials are automatic)
+# optional components chooser (7 items only; essentials are automatic)
 # ---------------------------------------------------------------------------
 print_install_summary() {
   local on off
@@ -531,6 +545,7 @@ This will:
   - OpenRGB    : $([ "$INSTALL_OPENRGB" = "1" ] && echo "$on" || echo "$off")
   - Strata     : $([ "$INSTALL_STRATA" = "1" ] && echo "$on (port $STRATA_PORT_DISPLAY)" || echo "$off")
   - Tailscale  : $([ "$INSTALL_TAILSCALE" = "1" ] && echo "$on (sign in later in Dashboard → Tailscale)" || echo "$off")
+  - Cloudflare : $([ "$INSTALL_CLOUDFLARE" = "1" ] && echo "$on (cloudflared; configure tunnel token)" || echo "$off")
 
 Nothing is deleted. Existing configs/databases are kept.
 EOF
@@ -653,11 +668,17 @@ if [ "$INSTALL_TAILSCALE" = "1" ]; then
 else
   TAILSCALE_LINE="not installed (optional — rerun with --with-tailscale)"
 fi
+if [ "$INSTALL_CLOUDFLARE" = "1" ]; then
+  CLOUDFLARE_LINE="installed (optional — cloudflared.service; set tunnel token to connect)"
+else
+  CLOUDFLARE_LINE="not installed (optional — rerun with --with-cloudflare)"
+fi
 
 cat <<EOF
 
   Dashboard     : http://${LAN_IP:-<host>}:$PORT
   Tailscale     : $TAILSCALE_LINE
+  Cloudflare    : $CLOUDFLARE_LINE
   Ollama        : $OLLAMA_LINE
   Open WebUI    : $OPENWEBUI_LINE
   ComfyUI       : $COMFYUI_LINE

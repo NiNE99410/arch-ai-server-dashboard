@@ -626,8 +626,8 @@
     "ครบชุด": "Everything",
     "component เสริมทั้งหมดเป็น optional (ปิดไว้เป็นค่าเริ่มต้น) — รัน install.sh ซ้ำด้วย flag ที่ต้องการเพื่อเพิ่มได้โดยไม่ลบข้อมูลเดิม; OpenRGB ไม่ได้ติดตั้งจะซ่อนการ์ด RGB ในหน้าเว็บ และ Strata ใช้พอร์ตแยก (ค่าเริ่มต้น 8080) โดยไม่โหลดโมเดลอัตโนมัติ":
       "All extra components are optional (off by default) — rerun install.sh with the flags you want to add them without deleting existing data; when OpenRGB is not installed the RGB card is hidden in the UI, and Strata uses a separate port (default 8080) without loading models automatically",
-    "ค่าที่รองรับ: --with-openwebui, --with-comfyui, --with-openrgb, --with-strata และ --without-* เพื่อปิด":
-      "Supported flags: --with-openwebui, --with-comfyui, --with-openrgb, --with-strata and --without-* to disable",
+    "ค่าที่รองรับ: --with-openwebui, --with-comfyui, --with-openrgb, --with-strata, --with-tailscale, --with-cloudflare และ --without-* เพื่อปิด":
+      "Supported flags: --with-openwebui, --with-comfyui, --with-openrgb, --with-strata, --with-tailscale, --with-cloudflare and --without-* to disable",
     "ยังตั้งค่าไม่ครบ": "Setup incomplete",
     "ตั้งค่าครบแล้ว": "Setup complete",
     "ต้องทำ": "To do",
@@ -1257,6 +1257,31 @@
     "— ค่าในฟอร์มด้านบนมาก่อน": "— values in the form above take precedence",
     "โมเดลนี้มาจาก Strata โดยตรง — ใช้ backend strata เท่านั้น": "This model comes directly from Strata — use the strata backend only",
     "อ่านแคตตาล็อกโมเดล Strata ไม่สำเร็จ": "Could not read the Strata model catalog",
+
+    /* --- MCP tab --- */
+    "กำลังโหลดสถานะ MCP…": "Loading MCP status…",
+    "MCP เป็น read-only API ภายใน Dashboard — ใช้ token แยกและรับเฉพาะจาก localhost หรือ Tailscale (ตามที่เปิดไว้) • ปิดได้ตลอดเวลาโดยไม่กระทบหน้าเว็บหลัก":
+      "MCP is a read-only API inside the Dashboard — it uses a dedicated token and only accepts requests from localhost or Tailscale (when enabled) • you can turn it off at any time without affecting the main web UI",
+    "เปิดใช้งาน MCP": "Enable MCP",
+    "เปิดใช้งาน MCP (read-only API)": "Enable MCP (read-only API)",
+    "อนุญาตคำขอจาก Tailscale": "Allow requests from Tailscale",
+    "บันทึกการตั้งค่า MCP": "Save MCP settings",
+    "บันทึกการตั้งค่า MCP แล้ว": "Saved MCP settings",
+    "อัปเดตสถานะ MCP แล้ว": "MCP status refreshed",
+    "คัดลอก config": "Copy config",
+    "ตัวอย่าง config สำหรับ MCP client (Claude Desktop / Cursor / อื่น ๆ)":
+      "Example config for MCP clients (Claude Desktop / Cursor / others)",
+    "แสดง": "Show",
+    "ปิดใช้งาน": "Disabled",
+
+    /* --- Cloudflare optional component --- */
+    "ตั้งค่า tunnel แล้ว": "Tunnel configured",
+    "ยังไม่ได้ตั้งค่า tunnel": "Tunnel not configured",
+    "tunnel ทำงานอยู่": "Tunnel running",
+    "tunnel หยุดอยู่": "Tunnel stopped",
+    "ปิด service และลบแพ็กเกจ cloudflared — ไฟล์ตั้งค่า/โทเคนใน /etc/cloudflared จะถูกเก็บไว้":
+      "Stops the service and removes the cloudflared package — config/token in /etc/cloudflared are kept",
+    "optional — ติดตั้งด้วย --with-cloudflare": "optional — install with --with-cloudflare",
 
     /* --- Tailscale tab / optional component --- */
     "กำลังโหลดสถานะ Tailscale…": "Loading Tailscale status…",

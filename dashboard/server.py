@@ -229,6 +229,16 @@ MCP_ENABLED = env_bool("DASHBOARD_MCP_ENABLED", True)
 MCP_TOKEN = str(env("MCP_TOKEN", "")).strip()
 MCP_TOKEN_FILE = str(env("MCP_TOKEN_FILE", os.path.join(STATE_DIR, "mcp-token")))
 MCP_ALLOW_TAILSCALE = env_bool("DASHBOARD_MCP_ALLOW_TAILSCALE", True)
+MCP_CONFIG_FILE = str(env("MCP_CONFIG_FILE", os.path.join(STATE_DIR, "mcp-config.json")))
+_MCP_ENABLED_DEFAULT = MCP_ENABLED
+_MCP_ALLOW_TAILSCALE_DEFAULT = MCP_ALLOW_TAILSCALE
+MCP_TOOL_NAMES = (
+    "get_system_stats",
+    "get_power_usage",
+    "get_service_status",
+    "get_recent_logs",
+    "list_models",
+)
 MCP_READ_PATHS = frozenset(
     {
         "/api/status",
@@ -270,6 +280,96 @@ def ensure_mcp_token() -> str:
     return token
 
 
+def load_mcp_config() -> dict:
+    """Load persisted MCP UI settings (falling back to .env defaults)."""
+    global MCP_ENABLED, MCP_ALLOW_TAILSCALE
+    MCP_ENABLED = bool(_MCP_ENABLED_DEFAULT)
+    MCP_ALLOW_TAILSCALE = bool(_MCP_ALLOW_TAILSCALE_DEFAULT)
+    cfg = read_json(MCP_CONFIG_FILE, None)
+    if isinstance(cfg, dict):
+        if isinstance(cfg.get("enabled"), bool):
+            MCP_ENABLED = cfg["enabled"]
+        if isinstance(cfg.get("allow_tailscale"), bool):
+            MCP_ALLOW_TAILSCALE = cfg["allow_tailscale"]
+    return {
+        "enabled": bool(MCP_ENABLED),
+        "allow_tailscale": bool(MCP_ALLOW_TAILSCALE),
+    }
+
+
+def save_mcp_config(enabled=None, allow_tailscale=None) -> dict:
+    """Update and persist MCP runtime settings (0600 JSON state file)."""
+    global MCP_ENABLED, MCP_ALLOW_TAILSCALE
+    if isinstance(enabled, bool):
+        MCP_ENABLED = enabled
+    if isinstance(allow_tailscale, bool):
+        MCP_ALLOW_TAILSCALE = allow_tailscale
+    payload = {
+        "enabled": bool(MCP_ENABLED),
+        "allow_tailscale": bool(MCP_ALLOW_TAILSCALE),
+    }
+    write_json(MCP_CONFIG_FILE, payload)
+    return payload
+
+
+def mcp_status_payload() -> dict:
+    """Authenticated dashboard payload for the MCP tab (includes token)."""
+    token = ensure_mcp_token()
+    token_from_env = bool(str(env("MCP_TOKEN", "")).strip())
+    masked = (
+        f"{token[:6]}…{token[-4:]}" if len(token) > 12 else "•" * max(4, len(token))
+    )
+    server_script = os.path.join(INSTALL_ROOT, "dashboard", "mcp_server.py")
+    dashboard_url = f"http://127.0.0.1:{PORT}"
+    client_config = {
+        "mcpServers": {
+            "arch-ai-dashboard": {
+                "command": "python3",
+                "args": [server_script],
+                "env": {
+                    "MCP_DASHBOARD_URL": dashboard_url,
+                    "MCP_TOKEN": token,
+                },
+            }
+        }
+    }
+    return {
+        "ok": True,
+        "enabled": bool(MCP_ENABLED),
+        "allow_tailscale": bool(MCP_ALLOW_TAILSCALE),
+        "token": token,
+        "token_masked": masked,
+        "token_source": "env" if token_from_env else "file",
+        "token_file": MCP_TOKEN_FILE,
+        "config_file": MCP_CONFIG_FILE,
+        "server_script": server_script,
+        "dashboard_url": dashboard_url,
+        "read_paths": sorted(MCP_READ_PATHS),
+        "tools": list(MCP_TOOL_NAMES),
+        "client_config": client_config,
+        "client_config_json": json.dumps(client_config, ensure_ascii=False, indent=2),
+        "checked_at": time.time(),
+    }
+
+
+def mcp_config_update(body):
+    """Validate + apply POST /api/mcp/config. Returns (http_status, payload)."""
+    if not isinstance(body, dict):
+        return 400, {"ok": False, "error": "invalid JSON body"}
+    enabled = body.get("enabled", MCP_ENABLED)
+    allow_tailscale = body.get("allow_tailscale", MCP_ALLOW_TAILSCALE)
+    if not isinstance(enabled, bool):
+        return 400, {"ok": False, "error": "enabled must be true or false"}
+    if not isinstance(allow_tailscale, bool):
+        return 400, {"ok": False, "error": "allow_tailscale must be true or false"}
+    save_mcp_config(enabled=enabled, allow_tailscale=allow_tailscale)
+    log_event(
+        "system",
+        f"MCP settings updated: enabled={enabled} allow_tailscale={allow_tailscale}",
+    )
+    return 200, mcp_status_payload()
+
+
 def log_event(category: str, message: str, level: str = "INFO") -> None:
     """Best-effort categorized log write; never breaks request handling."""
     try:
@@ -295,6 +395,7 @@ _API_LOG_SKIP = {
     "/api/components/update-check",
     "/api/components/check-updates",
     "/api/tailscale/status",
+    "/api/mcp/status",
     "/api/strata/status",
     "/api/strata/catalog",
     "/api/strata/install/status",
@@ -11188,6 +11289,7 @@ COMPONENT_IDS = (
     "openrgb",
     "strata",
     "tailscale",
+    "cloudflare",
 )
 COMPONENT_LABELS = {
     "llama_swap": "llama-swap",
@@ -11197,6 +11299,7 @@ COMPONENT_LABELS = {
     "openrgb": "OpenRGB",
     "strata": "Strata",
     "tailscale": "Tailscale",
+    "cloudflare": "Cloudflare",
 }
 _COMPONENT_INSTALL_FLAGS = {
     "ollama": "INSTALL_OLLAMA",
@@ -11205,6 +11308,7 @@ _COMPONENT_INSTALL_FLAGS = {
     "openrgb": "INSTALL_OPENRGB",
     "strata": "INSTALL_STRATA",
     "tailscale": "INSTALL_TAILSCALE",
+    "cloudflare": "INSTALL_CLOUDFLARE",
 }
 _components_cache = {"ts": 0.0, "data": None}
 _components_lock = threading.Lock()
@@ -13237,6 +13341,7 @@ def components_status(refresh: bool = False) -> dict:
         "openrgb": _component_openrgb,
         "strata": _component_strata,
         "tailscale": _component_tailscale,
+        "cloudflare": _component_cloudflare,
     }
     components = {}
     for cid in COMPONENT_IDS:
@@ -13263,6 +13368,7 @@ _COMPONENT_UPDATE_SOURCES = {
     "openrgb": ("gitlab", "CalcProgrammer1%2FOpenRGB"),
     "strata": ("github", "Niko1221/Strata"),
     "tailscale": ("github", "tailscale/tailscale"),
+    "cloudflare": ("github", "cloudflare/cloudflared"),
 }
 _COMPONENT_UPDATE_FLAGS = {
     "llama_swap": "UPDATE_LLAMA_SWAP",
@@ -13272,6 +13378,7 @@ _COMPONENT_UPDATE_FLAGS = {
     "openrgb": "UPDATE_OPENRGB",
     "strata": "STRATA_UPDATE",
     "tailscale": "UPDATE_TAILSCALE",
+    "cloudflare": "UPDATE_CLOUDFLARE",
 }
 _COMPONENT_UNINSTALL_FLAGS = {
     "ollama": "UNINSTALL_OLLAMA",
@@ -13280,6 +13387,7 @@ _COMPONENT_UNINSTALL_FLAGS = {
     "openrgb": "UNINSTALL_OPENRGB",
     "strata": "UNINSTALL_STRATA",
     "tailscale": "UNINSTALL_TAILSCALE",
+    "cloudflare": "UNINSTALL_CLOUDFLARE",
 }
 _updates_cache = {"ts": 0.0, "latest": {}, "errors": {}}
 _updates_lock = threading.Lock()
@@ -13529,6 +13637,7 @@ def _component_job_env(component: str, dry_run: bool, action: str = "install") -
         "INSTALL_OPENRGB": "0",
         "INSTALL_STRATA": "0",
         "INSTALL_TAILSCALE": "0",
+        "INSTALL_CLOUDFLARE": "0",
         "STRATA_UPDATE": "0",
         "UPDATE_LLAMA_SWAP": "0",
         "UPDATE_OLLAMA": "0",
@@ -13536,12 +13645,14 @@ def _component_job_env(component: str, dry_run: bool, action: str = "install") -
         "UPDATE_COMFYUI": "0",
         "UPDATE_OPENRGB": "0",
         "UPDATE_TAILSCALE": "0",
+        "UPDATE_CLOUDFLARE": "0",
         "UNINSTALL_OLLAMA": "0",
         "UNINSTALL_OPENWEBUI": "0",
         "UNINSTALL_COMFYUI": "0",
         "UNINSTALL_OPENRGB": "0",
         "UNINSTALL_STRATA": "0",
         "UNINSTALL_TAILSCALE": "0",
+        "UNINSTALL_CLOUDFLARE": "0",
     }
     if action == "uninstall":
         job_env[_COMPONENT_UNINSTALL_FLAGS[component]] = "1"
@@ -13567,6 +13678,9 @@ def _component_job_env(component: str, dry_run: bool, action: str = "install") -
         "LLAMA_SWAP_URL",
         "LLAMA_SWAP_RELEASE_API",
         "LLAMA_SWAP_REPO",
+        "CLOUDFLARE_TUNNEL_TOKEN",
+        "CLOUDFLARE_CONFIG_FILE",
+        "CLOUDFLARED_BIN",
     ):
         value = str(env(key) or "").strip()
         if value:
@@ -14697,6 +14811,61 @@ def _component_tailscale():
         "service_active": bool(st.get("service_active")),
         "service_enabled": bool(st.get("service_enabled")),
         "error": st.get("error"),
+    }
+
+
+CLOUDFLARE_CONFIG_FILE = str(
+    env("CLOUDFLARE_CONFIG_FILE", "/etc/cloudflared/config.yml")
+)
+CLOUDFLARE_TOKEN_FILE = str(env("CLOUDFLARE_TOKEN_FILE", "/etc/cloudflared/token"))
+
+
+def _cloudflared_bin() -> str:
+    for cand in (
+        str(env("CLOUDFLARED_BIN") or "").strip(),
+        "/usr/bin/cloudflared",
+        "/usr/local/bin/cloudflared",
+    ):
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return shutil.which("cloudflared") or ""
+
+
+def _component_cloudflare():
+    binary = _cloudflared_bin()
+    installed = bool(binary)
+    version = None
+    if binary:
+        rc_v, out_v = _cmd_out([binary, "--version"], timeout=4)
+        if rc_v == 0 and out_v:
+            first = out_v.splitlines()[0].strip()
+            m = re.search(r"(\d+(?:\.\d+){1,3})", first)
+            version = (m.group(1) if m else first[:80]) or None
+    active = False
+    enabled = False
+    if installed:
+        rc_a, out_a = _cmd_out(["systemctl", "is-active", "cloudflared.service"], timeout=3)
+        active = out_a.strip() == "active"
+        rc_e, out_e = _cmd_out(["systemctl", "is-enabled", "cloudflared.service"], timeout=3)
+        enabled = out_e.strip() in ("enabled", "enabled-runtime", "static", "indirect")
+    token_configured = False
+    try:
+        token_configured = (
+            os.path.isfile(CLOUDFLARE_TOKEN_FILE)
+            and os.path.getsize(CLOUDFLARE_TOKEN_FILE) > 0
+        )
+    except OSError:
+        token_configured = False
+    return {
+        "installed": installed,
+        "running": bool(active),
+        "version": version,
+        "path": binary or None,
+        "service_active": bool(active),
+        "service_enabled": bool(enabled),
+        "config_exists": os.path.isfile(CLOUDFLARE_CONFIG_FILE),
+        "token_configured": bool(token_configured),
+        "error": None,
     }
 
 
@@ -19607,6 +19776,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, components_status(refresh=refresh))
         elif path == "/api/tailscale/status":
             self.send_json(200, tailscale_api_status())
+        elif path == "/api/mcp/status":
+            self.send_json(200, mcp_status_payload())
         elif path == "/api/strata/status":
             self.send_json(200, strata_status_payload())
         elif path == "/api/strata/catalog":
@@ -19970,6 +20141,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(code, payload)
         elif path == "/api/tailscale/cancel":
             code, payload = tailscale_cancel_start()
+            self.send_json(code, payload)
+        elif path == "/api/mcp/config":
+            code, payload = mcp_config_update(body)
             self.send_json(code, payload)
         elif path == "/api/strata/stop":
             self.handle_strata_stop(body)
@@ -22042,6 +22216,7 @@ def main():
     os.makedirs(STATE_DIR, exist_ok=True)
     init_auth()
     load_gateway_state()
+    load_mcp_config()
     load_power_config()
     load_presets()
     _hf_load_jobs()
