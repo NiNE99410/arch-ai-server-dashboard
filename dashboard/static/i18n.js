@@ -50,6 +50,8 @@
     "พร้อมใช้งาน": "Ready",
     "ไม่พบ GPU": "No GPU",
     "ไม่พบ GPU · ใช้ CPU backend ได้": "No GPU · CPU backend available",
+    "ความเร็ว decode ล่าสุด ไม่รวมเวลา TTFT/prefill": "Latest decode speed, excluding TTFT/prefill",
+    "ความเร็ว decode เฉพาะช่วงสร้างคำตอบ ไม่รวม TTFT": "Decode speed during generation only, excluding TTFT",
     "auto (request แรก)": "auto (first request)",
     "คืน VRAM": "Free VRAM",
     "จัดการ API": "Manage API",
@@ -766,6 +768,8 @@
     "Restart llama-swap หลังอัปเดต / rollback": "Restart llama-swap after update / rollback",
     "คืน state snapshot ตอน rollback": "Restore state snapshot on rollback",
     "อัปเดตโค้ด (git pull --ff-only)": "Update code (git pull --ff-only)",
+    "ถ้าอัปเดตผ่าน Web Terminal ให้รัน ./install.sh ใน tmux หรือ systemd-run และระบบจะเลื่อน restart Dashboard ไปเป็นขั้นตอนสุดท้าย; ระบบจะปฏิเสธการอัปเดตถ้ามี /var/lib/pacman/db.lck":
+      "When updating from the Web Terminal, run ./install.sh inside tmux or systemd-run; the Dashboard restart is deferred to the final step, and updates are refused while /var/lib/pacman/db.lck exists",
     "ประวัติการอัปเดต / Rollback": "Update / rollback history",
     "สะอาด": "Clean",
     "พร้อม": "Ready",

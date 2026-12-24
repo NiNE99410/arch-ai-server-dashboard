@@ -33,6 +33,8 @@ STATE_FILE="${STATE_FILE:-$INSTALL_DIR/.install-state}"
 ENV_FILE="${ENV_FILE:-$INSTALL_DIR/dashboard/.env}"
 ENV_EXAMPLE="${ENV_EXAMPLE:-$INSTALL_DIR/dashboard/.env.example}"
 DRY_RUN="${DRY_RUN:-0}"
+PACMAN_DB_LOCK="${PACMAN_DB_LOCK:-/var/lib/pacman/db.lck}"
+DKMS_SRC_DIR="${DKMS_SRC_DIR:-/usr/src}"
 MOCK_GPU_TYPE="${MOCK_GPU_TYPE:-}"
 GPU_OVERRIDE="${GPU_OVERRIDE:-}"
 AMD_BACKEND="${AMD_BACKEND:-}"
@@ -306,9 +308,284 @@ detect_gpu_vendor() {
 }
 
 # ---------------------------------------------------------------------------
+# package-manager / kernel / DKMS safety guards
+# ---------------------------------------------------------------------------
+pacman_is_locked() { [ -e "${PACMAN_DB_LOCK:-/var/lib/pacman/db.lck}" ]; }
+
+# check_pacman_unlocked — warn clearly and return 1 when db.lck exists.
+check_pacman_unlocked() {
+  local lock="${PACMAN_DB_LOCK:-/var/lib/pacman/db.lck}"
+  if [ -e "$lock" ]; then
+    warn "พบไฟล์ lock ของ pacman ค้างอยู่: $lock"
+    warn "อาจมี pacman/yay/paru กำลังอัปเดตหรือถูกตัดกลางคัน — ห้ามเริ่มอัปเดตซ้อน"
+    warn "ห้ามลบ lock ถ้ายังมี pacman ทำงาน; ตรวจสอบก่อน: pgrep -a pacman || true; pgrep -a yay || true; pgrep -a paru || true"
+    warn "ถ้าแน่ใจว่าไม่มี pacman ทำงานแล้ว: sudo rm -f $lock แล้วรันใหม่"
+    return 1
+  fi
+  return 0
+}
+
+require_pacman_unlocked() {
+  if check_pacman_unlocked; then return 0; fi
+  if is_dry; then
+    info "[dry-run] would stop here until the pacman lock is cleared"
+    return 0
+  fi
+  if [ "${ALLOW_PACMAN_LOCK:-0}" = "1" ]; then
+    warn "ALLOW_PACMAN_LOCK=1 — ดำเนินการต่อแม้มี pacman lock (ไม่แนะนำ)"
+    return 0
+  fi
+  die "ยกเลิกก่อนเริ่ม: พบ $PACMAN_DB_LOCK — ตรวจสอบ/แก้ pacman lock ก่อนแล้วรันใหม่"
+}
+
+# Detect the Dashboard Web Terminal (PTY spawned by dashboard/server.py).
+# Sudo strips custom env vars, so also walk the /proc ancestor chain.
+dashboard_web_terminal_active() {
+  if [ "${ARCH_AI_WEB_TERMINAL:-0}" = "1" ]; then return 0; fi
+  local pid="${PPID:-0}" cmd ppid depth=0 seen_dashboard=0 seen_login_shell=0
+  while [ "${pid:-0}" -gt 1 ] && [ "$depth" -lt 40 ]; do
+    cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+    case "$cmd" in
+      *dashboard/server.py*|*arch-ai-dashboard*) seen_dashboard=1 ;;
+    esac
+    case "$cmd" in
+      *"--login -i"*|*"-i --login"*|*"bash --login"*) seen_login_shell=1 ;;
+    esac
+    ppid="$(awk '/^PPid:/{print $2}' "/proc/$pid/status" 2>/dev/null || true)"
+    [ -n "$ppid" ] || break
+    pid="$ppid"
+    depth=$((depth + 1))
+  done
+  [ "$seen_dashboard" = "1" ] && [ "$seen_login_shell" = "1" ]
+}
+
+web_terminal_safety_note() {
+  local dir="${INSTALL_DIR:-$PWD}"
+  warn "ตรวจพบการรันผ่าน Dashboard Web Terminal — การ restart arch-ai-dashboard.service อาจตัด terminal/สคริปต์กลางคัน"
+  warn "แนะนำรันใน tmux: tmux new -s arch-ai-update \"cd $dir && ./install.sh\""
+  warn "หรือ systemd-run: systemd-run --user --collect --pty --wait --unit=arch-ai-update bash -c 'cd $dir && ./install.sh'"
+  info "จะเลื่อนการ restart arch-ai-dashboard.service ไปเป็นขั้นตอนสุดท้ายหลังงานอื่นทั้งหมดจบ"
+}
+
+pacman_pkg_version() {
+  local pkg="$1"
+  pacman -Q "$pkg" 2>/dev/null | awk 'NR==1 {print $2}'
+}
+
+# kernel_header_status <kernel-pkg> <headers-pkg>
+# stdout: ok <ver> | mismatch <kernel_ver> <headers_ver> |
+#         missing_headers <kernel_ver> | missing_kernel
+# rc: 0 aligned, 1 headers missing, 2 version mismatch, 3 kernel missing.
+kernel_header_status() {
+  local kpkg="$1" hpkg="$2" kver hver
+  kver="$(pacman_pkg_version "$kpkg")"
+  hver="$(pacman_pkg_version "$hpkg")"
+  if [ -z "$kver" ]; then
+    printf 'missing_kernel\n'
+    return 3
+  fi
+  if [ -z "$hver" ]; then
+    printf 'missing_headers %s\n' "$kver"
+    return 1
+  fi
+  if [ "$kver" != "$hver" ]; then
+    printf 'mismatch %s %s\n' "$kver" "$hver"
+    return 2
+  fi
+  printf 'ok %s\n' "$kver"
+  return 0
+}
+
+dkms_nvidia_lines() {
+  dkms status 2>/dev/null | grep -E '^nvidia([^/]*)?/' || true
+}
+
+# dkms_status_installed_for <kernel-version> [dkms-status-text]
+dkms_status_installed_for() {
+  local kver="$1"
+  local status_text
+  if [ "$#" -ge 2 ]; then
+    status_text="$2"
+  else
+    status_text="$(dkms status 2>/dev/null || true)"
+  fi
+  [ -n "$kver" ] || return 1
+  printf '%s\n' "$status_text" \
+    | grep -E '^nvidia([^/]*)?/' \
+    | grep -F ", $kver," \
+    | grep -q 'installed'
+}
+
+# mkinitcpio -P can exit 0 while still warning that the nvidia module is
+# missing; treat that warning as a hard failure.
+mkinitcpio_log_has_missing_nvidia() {
+  local log_file="$1"
+  [ -f "$log_file" ] || return 1
+  grep -Eq "ERROR: module not found:.*nvidia" "$log_file"
+}
+
+# Read module/version from /usr/src/nvidia*/dkms.conf (for `dkms add`).
+dkms_nvidia_source_pair() {
+  local src_root="${DKMS_SRC_DIR:-/usr/src}" conf mod ver
+  for conf in "$src_root"/nvidia*/dkms.conf; do
+    [ -f "$conf" ] || continue
+    mod="$(sed -n 's/^[[:space:]]*PACKAGE_NAME=//p' "$conf" | head -1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" | tr -d '[:space:]')"
+    ver="$(sed -n 's/^[[:space:]]*PACKAGE_VERSION=//p' "$conf" | head -1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" | tr -d '[:space:]')"
+    if [ -n "$mod" ] && [ -n "$ver" ]; then
+      printf '%s/%s\n' "$mod" "$ver"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# DKMS validation — nvidia-open-dkms / nvidia-dkms must be `installed` for
+# every installed kernel before mkinitcpio -P. Fresh installs can be left at
+# `added`, which boots without the NVIDIA module (GPU: n/a).
+# ---------------------------------------------------------------------------
+installed_kernel_versions() {
+  local modules_dir="${KERNEL_MODULES_DIR:-/usr/lib/modules}" kdir
+  if [ -d "$modules_dir" ]; then
+    for kdir in "$modules_dir"/*; do
+      if [ -d "$kdir" ]; then basename "$kdir"; fi
+    done
+  fi
+  # Always include the running kernel (may be a custom kernel).
+  uname -r
+}
+
+# ensure_nvidia_dkms_built <pkg> <kernel-version...>
+# Strict: returns non-zero (with clear Thai instructions + DO NOT REBOOT) if
+# dkms status stays empty or does not report `installed` for the latest kernel.
+# In dry-run it shows the plan and returns 0 without changing anything.
+ensure_nvidia_dkms_built() {
+  local pkg="$1"; shift
+  local -a kernels=("$@")
+  [ "${#kernels[@]}" -gt 0 ] || kernels=("$(uname -r)")
+  local latest status pair kver
+  latest="$(printf '%s\n' "${kernels[@]}" | sort -V | tail -1)"
+  status="$(dkms status 2>/dev/null || true)"
+  pair="$(printf '%s\n' "$status" | sed -n 's#^\(nvidia[^/]*/[^,]*\),.*#\1#p' | head -1)"
+  if [ -z "$status" ]; then
+    warn "dkms status ว่าง — ยังไม่มี DKMS module ใดถูก build/install"
+  elif [ -z "$pair" ]; then
+    warn "ไม่พบ NVIDIA module ใน dkms status (พบ: $(printf '%s' "$status" | tr '\n' ';'))"
+  fi
+
+  local -a missing_k=()
+  for kver in "${kernels[@]}"; do
+    if dkms_status_installed_for "$kver" "$status"; then
+      info "dkms: ${pair:-nvidia} installed for $kver"
+    else
+      missing_k+=("$kver")
+    fi
+  done
+  if [ "${#missing_k[@]}" -eq 0 ]; then
+    if ! dkms_status_installed_for "$latest" "$status"; then
+      warn "dkms status ไม่แสดง installed สำหรับ kernel ล่าสุด ($latest)"
+      warn "ห้ามรีบูต (DO NOT REBOOT) จนกว่า dkms status และ mkinitcpio -P จะผ่านสะอาด"
+      return 1
+    fi
+    info "dkms: ${pair:-nvidia} installed for latest kernel $latest"
+    return 0
+  fi
+
+  if is_dry; then
+    warn "dkms ยังไม่ installed สำหรับ kernel: ${missing_k[*]} (latest: $latest)"
+    if [ -z "$pair" ]; then
+      info "[dry-run] would run: dkms add (from ${DKMS_SRC_DIR:-/usr/src}/nvidia*/dkms.conf)"
+    fi
+    for kver in "${missing_k[@]}"; do
+      info "[dry-run] would run: dkms autoinstall -k $kver (and dkms install <module/version> -k $kver if available)"
+    done
+    info "[dry-run] would verify dkms status shows installed for latest kernel $latest"
+    return 0
+  fi
+
+  if ! have dkms; then
+    warn "dkms not found — cannot build $pkg"
+    warn "วิธีแก้: sudo pacman -Syu --needed dkms ${KERNEL_PKGS[*]:-linux} ${HEADERS_PKGS[*]:-linux-headers} $pkg"
+    warn "          sudo dkms autoinstall -k $latest && sudo mkinitcpio -P"
+    warn "ห้ามรีบูต (DO NOT REBOOT) จนกว่า dkms status และ mkinitcpio -P จะผ่านสะอาด"
+    return 1
+  fi
+
+  if [ -z "$pair" ]; then
+    pair="$(dkms_nvidia_source_pair || true)"
+    if [ -n "$pair" ]; then
+      local mod="${pair%%/*}" ver="${pair#*/}"
+      log "dkms add: $pair"
+      run dkms add -m "$mod" -v "$ver" || run dkms add "$mod/$ver" || true
+    fi
+  fi
+  for kver in "${missing_k[@]}"; do
+    log "building $pkg for kernel $kver"
+    if [ -n "$pair" ]; then
+      run dkms install "$pair" -k "$kver" || true
+    fi
+    run dkms autoinstall -k "$kver" || true
+  done
+  status="$(dkms status 2>/dev/null || true)"
+  local -a still=()
+  for kver in "${kernels[@]}"; do
+    if dkms_status_installed_for "$kver" "$status"; then
+      ok "dkms: ${pair:-nvidia} installed for $kver"
+    else
+      still+=("$kver")
+    fi
+  done
+  if [ "${#still[@]}" -gt 0 ] || ! dkms_status_installed_for "$latest" "$status"; then
+    warn "DKMS ยังไม่พร้อมสำหรับ kernel: ${still[*]:-${kernels[*]}} (latest: $latest)"
+    warn "dkms status ปัจจุบัน: $(printf '%s' "${status:-<empty>}" | tr '\n' ';')"
+    warn "วิธีแก้: sudo pacman -Syu --needed dkms ${KERNEL_PKGS[*]:-linux} ${HEADERS_PKGS[*]:-linux-headers} $pkg"
+    warn "          sudo dkms add -m <module> -v <version>   # ตรวจ /usr/src/*/dkms.conf"
+    warn "          sudo dkms autoinstall -k $latest"
+    warn "          sudo mkinitcpio -P"
+    warn "ห้ามรีบูต (DO NOT REBOOT) จนกว่า 'dkms status' จะแสดง installed สำหรับ $latest และ 'sudo mkinitcpio -P' ผ่านสะอาด"
+    return 1
+  fi
+  info "dkms: ${pair:-nvidia} installed for latest kernel $latest"
+  return 0
+}
+
+# Schedule arch-ai-dashboard.service restart detached from the caller's
+# cgroup so a Web Terminal/install.sh process is not killed mid-final-step.
+schedule_dashboard_service_restart() {
+  local svc="${DASHBOARD_SERVICE_NAME:-arch-ai-dashboard.service}"
+  local user="${TARGET_USER:-$(id -un)}" home="${TARGET_HOME:-$HOME}"
+  local uid="${TARGET_UID:-$(id -u)}"
+  local -a run_env=(env "HOME=$home" "XDG_RUNTIME_DIR=/run/user/$uid" "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus")
+  if is_dry; then
+    info "[dry-run] would schedule detached restart of $svc as $user (systemd-run --user --on-active=1, fallback systemctl --user --no-block restart)"
+    return 0
+  fi
+  if [ "$(id -u)" -eq 0 ] && [ "$user" != "root" ]; then
+    if have systemd-run; then
+      if runuser -u "$user" -- "${run_env[@]}" systemd-run --user --collect --quiet \
+          --unit="arch-ai-dashboard-restart-$(date +%s)" --on-active=1 \
+          /usr/bin/systemctl --user --no-block restart "$svc"; then
+        return 0
+      fi
+    fi
+    runuser -u "$user" -- "${run_env[@]}" systemctl --user --no-block restart "$svc"
+  else
+    if [ "$(id -u)" -ne 0 ] && have systemd-run; then
+      if systemd-run --user --collect --quiet \
+          --unit="arch-ai-dashboard-restart-$(date +%s)" --on-active=1 \
+          /usr/bin/systemctl --user --no-block restart "$svc"; then
+        return 0
+      fi
+    fi
+    systemctl --user --no-block restart "$svc"
+  fi
+}
+
+# ---------------------------------------------------------------------------
 # package installers
 # ---------------------------------------------------------------------------
 pac_install() {
+  require_pacman_unlocked
   local -a want=("$@") avail=()
   local p
   for p in "${want[@]}"; do
@@ -321,7 +598,9 @@ pac_install() {
     fi
   done
   [ "${#avail[@]}" -gt 0 ] || return 0
-  run pacman -S --needed --noconfirm "${avail[@]}"
+  # -Syu (never -Sy): refresh sync DB and upgrade in one transaction so a
+  # newer package database can never perform a partial upgrade.
+  run pacman -Syu --needed --noconfirm "${avail[@]}"
 }
 
 # Required on minimal Arch before lspci detection or llama.cpp builds.
@@ -332,12 +611,13 @@ ensure_base_packages() {
     return 0
   fi
   if is_dry; then
-    info "[dry-run] would run: sudo pacman -S --needed --noconfirm ${pkgs[*]}"
+    info "[dry-run] would run: sudo pacman -Syu --needed --noconfirm ${pkgs[*]}"
     return 0
   fi
+  require_pacman_unlocked
   have pacman || die "pacman is required to install base packages"
   log "ensuring base packages: ${pkgs[*]}"
-  run pacman -S --needed --noconfirm "${pkgs[@]}"
+  run pacman -Syu --needed --noconfirm "${pkgs[@]}"
 }
 
 aur_helper() {

@@ -2,6 +2,7 @@
 # Stage 03 — AI backends: llama.cpp (CUDA/ROCm/CPU), llama-swap, Open WebUI.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+require_pacman_unlocked
 COMPONENTS_ONLY="${COMPONENTS_ONLY:-0}"
 UNINSTALL_OLLAMA="${UNINSTALL_OLLAMA:-0}"
 UNINSTALL_OPENWEBUI="${UNINSTALL_OPENWEBUI:-0}"
@@ -87,7 +88,7 @@ ensure_llama_build_deps() {
     pac_install cmake ninja base-devel git
   fi
   if ! have cmake; then
-    die "cmake is required to build llama.cpp but was not found — install it with: sudo pacman -S --needed --noconfirm cmake base-devel git"
+    die "cmake is required to build llama.cpp but was not found — install it with: sudo pacman -Syu --needed --noconfirm cmake base-devel git"
   fi
   if ! have make && ! have ninja; then
     die "no build tool found — install base-devel (make) or ninja before building llama.cpp"
@@ -706,7 +707,7 @@ else
     if have tailscale; then
       ok "Tailscale installed: $(command -v tailscale)"
     else
-      warn "Tailscale not installed — install it with: sudo pacman -S tailscale"
+      warn "Tailscale not installed — install it with: sudo pacman -Syu --needed tailscale"
     fi
   fi
   if is_dry || have tailscale; then

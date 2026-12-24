@@ -38,6 +38,9 @@
       lastDelta: 0,
       deltas: 0,
       tokens: 0,
+      tokenTimes: [],
+      lastPaint: 0,
+      avgDecodeTps: null,
       currentBody: null,
       currentReasoning: null,
       currentReasoningDetails: null,
@@ -45,7 +48,7 @@
       currentText: "",
       pinned: true,
     },
-    live: { tps: 0, ttft: null, tokens: 0, source: "idle", ts: 0 },
+    live: { tps: null, ttft: null, tokens: 0, source: "idle", phase: "idle", active: false, ts: 0 },
     spark: { gpu: [], vram: [], tps: [], ram: [], cpu: [] },
     api: {
       enabled: true,
@@ -462,7 +465,7 @@
     });
     try { localStorage.setItem("arch-local-ai.tab", name); } catch {}
     syncTabHash(name);
-    if (name === "overview") { refreshStatus(); pollLiveFromUsage(); loadPower(); }
+    if (name === "overview") { refreshStatus(); pollLiveState(); pollLiveFromUsage(); loadPower(); }
     if (name === "models" || name === "chat") refreshModels();
     if (name === "chat") {
       loadBenchmarks();
@@ -601,36 +604,45 @@
   }
 
   // ------------------------------------------------------------------ live generation stats
-  function updateLive({ tps, ttft, tokens, source, ts } = {}) {
+  function updateLive({ tps, ttft, tokens, source, ts, phase, active } = {}) {
     const live = state.live;
-    if (ts != null && ts < live.ts) return;
-    if (tps != null) live.tps = Number(tps) || 0;
+    const phaseChangeToIdle = active === false && live.active;
+    if (ts != null && ts < live.ts && !phaseChangeToIdle) return;
+    if (tps !== undefined) live.tps = tps == null ? null : Number(tps) || 0;
     if (ttft !== undefined) live.ttft = ttft;
-    if (tokens != null) live.tokens = Number(tokens) || 0;
+    if (tokens !== undefined) live.tokens = tokens == null ? 0 : Number(tokens) || 0;
     if (source) live.source = String(source);
+    if (phase) live.phase = String(phase);
+    if (active !== undefined) live.active = !!active;
     live.ts = ts != null ? Number(ts) : Date.now() / 1000;
     renderLive();
   }
 
   function renderLive() {
     const live = state.live;
-    const idle = !live.tps && (Date.now() / 1000 - live.ts > 180);
-    $("liveTps").textContent = live.tps ? Number(live.tps).toFixed(1) : (idle ? "0.0" : "—");
+    const now = Date.now() / 1000;
+    const phase = live.phase || "idle";
+    const stale = now - Number(live.ts || 0) > 180;
+    const hasTps = live.tps != null && Number.isFinite(Number(live.tps)) && Number(live.tps) > 0;
+    let tpsText = "—";
+    if (phase !== "prefill" && hasTps) tpsText = Number(live.tps).toFixed(1);
+    else if (phase === "idle" && stale) tpsText = "0.0";
+    $("liveTps").textContent = tpsText;
     $("liveTtft").textContent = live.ttft == null ? "—" : fmtSec(live.ttft);
     $("liveTokens").textContent = live.tokens ? fmtNum(live.tokens) : "—";
     const src = $("liveSource");
     if (src) {
-      let label = live.source || "idle";
-      if (label.length > 22) label = `${label.slice(0, 21)}…`;
-      src.textContent = idle ? "idle" : label;
-      src.classList.toggle("up", !idle && !!live.tps);
-      src.classList.toggle("warn", !idle && !live.tps);
+      src.textContent = phase;
+      src.title = live.source ? `${phase} · ${live.source}` : phase;
+      src.classList.toggle("up", phase === "generating" && hasTps);
+      src.classList.toggle("warn", phase === "prefill" || (phase === "generating" && !hasTps));
     }
   }
 
   let liveUsageBusy = false;
   async function pollLiveFromUsage() {
     if (liveUsageBusy || state.chat.busy || document.hidden) return;
+    if (state.live.active || ["prefill", "generating"].includes(state.live.phase)) return;
     liveUsageBusy = true;
     try {
       const d = await api("/api/usage?range=today");
@@ -638,20 +650,59 @@
       if (!r) return;
       const age = Date.now() / 1000 - Number(r.ts || 0);
       if (age > 300) {
-        if (Date.now() / 1000 - state.live.ts > 300) updateLive({ tps: 0, source: "idle" });
+        if (Date.now() / 1000 - state.live.ts > 300) updateLive({ tps: null, source: "idle", phase: "idle", active: false });
         return;
       }
       updateLive({
-        tps: r.tps || 0,
+        tps: r.avg_decode_tok_s ?? r.tps ?? null,
         ttft: r.ttft == null ? null : r.ttft,
         tokens: r.output_tokens || 0,
         source: (r.model || "model").split("/").pop(),
+        phase: "idle",
+        active: false,
         ts: r.ts,
       });
     } catch {
       /* ignore */
     } finally {
       liveUsageBusy = false;
+    }
+  }
+
+  let liveStateBusy = false;
+  async function pollLiveState() {
+    if (liveStateBusy || state.chat.busy || document.hidden || state.activeTab !== "overview") return;
+    liveStateBusy = true;
+    try {
+      const d = await api("/api/live");
+      if (!d || !d.ok) return;
+      const source = String(d.model || d.source || "model").split("/").pop();
+      if (d.active) {
+        updateLive({
+          tps: d.tps == null ? null : d.tps,
+          ttft: d.ttft == null ? null : d.ttft,
+          tokens: d.tokens || 0,
+          source,
+          phase: d.phase === "generating" ? "generating" : "prefill",
+          active: true,
+          ts: d.ts,
+        });
+      } else if (state.live.active) {
+        updateLive({
+          tps: d.tps == null ? null : d.tps,
+          ttft: d.ttft == null ? null : d.ttft,
+          tokens: d.tokens || 0,
+          source,
+          phase: "idle",
+          active: false,
+          ts: d.ts,
+        });
+        pollLiveFromUsage();
+      }
+    } catch {
+      /* ignore */
+    } finally {
+      liveStateBusy = false;
     }
   }
 
@@ -5719,6 +5770,24 @@
     return "";
   };
 
+  const LIVE_SPEED_WINDOW_MS = 1500;
+  const LIVE_SPEED_MIN_INTERVAL_MS = 50;
+  const LIVE_SPEED_PAINT_MS = 200;
+
+  function chatRecordLiveToken(now, count) {
+    const chat = state.chat;
+    const n = Math.max(1, Number(count) || 1);
+    if (!Array.isArray(chat.tokenTimes)) chat.tokenTimes = [];
+    for (let i = 0; i < n; i++) chat.tokenTimes.push(now);
+    chat.tokens += n;
+    const cutoff = now - LIVE_SPEED_WINDOW_MS;
+    while (chat.tokenTimes.length && chat.tokenTimes[0] < cutoff) chat.tokenTimes.shift();
+    const since = now - (chat.firstDelta || now);
+    if (chat.tokens < 2 || since < LIVE_SPEED_MIN_INTERVAL_MS) return null;
+    if (since < LIVE_SPEED_WINDOW_MS) return ((chat.tokens - 1) / since) * 1000;
+    return (chat.tokenTimes.length / LIVE_SPEED_WINDOW_MS) * 1000;
+  }
+
   function handleOpenAIChunk(data) {
     const chat = state.chat;
     const phase = $("chatPhase");
@@ -5739,12 +5808,12 @@
       const delta = choice.delta || {};
       const reason = openAiText(delta.reasoning_content ?? delta.reasoning);
       const content = openAiText(delta.content);
+      const toolCalls = Array.isArray(delta.tool_calls) ? delta.tool_calls : [];
       const now = performance.now();
       let gotDelta = false;
       if (reason) {
         const rb = ensureReasoningBody();
         rb.textContent += reason;
-        chat.tokens++;
         gotDelta = true;
         if (chat.currentReasoningDetails) {
           chat.currentReasoningSummary.textContent = "กำลังคิด…";
@@ -5752,27 +5821,33 @@
       }
       if (content) {
         if (!chat.currentBody) chat.currentBody = appendMessage("assistant", "");
-        chat.tokens++;
         chat.currentText += content;
         chat.currentBody.textContent += content;
         gotDelta = true;
       }
+      if (toolCalls.length) gotDelta = true;
       if (gotDelta) {
-        if (!chat.firstDelta) {
+        const tokenUnits = (reason ? 1 : 0) + (content ? 1 : 0) + (toolCalls.length ? 1 : 0);
+        const firstToken = !chat.firstDelta;
+        if (firstToken) {
           chat.firstDelta = now;
           $("statTtft").textContent = fmtSec((chat.firstDelta - chat.startTime) / 1000);
         }
         chat.lastDelta = now;
         chat.deltas++;
-        const span = (now - chat.firstDelta) / 1000;
-        if (span > 0.3) {
-          const tps = chat.tokens / span;
-          $("statTps").textContent = fmtSpeed(tps);
+        const tps = chatRecordLiveToken(now, tokenUnits || 1);
+        const ttft = (chat.firstDelta - chat.startTime) / 1000;
+        const source = ($("chatModel").value || "model").split("/").pop();
+        if (firstToken || now - (chat.lastPaint || 0) >= LIVE_SPEED_PAINT_MS) {
+          chat.lastPaint = now;
+          $("statTps").textContent = tps == null ? "—" : fmtSpeed(tps);
           updateLive({
             tps,
-            ttft: (chat.firstDelta - chat.startTime) / 1000,
+            ttft,
             tokens: chat.tokens,
-            source: ($("chatModel").value || "model").split("/").pop(),
+            source,
+            phase: "generating",
+            active: true,
           });
         }
         scrollChatToEnd();
@@ -5780,7 +5855,7 @@
       if (reason) {
         phase.textContent = "thinking…";
       }
-      if (content) {
+      if (content || (toolCalls.length && !reason)) {
         phase.textContent = "generating…";
       }
       if (choice.finish_reason) phase.textContent = `finish: ${choice.finish_reason}`;
@@ -5792,7 +5867,7 @@
     const usage = chat.usage || {};
     const timings = chat.timings || {};
     const promptN = usage.prompt_tokens ?? timings.prompt_n;
-    const streamN = chat.deltas || chat.tokens || 0;
+    const streamN = chat.tokens || chat.deltas || 0;
     const outN = usage.completion_tokens ?? timings.predicted_n ?? (streamN || null);
     if (promptN != null) $("statIn").textContent = fmtNum(promptN);
     if (outN != null) $("statOut").textContent = fmtNum(outN);
@@ -5807,26 +5882,23 @@
       ? (chat.firstDelta - chat.startTime) / 1000
       : (timings.prompt_ms != null ? Number(timings.prompt_ms) / 1000 : null);
     if (ttft != null) $("statTtft").textContent = fmtSec(ttft);
-    let genSecs = null;
-    if (chat.firstDelta && chat.lastDelta > chat.firstDelta) {
-      genSecs = (chat.lastDelta - chat.firstDelta) / 1000;
+    let tps = null;
+    if (timings.predicted_per_second != null && Number(timings.predicted_per_second) > 0) {
+      tps = Number(timings.predicted_per_second);
     }
-    if ((!genSecs || genSecs <= 0) && Number(timings.predicted_ms) > 0) {
-      genSecs = Number(timings.predicted_ms) / 1000;
-    }
-    if (!genSecs || genSecs <= 0) {
-      const span = totalSeconds - (ttft || 0);
-      if (span > 0) genSecs = span;
-    }
-    let tps = timings.predicted_per_second != null ? Number(timings.predicted_per_second) : null;
-    if (!tps && Number(timings.predicted_ms) > 0 && outN) {
-      const pn = timings.predicted_n != null ? Number(timings.predicted_n) : Number(outN);
+    if (tps == null && Number(timings.predicted_ms) > 0) {
+      const pn = timings.predicted_n != null ? Number(timings.predicted_n) : Number(outN || 0);
       if (pn > 0) tps = pn / (Number(timings.predicted_ms) / 1000);
     }
-    if (!tps && outN && genSecs > 0) {
-      tps = Number(outN) / genSecs;
+    if (tps == null && outN != null && Number(outN) > 1) {
+      const endPerf = chat.startTime + totalSeconds * 1000;
+      let decodeSecs = null;
+      if (chat.firstDelta) decodeSecs = (endPerf - chat.firstDelta) / 1000;
+      else if (ttft != null) decodeSecs = totalSeconds - Number(ttft || 0);
+      if (decodeSecs != null && decodeSecs > 0) tps = (Number(outN) - 1) / decodeSecs;
     }
-    if (tps != null) $("statTps").textContent = fmtSpeed(tps);
+    chat.avgDecodeTps = tps;
+    $("statTps").textContent = tps == null ? "—" : fmtSpeed(tps);
     if (timings.prompt_ms != null || timings.predicted_ms != null) {
       const computeMs = Number(timings.prompt_ms || 0) + Number(timings.predicted_ms || 0);
       const loadMs = Math.max(0, totalSeconds * 1000 - computeMs);
@@ -5837,10 +5909,12 @@
     }
     $("statTotal").textContent = fmtSec(totalSeconds);
     updateLive({
-      tps: tps || 0,
+      tps,
       ttft,
       tokens: outN || chat.tokens || 0,
       source: ($("chatModel").value || "model").split("/").pop(),
+      phase: "idle",
+      active: false,
     });
   }
 
@@ -5912,6 +5986,9 @@
     state.chat.lastDelta = 0;
     state.chat.deltas = 0;
     state.chat.tokens = 0;
+    state.chat.tokenTimes = [];
+    state.chat.lastPaint = 0;
+    state.chat.avgDecodeTps = null;
     state.chat.promptStart = 0;
     state.chat.promptEnd = 0;
 
@@ -5943,6 +6020,15 @@
     if (sys) payload.system_prompt = sys;
     state.chat.lastPayload = payload;
     updateChatRequestPreview(payload);
+    $("chatPhase").textContent = "prefill (processing prompt)…";
+    updateLive({
+      tps: null,
+      ttft: null,
+      tokens: 0,
+      source: model.split("/").pop(),
+      phase: "prefill",
+      active: true,
+    });
 
     let errorPhase = false;
     let stopped = false;
@@ -12353,6 +12439,7 @@
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) return;
       refreshStatus();
+      if (state.activeTab === "overview") pollLiveState();
       if (["models", "chat"].includes(state.activeTab)) refreshModels();
       redrawSparks();
       drawPowerChart();
@@ -12424,6 +12511,9 @@
     setInterval(() => {
       if (!document.hidden && state.activeTab === "api") loadUsage();
     }, 10000);
+    setInterval(() => {
+      if (!document.hidden && state.activeTab === "overview") pollLiveState();
+    }, 250);
     setInterval(() => {
       if (!document.hidden && state.activeTab === "overview") pollLiveFromUsage();
     }, 5000);

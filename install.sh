@@ -54,6 +54,7 @@ fi
 INSTALL_DIR="${INSTALL_DIR:-${REPO_ROOT:-$HOME/arch-ai-server-dashboard}}"
 INSTALL_LOG="${INSTALL_LOG:-$INSTALL_DIR/install.log}"
 DRY_RUN="${DRY_RUN:-0}"
+PACMAN_DB_LOCK="${PACMAN_DB_LOCK:-/var/lib/pacman/db.lck}"
 MOCK_GPU_TYPE="${MOCK_GPU_TYPE:-}"
 GPU_OVERRIDE="${GPU_OVERRIDE:-}"
 AMD_BACKEND="${AMD_BACKEND:-}"
@@ -142,18 +143,38 @@ note() { printf '    %s\n' "$*"; }
 warn() { printf '%s warn%s %s\n' "$(_c '1;33')" "$(_c 0)" "$*" >&2; }
 die()  { printf '%s fail%s %s\n' "$(_c '1;31')" "$(_c 0)" "$*" >&2; exit 1; }
 
+# Refuse to start an update while another pacman transaction is (or was left)
+# holding db.lck. This prevents partial upgrades and half-finished installs.
+check_early_pacman_lock() {
+  [ -e "$PACMAN_DB_LOCK" ] || return 0
+  warn "พบไฟล์ lock ของ pacman ค้างอยู่: $PACMAN_DB_LOCK"
+  warn "อาจมี pacman/yay/paru กำลังอัปเดตหรือถูกตัดกลางคัน — ห้ามเริ่มอัปเดตซ้อน"
+  warn "ห้ามลบ lock ถ้ายังมี pacman ทำงาน; ตรวจสอบก่อน: pgrep -a pacman || true; pgrep -a yay || true; pgrep -a paru || true"
+  warn "ถ้าแน่ใจว่าไม่มี pacman ทำงานแล้ว: sudo rm -f $PACMAN_DB_LOCK แล้วรันใหม่"
+  if [ "$DRY_RUN" = "1" ]; then
+    note "[dry-run] would stop here until the pacman lock is cleared"
+    return 0
+  fi
+  if [ "${ALLOW_PACMAN_LOCK:-0}" = "1" ]; then
+    warn "ALLOW_PACMAN_LOCK=1 — ดำเนินการต่อแม้มี pacman lock (ไม่แนะนำ)"
+    return 0
+  fi
+  die "ยกเลิกก่อนเริ่ม: พบ pacman lock ($PACMAN_DB_LOCK) — ตรวจสอบ/แก้ lock ก่อนแล้วรันใหม่"
+}
+check_early_pacman_lock
+
 # Minimal Arch needs these before a repo bootstrap (git) and before lspci GPU
 # detection / llama.cpp compilation. --needed makes repeated runs a no-op.
 install_base_packages_early() {
   local -a pkgs=(base-devel cmake git pciutils python curl)
   if [ "$DRY_RUN" = "1" ]; then
-    note "[dry-run] would run: sudo pacman -S --needed --noconfirm ${pkgs[*]}"
+    note "[dry-run] would run: sudo pacman -Syu --needed --noconfirm ${pkgs[*]}"
     BASE_PACKAGES_READY=1
     return 0
   fi
   command -v pacman >/dev/null 2>&1 || die "pacman is required to install base packages"
   say "ensuring base packages: ${pkgs[*]}"
-  "${SUDO[@]}" pacman -S --needed --noconfirm "${pkgs[@]}"
+  "${SUDO[@]}" pacman -Syu --needed --noconfirm "${pkgs[@]}"
   BASE_PACKAGES_READY=1
 }
 
@@ -382,6 +403,16 @@ ENV_FILE="${ENV_FILE:-$INSTALL_DIR/dashboard/.env}"
 # shellcheck source=scripts/lib.sh
 . "$INSTALL_DIR/scripts/lib.sh"
 
+# If launched from the Dashboard Web Terminal, a dashboard service restart in
+# stage 05 would kill this PTY/installer mid-update. Recommend tmux/systemd-run
+# and defer the restart to the very end of install.sh (after marker/summary).
+DEFER_DASHBOARD_RESTART="${DEFER_DASHBOARD_RESTART:-0}"
+if dashboard_web_terminal_active; then
+  DEFER_DASHBOARD_RESTART=1
+  web_terminal_safety_note
+fi
+export DEFER_DASHBOARD_RESTART
+
 configure_gpu() {
   local detected line reply choice vendor
   detected="$(gpu_lspci)"
@@ -443,6 +474,7 @@ export_vars=(
   "MOCK_GPU_TYPE=$MOCK_GPU_TYPE"
   "GPU_OVERRIDE=$GPU_OVERRIDE"
   "AMD_BACKEND=$AMD_BACKEND"
+  "DEFER_DASHBOARD_RESTART=$DEFER_DASHBOARD_RESTART"
   "BASE_PACKAGES_READY=$BASE_PACKAGES_READY"
   "SKIP_LLAMA_CPP=$SKIP_LLAMA_CPP"
   "DASHBOARD_USER=$TARGET_USER"
@@ -644,3 +676,14 @@ cat <<EOF
                   internet. COOKIE_SECURE=$(sed -n 's/^COOKIE_SECURE=//p' "$ENV_FILE" 2>/dev/null | tail -1 || echo false)
 
 EOF
+
+# Very last step: restart the dashboard only after all install work, marker,
+# and summary are complete (important when running inside Web Terminal).
+if [ "$DRY_RUN" != "1" ] && [ "$(state_get DASHBOARD_RESTART_PENDING 0)" = "1" ]; then
+  say "final step: restarting arch-ai-dashboard.service"
+  if schedule_dashboard_service_restart; then
+    note "scheduled detached restart — this terminal/script can exit safely"
+  else
+    warn "restart arch-ai-dashboard.service ไม่สำเร็จ — รัน: systemctl --user restart arch-ai-dashboard.service"
+  fi
+fi

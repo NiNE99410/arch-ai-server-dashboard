@@ -2465,6 +2465,8 @@ _activity = {"last": time.time()}
 _activity_lock = threading.Lock()
 _active_streams: dict = {}
 _active_lock = threading.Lock()
+# Realtime decode-speed registry read by GET /api/live (overview card).
+_live_speed = core.LiveSpeedRegistry()
 
 
 def touch_activity():
@@ -3843,21 +3845,18 @@ def run_benchmark(model: str, prompt: str | None = None, max_tokens: int = 220):
                     if not isinstance(delta, dict):
                         delta = {}
                     text_bits = []
-                    got_part = False
                     content = delta.get("content")
                     if isinstance(content, str) and content:
                         text_bits.append(content)
-                        got_part = True
                     reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                     if isinstance(reasoning, str) and reasoning:
                         text_bits.append(reasoning)
-                        got_part = True
                     content_txt = choice.get("text")
                     if isinstance(content_txt, str) and content_txt:
                         text_bits.append(content_txt)
-                        got_part = True
-                    if got_part:
-                        stream_parts += 1
+                    parts = _openai_choice_token_parts(choice)
+                    if parts:
+                        stream_parts += parts
                         now_t = time.time()
                         if first_token_at is None:
                             first_token_at = now_t
@@ -3868,7 +3867,8 @@ def run_benchmark(model: str, prompt: str | None = None, max_tokens: int = 220):
                                 preview_parts.append(preview[: 400 - sum(len(x) for x in preview_parts)])
     finally:
         stop.set()
-    elapsed = round(time.time() - started, 3)
+    ended_at = time.time()
+    elapsed = round(ended_at - started, 3)
     if error_text:
         return {
             "ok": False,
@@ -3889,9 +3889,6 @@ def run_benchmark(model: str, prompt: str | None = None, max_tokens: int = 220):
     predicted_n = _i(timings.get("predicted_n")) or (
         out_n if pred_ms > 0 else 0
     )
-    tps = _f(timings.get("predicted_per_second"))
-    if tps <= 0 and predicted_n > 0 and pred_ms > 0:
-        tps = predicted_n / (pred_ms / 1000.0)
     load_time = None
     if not was_loaded and (prompt_ms or pred_ms):
         load_time = round(
@@ -3902,20 +3899,16 @@ def run_benchmark(model: str, prompt: str | None = None, max_tokens: int = 220):
         ttft = round(max(0.0, first_token_at - started), 3)
     elif prompt_ms > 0:
         ttft = round((load_time or 0.0) + prompt_ms / 1000.0, 3)
-    if tps <= 0 and out_n:
-        gen_span = None
-        if (
-            first_token_at is not None
-            and last_token_at is not None
-            and last_token_at > first_token_at
-        ):
-            gen_span = last_token_at - first_token_at
-        if gen_span is None or gen_span <= 0:
-            span = elapsed - (ttft or 0.0)
-            if span > 0:
-                gen_span = span
-        if gen_span and gen_span > 0:
-            tps = out_n / gen_span
+    tps = core.final_generation_tps(
+        out_n,
+        predicted_per_second=timings.get("predicted_per_second"),
+        predicted_n=timings.get("predicted_n"),
+        predicted_ms=pred_ms,
+        first_token_ts=first_token_at,
+        end_ts=ended_at,
+        ttft=ttft,
+        total_time=elapsed,
+    ) or 0.0
     comp_details = usage.get("completion_tokens_details") or {}
     record = {
         "ok": True,
@@ -3925,6 +3918,7 @@ def run_benchmark(model: str, prompt: str | None = None, max_tokens: int = 220):
         "elapsed_seconds": elapsed,
         "ttft": ttft,
         "tps": round(tps, 2) if tps else None,
+        "avg_decode_tok_s": round(tps, 2) if tps else None,
         "prompt_tps": round(_f(timings.get("prompt_per_second")), 2)
         if timings.get("prompt_per_second")
         else None,
@@ -13718,6 +13712,14 @@ def component_install_start(
         }
     if action not in ("install", "update", "uninstall"):
         return 400, {"ok": False, "error": "action must be install, update or uninstall"}
+    lock = core.pacman_lock_info()
+    if not dry_run and lock.get("locked"):
+        return 409, {
+            "ok": False,
+            "error": core.pacman_lock_error(lock),
+            "pacman_locked": True,
+            "pacman_lock_path": lock.get("path"),
+        }
     if component == "llama_swap" and action != "update":
         return 400, {
             "ok": False,
@@ -16671,8 +16673,67 @@ def _usage_key_fields(key_info) -> dict:
     }
 
 
-def _extract_openai_metrics(usage, timings, fallback_output: int = 0) -> dict:
-    """Extract real llama-server token/timing metrics (reasoning included)."""
+def _openai_delta_has_text(v) -> bool:
+    if isinstance(v, str):
+        return bool(v)
+    if isinstance(v, list):
+        for part in v:
+            if isinstance(part, str) and part:
+                return True
+            if isinstance(part, dict) and str(part.get("text") or ""):
+                return True
+    return False
+
+
+def _openai_delta_has_tool_calls(delta) -> bool:
+    if not isinstance(delta, dict):
+        return False
+    tc = delta.get("tool_calls")
+    if isinstance(tc, list) and any(isinstance(x, dict) for x in tc):
+        return True
+    if isinstance(tc, dict) and bool(tc):
+        return True
+    fc = delta.get("function_call")
+    return isinstance(fc, dict) and bool(fc)
+
+
+def _openai_choice_token_parts(choice) -> int:
+    """Count observable streamed token deltas: content, reasoning and tool_calls.
+
+    Always reports the first token immediately for TTFT even when the model
+    only emits reasoning_content or a tool_call chunk (no visible content).
+    """
+    if not isinstance(choice, dict):
+        return 0
+    delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+    parts = 0
+    if _openai_delta_has_text(delta.get("content")) or _openai_delta_has_text(
+        choice.get("text")
+    ):
+        parts += 1
+    if _openai_delta_has_text(
+        delta.get("reasoning_content")
+    ) or _openai_delta_has_text(delta.get("reasoning")):
+        parts += 1
+    if _openai_delta_has_tool_calls(delta):
+        parts += 1
+    return parts
+
+
+def _extract_openai_metrics(
+    usage,
+    timings,
+    fallback_output: int = 0,
+    *,
+    first_token_ts=None,
+    end_ts=None,
+    ttft=None,
+    total_time=None,
+) -> dict:
+    """Extract real llama-server token/timing metrics (reasoning included).
+
+    Generation speed is decode-only and never ``total_time / output_tokens``.
+    """
     usage = usage if isinstance(usage, dict) else {}
     timings = timings if isinstance(timings, dict) else {}
     prompt_ms = _f(timings.get("prompt_ms"))
@@ -16689,6 +16750,16 @@ def _extract_openai_metrics(usage, timings, fallback_output: int = 0) -> dict:
     tps = _f(timings.get("predicted_per_second"))
     if tps <= 0 and predicted_n > 0 and pred_ms > 0:
         tps = predicted_n / (pred_ms / 1000.0)
+    if tps <= 0:
+        tps = core.final_generation_tps(
+            output_tokens,
+            predicted_n=predicted_n,
+            predicted_ms=pred_ms,
+            first_token_ts=first_token_ts,
+            end_ts=end_ts,
+            ttft=ttft,
+            total_time=total_time,
+        ) or 0.0
     comp_details = usage.get("completion_tokens_details") or {}
     return {
         "input_tokens": input_tokens,
@@ -16703,18 +16774,20 @@ def _extract_openai_metrics(usage, timings, fallback_output: int = 0) -> dict:
 
 
 def _usage_gen_metrics(rec: dict) -> tuple[int, float, float]:
-    """Return (tokens, generation_seconds, tok/s) for weighted aggregation."""
+    """Return decode-only (tokens, decode_seconds, tok/s) for aggregation."""
     out_n = _i(rec.get("output_tokens"))
     pred_n = _i(rec.get("predicted_n"))
     pred_ms = _f(rec.get("predicted_ms"))
-    tps = _f(rec.get("tps"))
+    decode_tps = _f(rec.get("avg_decode_tok_s")) or _f(rec.get("tps"))
     n = pred_n if pred_n > 0 else out_n
     if pred_ms > 0 and n > 0:
         secs = pred_ms / 1000.0
         return n, secs, n / secs if secs > 0 else 0.0
-    if tps > 0 and n > 0:
-        secs = n / tps
-        return n, secs, tps
+    if decode_tps > 0:
+        # First token is TTFT, not decode time: decode interval covers n - 1.
+        decode_n = max(0, (out_n if out_n > 0 else pred_n) - 1)
+        if decode_n > 0:
+            return decode_n, decode_n / decode_tps, decode_tps
     return 0, 0.0, 0.0
 
 
@@ -16897,6 +16970,11 @@ def aggregate_usage(range_key: str, key_filter: str | None = None):
                 "output_tokens": _i(r.get("output_tokens")),
                 "reasoning_tokens": _i(r.get("reasoning_tokens")) or None,
                 "tps": round(_f(r.get("tps")), 2) if _f(r.get("tps")) else None,
+                "avg_decode_tok_s": round(
+                    _f(r.get("avg_decode_tok_s") or r.get("tps")), 2
+                )
+                if _f(r.get("avg_decode_tok_s") or r.get("tps"))
+                else None,
                 "ttft": round(_f(r.get("ttft")), 3) if _f(r.get("ttft")) else None,
                 "load_time": round(_f(r.get("load_time")), 3)
                 if _f(r.get("load_time"))
@@ -16962,7 +17040,12 @@ def _term_start() -> str:
             raise ValueError("เปิด Terminal ได้สูงสุด 3 เซสชันพร้อมกัน")
     master, slave = pty.openpty()
     _term_resize(slave, 120, 35)
-    env = {**os.environ, "TERM": "xterm-256color", "HOME": HOME}
+    env = {
+        **os.environ,
+        "TERM": "xterm-256color",
+        "HOME": HOME,
+        "ARCH_AI_WEB_TERMINAL": "1",
+    }
     proc = subprocess.Popen(
         ["/bin/bash", "--login", "-i"],
         stdin=slave,
@@ -18807,6 +18890,9 @@ class Handler(BaseHTTPRequestHandler):
         started = time.time()
         extra_usage = extra_usage if isinstance(extra_usage, dict) else {}
         key_fields = _usage_key_fields(key_info)
+        live_model = str((payload or {}).get("model") or "")
+        live_id = "live_" + secrets.token_hex(6)
+        _live_speed.begin(live_id, live_model, source, started=started)
         try:
             upstream = self.open_upstream(path, payload, stream=True, base=base)
         except HTTPError as e:
@@ -18815,6 +18901,7 @@ class Handler(BaseHTTPRequestHandler):
                 obj = json.loads(raw) if raw else {"error": str(e)}
             except Exception:
                 obj = {"error": str(e)}
+            _live_speed.discard(live_id)
             self.send_json(e.code, obj)
             log_usage(
                 {
@@ -18831,6 +18918,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         except Exception as e:
+            _live_speed.discard(live_id)
             self.send_json(502, {"error": str(e)})
             return
 
@@ -18855,17 +18943,6 @@ class Handler(BaseHTTPRequestHandler):
         stream_delta_tokens = 0
         error_text = None
         event_name = None
-
-        def has_text(v):
-            if isinstance(v, str):
-                return bool(v)
-            if isinstance(v, list):
-                for part in v:
-                    if isinstance(part, str) and part:
-                        return True
-                    if isinstance(part, dict) and str(part.get("text") or ""):
-                        return True
-            return False
 
         try:
             while True:
@@ -18922,23 +18999,14 @@ class Handler(BaseHTTPRequestHandler):
                                     timings = d["timings"] or {}
                                 choices = d.get("choices") or []
                                 if choices and isinstance(choices[0], dict):
-                                    choice = choices[0]
-                                    delta = choice.get("delta") or {}
-                                    parts = 0
-                                    if has_text(delta.get("content")) or has_text(
-                                        choice.get("text")
-                                    ):
-                                        parts += 1
-                                    if has_text(
-                                        delta.get("reasoning_content")
-                                    ) or has_text(delta.get("reasoning")):
-                                        parts += 1
+                                    parts = _openai_choice_token_parts(choices[0])
                                     if parts:
                                         stream_delta_tokens += parts
                                         now_t = time.time()
                                         if first_token_at is None:
                                             first_token_at = now_t
                                         last_token_at = now_t
+                                        _live_speed.touch(live_id, parts, now_t)
                                 if d.get("error"):
                                     error_text = str(d.get("error"))[:300]
         except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
@@ -18950,7 +19018,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-        total_time = time.time() - started
+        finished_at = time.time()
+        total_time = finished_at - started
         predicted_n = None
         predicted_ms = None
         reasoning_tokens = None
@@ -18962,7 +19031,11 @@ class Handler(BaseHTTPRequestHandler):
             load_time = _f(native_stats.get("model_load_time_seconds")) or load_time
         else:
             metrics = _extract_openai_metrics(
-                openai_usage, timings, stream_delta_tokens
+                openai_usage,
+                timings,
+                stream_delta_tokens,
+                first_token_ts=first_token_at,
+                end_ts=finished_at,
             )
             input_tokens = metrics["input_tokens"]
             output_tokens = metrics["output_tokens"]
@@ -18979,25 +19052,30 @@ class Handler(BaseHTTPRequestHandler):
             )
             if ttft is None and prompt_ms > 0:
                 ttft = round(prompt_ms / 1000.0, 3)
-            if tps is None and output_tokens and not pred_ms:
-                # Last-resort stream fallback only when SSE had no timings at all.
-                gen_span = None
-                if (
-                    first_token_at is not None
-                    and last_token_at is not None
-                    and last_token_at > first_token_at
-                ):
-                    gen_span = last_token_at - first_token_at
-                else:
-                    span = total_time - (ttft or 0)
-                    if span > 0:
-                        gen_span = span
-                if gen_span and gen_span > 0:
-                    tps = round(output_tokens / gen_span, 2)
+            if tps is None:
+                # Decode-only fallback: exclude first token/TTFT and never
+                # divide the full request wall time by output tokens.
+                tps = core.final_generation_tps(
+                    output_tokens,
+                    first_token_ts=first_token_at,
+                    end_ts=finished_at,
+                    ttft=ttft,
+                    total_time=total_time,
+                )
             if load_time is None and (prompt_ms or pred_ms):
                 load_time = round(
                     max(0.0, total_time - (prompt_ms + pred_ms) / 1000.0), 3
                 )
+        tps_final = round(tps, 2) if tps and tps > 0 else None
+        _live_speed.finish(
+            live_id,
+            now=finished_at,
+            output_tokens=output_tokens,
+            predicted_per_second=tps,
+            predicted_n=predicted_n,
+            predicted_ms=predicted_ms,
+            ttft=ttft,
+        )
         log_usage(
             {
                 "model": (payload or {}).get("model"),
@@ -19008,7 +19086,8 @@ class Handler(BaseHTTPRequestHandler):
                 "predicted_n": predicted_n,
                 "predicted_ms": predicted_ms,
                 "reasoning_tokens": reasoning_tokens,
-                "tps": round(tps, 2) if tps else None,
+                "tps": tps_final,
+                "avg_decode_tok_s": tps_final,
                 "ttft": ttft,
                 "load_time": load_time,
                 "total_time": round(total_time, 3),
@@ -19117,15 +19196,18 @@ class Handler(BaseHTTPRequestHandler):
                 load_time = round(
                     max(0.0, total_time - (prompt_ms + pred_ms) / 1000.0), 3
                 )
-            if not tps and output_tokens and not pred_ms:
-                gen_secs = max(0.0, total_time - (prompt_ms / 1000.0 if prompt_ms > 0 else 0.0))
-                if gen_secs > 0:
-                    tps = round(output_tokens / gen_secs, 2)
+            if not tps:
+                tps = core.final_generation_tps(
+                    output_tokens,
+                    ttft=ttft,
+                    total_time=total_time,
+                )
         if endpoint.startswith("/api/v1/chat") or endpoint.startswith(
             "/v1/chat"
         ) or endpoint.startswith("/v1/completions") or endpoint.startswith(
             "/v1/embeddings"
         ):
+            tps_final = round(tps, 2) if tps and tps > 0 else None
             log_usage(
                 {
                     "model": (payload or {}).get("model"),
@@ -19136,7 +19218,8 @@ class Handler(BaseHTTPRequestHandler):
                     "predicted_n": predicted_n,
                     "predicted_ms": predicted_ms,
                     "reasoning_tokens": reasoning_tokens,
-                    "tps": round(tps, 2) if tps else None,
+                    "tps": tps_final,
+                    "avg_decode_tok_s": tps_final,
                     "ttft": ttft,
                     "load_time": load_time,
                     "total_time": round(total_time, 3),
@@ -19271,6 +19354,8 @@ class Handler(BaseHTTPRequestHandler):
             self.serve_file(path[len("/static/"):])
         elif path == "/api/status":
             self.send_json(200, build_status())
+        elif path == "/api/live":
+            self.send_json(200, {"ok": True, **_live_speed.snapshot()})
         elif path == "/api/models":
             refresh = str(
                 qs.get("refresh", qs.get("rescan", [""]))[0] or ""
@@ -21204,10 +21289,25 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         restart_dashboard = body.get("restart_dashboard", True) is not False
+        lock = core.pacman_lock_info()
+        if lock.get("locked"):
+            log_event("error", "system update rejected: pacman db lock present", "ERROR")
+            self.send_json(
+                409,
+                {
+                    "ok": False,
+                    "error": core.pacman_lock_error(lock),
+                    "pacman_locked": True,
+                    "pacman_lock_path": lock.get("path"),
+                },
+            )
+            return
         try:
             res = SYSTEM_OPS.update(restart=bool(body.get("restart", True)))
             if res.get("updated"):
                 if restart_dashboard:
+                    # Dashboard restart is the final detached step, after git
+                    # update/backup/optional service restart all completed.
                     res["dashboard_restart"] = schedule_dashboard_restart(
                         delay=1.0, reason="update"
                     )

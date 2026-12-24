@@ -4,6 +4,7 @@
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 require_root
+require_pacman_unlocked
 
 # Ensure lspci/compiler basics even when this stage is run standalone.
 ensure_base_packages
@@ -17,7 +18,9 @@ section "02 · system dependencies ($GPU_SECTION)"
 
 # --- keyring + base -------------------------------------------------------
 log "base packages"
-run pacman -Sy --needed --noconfirm archlinux-keyring
+# Never `pacman -Sy`: refresh sync DB + upgrade in one transaction so the
+# package DB can never become newer than the installed kernel/headers.
+run pacman -Syu --needed --noconfirm archlinux-keyring
 pac_install \
   base-devel cmake ninja git curl wget jq openssl rsync unzip zip p7zip pkgconf \
   python python-pip nodejs npm \
@@ -30,25 +33,41 @@ ensure_aur_helper || warn "continuing without AUR helper"
 # --- GPU drivers ----------------------------------------------------------
 section "gpu drivers"
 KERNEL="$(uname -r)"
-# nvidia-dkms must build against every installed kernel that can boot. Prefer
-# the matching headers for all installed Arch kernels, then fall back to the
-# running kernel's flavor when pacman does not own it (custom/VM kernel).
+# Kernel + matching headers must be upgraded together with nvidia-open-dkms.
+# Prefer every installed Arch kernel flavor; fall back to the running kernel's
+# flavor when pacman does not own it (custom/VM kernel).
+KERNEL_PKGS=()
 HEADERS_PKGS=()
 for _kernel_pkg in linux linux-lts linux-zen linux-hardened; do
   if pacman -Q "$_kernel_pkg" >/dev/null 2>&1; then
+    KERNEL_PKGS+=("$_kernel_pkg")
     HEADERS_PKGS+=("${_kernel_pkg}-headers")
   fi
 done
-unset _kernel_pkg
-if [ "${#HEADERS_PKGS[@]}" -eq 0 ]; then
+if [ "${#KERNEL_PKGS[@]}" -eq 0 ]; then
   case "$KERNEL" in
-    *lts*)      HEADERS_PKGS=(linux-lts-headers) ;;
-    *zen*)      HEADERS_PKGS=(linux-zen-headers) ;;
-    *hardened*) HEADERS_PKGS=(linux-hardened-headers) ;;
-    *)          HEADERS_PKGS=(linux-headers) ;;
+    *lts*)      _kernel_pkg=linux-lts ;;
+    *zen*)      _kernel_pkg=linux-zen ;;
+    *hardened*) _kernel_pkg=linux-hardened ;;
+    *)          _kernel_pkg=linux ;;
   esac
+  KERNEL_PKGS=("$_kernel_pkg")
+  HEADERS_PKGS=("${_kernel_pkg}-headers")
 fi
+unset _kernel_pkg
 HEADERS="${HEADERS_PKGS[*]}"
+for _i in "${!KERNEL_PKGS[@]}"; do
+  _kp="${KERNEL_PKGS[$_i]}"
+  _hp="${HEADERS_PKGS[$_i]}"
+  _st="$(kernel_header_status "$_kp" "$_hp")" && _rc=0 || _rc=$?
+  case "$_rc" in
+    0) info "kernel/headers aligned: $_kp + $_hp (${_st})" ;;
+    1) warn "kernel headers missing ($_st) — will install $_kp + $_hp together with the NVIDIA driver" ;;
+    2) warn "kernel/headers version mismatch ($_st) — will upgrade $_kp + $_hp + NVIDIA driver in one transaction" ;;
+    *) warn "kernel package not owned by pacman ($_st) — will install $_kp + $_hp together with the NVIDIA driver" ;;
+  esac
+done
+unset _i _kp _hp _st _rc
 
 NVIDIA_CONFIG_CHANGED=0
 NVIDIA_REBOOT_NEEDED=0
@@ -272,72 +291,10 @@ ensure_nvidia_boot_cmdline() {
   fi
 }
 
-# ---------------------------------------------------------------------------
-# DKMS validation — nvidia-open-dkms / nvidia-dkms must be `installed` for
-# every installed kernel before mkinitcpio -P. Fresh installs can be left at
-# `added`, which boots without the NVIDIA module (GPU: n/a).
-# ---------------------------------------------------------------------------
-installed_kernel_versions() {
-  local kdir
-  if [ -d /usr/lib/modules ]; then
-    for kdir in /usr/lib/modules/*; do
-      if [ -d "$kdir" ]; then basename "$kdir"; fi
-    done
-  fi
-  # Always include the running kernel (may be a custom kernel).
-  uname -r
-}
-
-ensure_nvidia_dkms_built() {
-  local pkg="$1"; shift
-  local -a kernels=("$@")
-  [ "${#kernels[@]}" -gt 0 ] || kernels=("$(uname -r)")
-  if is_dry; then
-    info "[dry-run] would check dkms status and run 'dkms autoinstall -k <kernel>' for: ${kernels[*]}"
-    return 0
-  fi
-  if ! have dkms; then
-    warn "dkms not found — cannot build $pkg; install dkms and rebuild"
-    return 1
-  fi
-  local status pair kver bad=0
-  status="$(dkms status 2>/dev/null || true)"
-  pair="$(printf '%s\n' "$status" | sed -n 's#^\([^/,:]*\)/\([^,:]*\).*#\1/\2#p' | head -1)"
-  if [ -n "$pair" ]; then
-    info "dkms module: $pair"
-  fi
-  for kver in "${kernels[@]}"; do
-    if [ -n "$pair" ] && printf '%s\n' "$status" | grep -F "$pair, $kver," | grep -q 'installed'; then
-      info "dkms: $pair installed for $kver"
-      continue
-    fi
-    log "building $pkg for kernel $kver (dkms status: $(printf '%s' "$status" | tr '\n' ';'))"
-    if [ -n "$pair" ]; then
-      run dkms install "$pair" -k "$kver" || run dkms autoinstall -k "$kver" || true
-    else
-      run dkms autoinstall -k "$kver" || true
-    fi
-  done
-  status="$(dkms status 2>/dev/null || true)"
-  for kver in "${kernels[@]}"; do
-    if [ -n "$pair" ] && printf '%s\n' "$status" | grep -F "$pair, $kver," | grep -q 'installed'; then
-      ok "dkms: $pair installed for $kver"
-    elif printf '%s\n' "$status" | grep -F "$kver," | grep -q 'installed'; then
-      ok "dkms: module installed for $kver"
-    else
-      bad=1
-      warn "dkms NOT installed for $kver — status: $(printf '%s' "$status" | tr '\n' ';')"
-    fi
-  done
-  [ "$bad" = "0" ]
-}
-
 if [ -n "$MOCK_GPU_TYPE" ]; then
   warn "mock GPU mode: skipping real driver installation (drivers are faked)"
   if is_dry && [ "${MOCK_GPU_TYPE^^}" = "NVIDIA" ]; then
-    mapfile -t _kernels < <(installed_kernel_versions | sort -u)
-    ensure_nvidia_dkms_built nvidia-open-dkms "${_kernels[@]}"
-    unset _kernels
+    info "[dry-run] mock GPU mode: skipping real dkms status check"
   fi
 elif [ "$GPU_VENDOR" = "NVIDIA" ]; then
   # Prefer an already-installed driver package; otherwise prefer the open
@@ -354,10 +311,29 @@ elif [ "$GPU_VENDOR" = "NVIDIA" ]; then
   else
     _nvidia_pkg="nvidia-open-dkms"
   fi
-  log "NVIDIA driver ($_nvidia_pkg) + CUDA (kernel headers: $HEADERS)"
+  log "NVIDIA driver ($_nvidia_pkg) + CUDA (kernel: ${KERNEL_PKGS[*]}; headers: $HEADERS)"
   _nvidia_preinstalled=0
   pacman -Q "$_nvidia_pkg" >/dev/null 2>&1 && _nvidia_preinstalled=1
-  pac_install dkms "${HEADERS_PKGS[@]}" "$_nvidia_pkg" nvidia-utils nvidia-settings cuda
+  require_pacman_unlocked
+  for _req_pkg in dkms "${KERNEL_PKGS[@]}" "${HEADERS_PKGS[@]}" "$_nvidia_pkg"; do
+    if ! pacman -Q "$_req_pkg" >/dev/null 2>&1 && ! pacman -Si "$_req_pkg" >/dev/null 2>&1; then
+      die "ไม่พบแพ็กเกจที่จำเป็น $_req_pkg ใน official repo — ตรวจ /etc/pacman.conf และรัน pacman -Syu ก่อน"
+    fi
+  done
+  unset _req_pkg
+  _nvidia_tx=(dkms "${KERNEL_PKGS[@]}" "${HEADERS_PKGS[@]}" "$_nvidia_pkg")
+  for _opt_pkg in nvidia-utils nvidia-settings cuda; do
+    if pacman -Si "$_opt_pkg" >/dev/null 2>&1 || pacman -Q "$_opt_pkg" >/dev/null 2>&1; then
+      _nvidia_tx+=("$_opt_pkg")
+    else
+      warn "package not in official repos, skipping: $_opt_pkg"
+    fi
+  done
+  unset _opt_pkg
+  # One -Syu transaction: kernel + headers + nvidia-open-dkms always move
+  # together with the rest of the system (no partial upgrade, no -Sy).
+  run pacman -Syu --needed --noconfirm "${_nvidia_tx[@]}"
+  unset _nvidia_tx
   [ "$_nvidia_preinstalled" = "1" ] || NVIDIA_REBOOT_NEEDED=1
   unset _nvidia_preinstalled
   for _header_pkg in "${HEADERS_PKGS[@]}"; do
@@ -365,12 +341,30 @@ elif [ "$GPU_VENDOR" = "NVIDIA" ]; then
   done
   unset _header_pkg
   if ! pacman -Q "$_nvidia_pkg" >/dev/null 2>&1; then
-    warn "$_nvidia_pkg is not installed — check the pacman output above before rebooting"
+    if is_dry; then
+      warn "$_nvidia_pkg is not installed yet (dry-run)"
+    else
+      die "$_nvidia_pkg ยังไม่ถูกติดตั้งหลัง pacman -Syu — ตรวจสอบ output ด้านบนและติดตั้งก่อน ห้ามรีบูต"
+    fi
+  fi
+  # Verify the single transaction left kernel + headers aligned. A mismatch
+  # means nvidia-open-dkms cannot build for the new kernel; never allow a
+  # reboot in that state.
+  if ! is_dry; then
+    for _i in "${!KERNEL_PKGS[@]}"; do
+      _st="$(kernel_header_status "${KERNEL_PKGS[$_i]}" "${HEADERS_PKGS[$_i]}")" && _rc=0 || _rc=$?
+      if [ "$_rc" -ne 0 ]; then
+        warn "หลังอัปเดต kernel/headers ไม่ตรงกันหรือ headers หาย: ${KERNEL_PKGS[$_i]} / ${HEADERS_PKGS[$_i]} ($_st)"
+        warn "ห้ามรีบูต (DO NOT REBOOT) — แก้ด้วย: sudo pacman -Syu --needed ${KERNEL_PKGS[*]} ${HEADERS_PKGS[*]}"
+        die "kernel/headers ไม่พร้อม — ห้ามรีบูต"
+      fi
+    done
+    unset _i _st _rc
   fi
   mapfile -t _kernels < <(installed_kernel_versions | sort -u)
   info "kernels for DKMS: ${_kernels[*]}"
   if ! ensure_nvidia_dkms_built "$_nvidia_pkg" "${_kernels[@]}"; then
-    warn "DKMS build incomplete — fix 'dkms status' before rebooting"
+    die "NVIDIA DKMS ไม่พร้อม — ห้ามรีบูต (DO NOT REBOOT) จนกว่า dkms status และ mkinitcpio -P จะผ่านสะอาด"
   fi
   unset _kernels
   unset _nvidia_pkg
@@ -386,19 +380,26 @@ elif [ "$GPU_VENDOR" = "NVIDIA" ]; then
     apply_file_if_changed "$modules_load" /etc/modules-load.d/nvidia.conf 0644 "NVIDIA modules-load"
     if ensure_mkinitcpio_modules; then
       if have mkinitcpio; then
-        if run mkinitcpio -P; then
-          ok "initramfs rebuilt with NVIDIA early KMS modules"
-        else
-          warn "mkinitcpio -P failed — fix the error before rebooting"
-          NVIDIA_MKINITCPIO_FAILED=1
+        _mk_log="$(mktemp)"
+        _mk_rc=0
+        run mkinitcpio -P >"$_mk_log" 2>&1 || _mk_rc=$?
+        cat "$_mk_log"
+        if [ "$_mk_rc" -ne 0 ] || mkinitcpio_log_has_missing_nvidia "$_mk_log"; then
+          rm -f "$_mk_log"
+          warn "mkinitcpio -P ล้มเหลวหรือพบ ERROR: module not found: 'nvidia'"
+          warn "ห้ามรีบูต (DO NOT REBOOT) จนกว่า 'sudo dkms status' แสดง installed และ 'sudo mkinitcpio -P' ผ่านสะอาด"
+          die "mkinitcpio -P ไม่ผ่าน — ห้ามรีบูต"
         fi
+        rm -f "$_mk_log"
+        ok "initramfs rebuilt with NVIDIA early KMS modules"
       else
         warn "mkinitcpio not found — cannot rebuild the initramfs automatically"
-        NVIDIA_MKINITCPIO_FAILED=1
+        warn "ห้ามรีบูต (DO NOT REBOOT) จนกว่าจะติดตั้ง mkinitcpio และรัน sudo mkinitcpio -P ผ่านสะอาด"
+        die "mkinitcpio not found — ห้ามรีบูต"
       fi
     else
       warn "mkinitcpio.conf was not updated — skipping mkinitcpio -P; fix /etc/mkinitcpio.conf before rebooting"
-      NVIDIA_MKINITCPIO_FAILED=1
+      die "mkinitcpio.conf ไม่พร้อม — ห้ามรีบูต"
     fi
     ensure_nvidia_boot_cmdline
     modprobe nvidia 2>/dev/null || warn "modprobe nvidia failed (reboot required after install)"

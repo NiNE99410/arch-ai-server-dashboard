@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import errno
+from collections import deque
 import glob
 import http.client
 import ipaddress
@@ -470,6 +471,334 @@ def gib(n_bytes) -> float:
         return round(float(n_bytes) / (1024 ** 3), 2)
     except Exception:
         return 0.0
+
+
+# ---------------------------------------------------------------------------
+# 2b. realtime token speed (decode-only, TTFT kept separate)
+# ---------------------------------------------------------------------------
+
+LIVE_SPEED_WINDOW_SEC = 1.5
+LIVE_SPEED_MIN_INTERVAL = 0.05
+LIVE_SPEED_MIN_TOKENS = 2
+
+
+def final_generation_tps(
+    output_tokens=0,
+    predicted_per_second=0,
+    predicted_n=0,
+    predicted_ms=0,
+    first_token_ts=None,
+    end_ts=None,
+    ttft=None,
+    total_time=None,
+):
+    """Return decode-only generation speed (tokens/s), never total_time/tokens.
+
+    Priority:
+      1. llama-server ``timings.predicted_per_second`` (authoritative).
+      2. ``predicted_n / predicted_ms`` from llama-server timings.
+      3. ``(output_tokens - 1) / (end_ts - first_token_ts)`` — the first token
+         is TTFT, so it is excluded from the decode interval.
+      4. Non-stream fallback with a known TTFT: decode span is
+         ``total_time - ttft`` (never the full request wall time).
+    """
+    try:
+        pps = float(predicted_per_second or 0)
+    except Exception:
+        pps = 0.0
+    if pps > 0:
+        return pps
+    try:
+        pn = float(predicted_n or 0)
+        pms = float(predicted_ms or 0)
+    except Exception:
+        pn, pms = 0.0, 0.0
+    if pn > 0 and pms > 0:
+        return pn / (pms / 1000.0)
+    try:
+        out_n = int(output_tokens or 0)
+    except Exception:
+        out_n = 0
+    if out_n > 1:
+        if first_token_ts is not None and end_ts is not None:
+            try:
+                span = float(end_ts) - float(first_token_ts)
+            except Exception:
+                span = 0.0
+            if span > 0:
+                return (out_n - 1) / span
+        if total_time is not None and ttft is not None:
+            try:
+                span = float(total_time) - float(ttft)
+            except Exception:
+                span = 0.0
+            if span > 0:
+                return (out_n - 1) / span
+    return None
+
+
+class TokenSpeedTracker:
+    """Sliding-window realtime decode-speed tracker for one generation.
+
+    Before the first token the phase is ``prefill`` and no speed is reported.
+    During the first window the fallback is ``(tokens - 1) / since_first`` so
+    TTFT never drags the speed down; afterwards the trailing window reports
+    ``tokens_in_window / window_seconds``.  ``finish()`` computes the
+    authoritative final speed and keeps ``ttft`` separate.
+    """
+
+    def __init__(
+        self,
+        window_sec: float = LIVE_SPEED_WINDOW_SEC,
+        min_interval: float = LIVE_SPEED_MIN_INTERVAL,
+        min_tokens: int = LIVE_SPEED_MIN_TOKENS,
+    ):
+        self.window_sec = max(0.1, float(window_sec))
+        self.min_interval = max(0.0, float(min_interval))
+        self.min_tokens = max(2, int(min_tokens))
+        self.request_start_ts = None
+        self.first_token_ts = None
+        self.last_token_ts = None
+        self.tokens = 0
+        self._token_times = deque()
+
+    def start(self, ts=None):
+        self.request_start_ts = float(time.time() if ts is None else ts)
+        self.first_token_ts = None
+        self.last_token_ts = None
+        self.tokens = 0
+        self._token_times.clear()
+        return self
+
+    def _prune(self, now: float) -> None:
+        cutoff = now - self.window_sec
+        while self._token_times and self._token_times[0] < cutoff:
+            self._token_times.popleft()
+
+    def add_tokens(self, count: int = 1, ts=None):
+        now = float(time.time() if ts is None else ts)
+        if self.request_start_ts is None:
+            self.start(now)
+        try:
+            n = max(0, int(count))
+        except Exception:
+            n = 0
+        if n <= 0:
+            return self.snapshot(now)
+        if self.first_token_ts is None:
+            self.first_token_ts = now
+        self.last_token_ts = now
+        self.tokens += n
+        for _ in range(n):
+            self._token_times.append(now)
+        self._prune(now)
+        return self.snapshot(now)
+
+    def snapshot(self, now=None) -> dict:
+        now = float(time.time() if now is None else now)
+        started = self.request_start_ts
+        if started is None:
+            started = now
+        since_first = None
+        ttft = None
+        if self.first_token_ts is not None:
+            ttft = round(max(0.0, self.first_token_ts - started), 3)
+            since_first = max(0.0, now - self.first_token_ts)
+        phase = "prefill" if self.first_token_ts is None else "generating"
+        live_tps = None
+        if self.first_token_ts is not None:
+            if self.tokens >= self.min_tokens and since_first >= self.min_interval:
+                if since_first < self.window_sec:
+                    if since_first > 0:
+                        live_tps = (self.tokens - 1) / since_first
+                else:
+                    self._prune(now)
+                    live_tps = len(self._token_times) / self.window_sec
+        if live_tps is not None:
+            live_tps = round(max(0.0, float(live_tps)), 2)
+        return {
+            "phase": phase,
+            "tokens": self.tokens,
+            "live_tps": live_tps,
+            "ttft": ttft,
+            "since_first": round(since_first, 3) if since_first is not None else None,
+            "elapsed": round(max(0.0, now - started), 3),
+            "first_token_ts": self.first_token_ts,
+            "last_token_ts": self.last_token_ts,
+            "window_sec": self.window_sec,
+        }
+
+    def finish(
+        self,
+        now=None,
+        *,
+        output_tokens=None,
+        predicted_per_second=None,
+        predicted_n=None,
+        predicted_ms=None,
+        ttft=None,
+    ) -> dict:
+        now = float(time.time() if now is None else now)
+        snap = self.snapshot(now)
+        started = self.request_start_ts if self.request_start_ts is not None else now
+        if ttft is None:
+            ttft = snap.get("ttft")
+        if ttft is None and (predicted_ms or 0):
+            try:
+                ttft = float(predicted_ms) / 1000.0
+            except Exception:
+                ttft = None
+        try:
+            out_n = int(output_tokens) if output_tokens is not None else self.tokens
+        except Exception:
+            out_n = self.tokens
+        tps = final_generation_tps(
+            out_n,
+            predicted_per_second=predicted_per_second,
+            predicted_n=predicted_n,
+            predicted_ms=predicted_ms,
+            first_token_ts=self.first_token_ts,
+            end_ts=now,
+            ttft=ttft,
+            total_time=max(0.0, now - started),
+        )
+        tps = round(max(0.0, float(tps)), 2) if tps is not None and tps > 0 else None
+        return {
+            **snap,
+            "phase": "idle",
+            "tps": tps,
+            "avg_decode_tok_s": tps,
+            "ttft": ttft,
+            "output_tokens": out_n,
+            "end_ts": now,
+            "elapsed": round(max(0.0, now - started), 3),
+        }
+
+
+class LiveSpeedRegistry:
+    """Thread-safe view of active/recent generations for /api/live."""
+
+    def __init__(self, window_sec: float = LIVE_SPEED_WINDOW_SEC):
+        self.window_sec = float(window_sec)
+        self._lock = threading.Lock()
+        self._active = {}
+        self._last = None
+
+    def begin(self, sid: str, model: str = "", source: str = "", started=None) -> float:
+        started = float(time.time() if started is None else started)
+        tracker = TokenSpeedTracker(window_sec=self.window_sec)
+        tracker.start(started)
+        with self._lock:
+            self._active[str(sid)] = {
+                "tracker": tracker,
+                "model": str(model or ""),
+                "source": str(source or ""),
+                "started": started,
+                "updated": started,
+            }
+        return started
+
+    def touch(self, sid: str, tokens: int = 1, now=None) -> None:
+        now = float(time.time() if now is None else now)
+        with self._lock:
+            item = self._active.get(str(sid))
+        if not item:
+            return
+        item["tracker"].add_tokens(tokens, now)
+        with self._lock:
+            if str(sid) in self._active:
+                self._active[str(sid)]["updated"] = now
+
+    def _active_payload(self, sid: str, item: dict, now: float) -> dict:
+        snap = item["tracker"].snapshot(now)
+        return {
+            "active": True,
+            "sid": sid,
+            "phase": snap["phase"],
+            "tps": snap["live_tps"],
+            "ttft": snap["ttft"],
+            "tokens": snap["tokens"],
+            "model": item.get("model") or None,
+            "source": item.get("source") or None,
+            "elapsed": snap["elapsed"],
+            "window_sec": snap["window_sec"],
+            "ts": now,
+        }
+
+    def snapshot(self, now=None) -> dict:
+        now = float(time.time() if now is None else now)
+        with self._lock:
+            items = list(self._active.items())
+            last = dict(self._last) if isinstance(self._last, dict) else None
+        if items:
+            sid, item = max(items, key=lambda pair: pair[1].get("updated") or 0)
+            return self._active_payload(sid, item, now)
+        if last:
+            return last
+        return {
+            "active": False,
+            "phase": "idle",
+            "tps": None,
+            "ttft": None,
+            "tokens": 0,
+            "model": None,
+            "source": None,
+            "elapsed": 0.0,
+            "window_sec": self.window_sec,
+            "ts": now,
+        }
+
+    def finish(
+        self,
+        sid: str,
+        now=None,
+        *,
+        output_tokens=None,
+        predicted_per_second=None,
+        predicted_n=None,
+        predicted_ms=None,
+        ttft=None,
+    ) -> dict:
+        now = float(time.time() if now is None else now)
+        with self._lock:
+            item = self._active.pop(str(sid), None)
+        if not item:
+            return self.snapshot(now)
+        snap = item["tracker"].finish(
+            now,
+            output_tokens=output_tokens,
+            predicted_per_second=predicted_per_second,
+            predicted_n=predicted_n,
+            predicted_ms=predicted_ms,
+            ttft=ttft,
+        )
+        final = {
+            "active": False,
+            "sid": str(sid),
+            "phase": "idle",
+            "tps": snap.get("tps"),
+            "avg_decode_tok_s": snap.get("avg_decode_tok_s"),
+            "ttft": snap.get("ttft"),
+            "tokens": snap.get("output_tokens"),
+            "output_tokens": snap.get("output_tokens"),
+            "model": item.get("model") or None,
+            "source": item.get("source") or None,
+            "elapsed": snap.get("elapsed"),
+            "window_sec": self.window_sec,
+            "ts": now,
+        }
+        with self._lock:
+            self._last = final
+        return final
+
+    def discard(self, sid: str) -> None:
+        with self._lock:
+            self._active.pop(str(sid), None)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._active.clear()
+            self._last = None
 
 
 # ---------------------------------------------------------------------------
@@ -1527,8 +1856,24 @@ class HealthMonitor:
 # ---------------------------------------------------------------------------
 
 BACKUP_PREFIX = "backup-before-"
+PACMAN_DB_LOCK_DEFAULT = "/var/lib/pacman/db.lck"
 _SAFE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]{0,79}$")
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+
+
+def pacman_lock_info(path: str | None = None) -> dict:
+    """Read-only check for a leftover/active pacman transaction lock."""
+    lock_path = str(path or os.environ.get("PACMAN_DB_LOCK") or PACMAN_DB_LOCK_DEFAULT)
+    return {"path": lock_path, "locked": os.path.exists(lock_path)}
+
+
+def pacman_lock_error(lock: dict) -> str:
+    return (
+        f"พบไฟล์ lock ของ pacman ค้างอยู่: {lock.get('path') or PACMAN_DB_LOCK_DEFAULT} — "
+        "ห้ามเริ่มอัปเดต/ติดตั้งซ้อนกัน ตรวจสอบก่อน: pgrep -a pacman || true; "
+        "pgrep -a yay || true; pgrep -a paru || true — ถ้าแน่ใจว่าไม่มี pacman ทำงาน "
+        f"ให้ลบ lock: sudo rm -f {lock.get('path') or PACMAN_DB_LOCK_DEFAULT} แล้วลองใหม่"
+    )
 
 
 class SystemOps:
@@ -1542,6 +1887,7 @@ class SystemOps:
         restart_fn=None,
         uninstall_script: str = "/usr/local/bin/ai-stack-uninstall",
         timeout: float = 90.0,
+        pacman_lock_path: str | None = None,
     ):
         self.repo_dir = os.path.abspath(repo_dir)
         self.state_dir = os.path.abspath(state_dir)
@@ -1553,7 +1899,13 @@ class SystemOps:
         self.restart_fn = restart_fn
         self.uninstall_script = uninstall_script
         self.timeout = float(timeout)
+        self.pacman_lock_path = (
+            pacman_lock_path or os.environ.get("PACMAN_DB_LOCK") or PACMAN_DB_LOCK_DEFAULT
+        )
         self._lock = threading.Lock()
+
+    def pacman_lock(self) -> dict:
+        return pacman_lock_info(self.pacman_lock_path)
 
     # -- utilities -----------------------------------------------------
     def _log(self, msg: str, level: str = "INFO") -> None:
@@ -1920,12 +2272,15 @@ class SystemOps:
 
     # -- public: status ------------------------------------------------
     def status(self, fetch: bool = False) -> dict:
+        lock = self.pacman_lock()
         base = {
             "ok": True,
             "repo_dir": self.repo_dir,
             "is_git": self._is_git_repo(),
             "backup_dir": self.backup_dir,
             "history": self._history()[-10:],
+            "pacman_locked": bool(lock["locked"]),
+            "pacman_lock_path": lock["path"],
             **self._install_status_fields(None),
         }
         if not base["is_git"]:
@@ -1989,6 +2344,13 @@ class SystemOps:
     # -- public: update ------------------------------------------------
     def update(self, restart: bool = False, fetch_only: bool = False) -> dict:
         with self._lock:
+            lock = self.pacman_lock()
+            if lock.get("locked"):
+                self._log(
+                    f"update rejected: pacman db lock present ({lock.get('path')})",
+                    "WARNING",
+                )
+                raise ValueError(pacman_lock_error(lock))
             if not self._is_git_repo():
                 raise ValueError("repo นี้ไม่ได้อยู่ใน git repository")
             dirty = self._dirty()

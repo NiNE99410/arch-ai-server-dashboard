@@ -10,6 +10,14 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="$DIR/open-webui.env"
 BACKUP_DIR="$DIR/backups"
 STAMP="$(date +%Y%m%d-%H%M%S)"
+PACMAN_DB_LOCK="${PACMAN_DB_LOCK:-/var/lib/pacman/db.lck}"
+
+if [ -e "$PACMAN_DB_LOCK" ] && [ "${ALLOW_PACMAN_LOCK:-0}" != "1" ]; then
+  echo "==> pacman lock found ($PACMAN_DB_LOCK) — refusing to start an update mid-transaction." >&2
+  echo "    Check: pgrep -a pacman || true; pgrep -a yay || true; pgrep -a paru || true" >&2
+  echo "    If pacman is NOT running: sudo rm -f $PACMAN_DB_LOCK" >&2
+  exit 1
+fi
 
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "missing $ENV_FILE" >&2

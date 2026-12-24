@@ -239,7 +239,7 @@
         <div class="kv"><span>Free</span><b id="vramFree" class="mono">—</b></div>
       </article>
 
-      <article class="card span-4 glow metric-card" id="tpsCard">
+      <article class="card span-4 glow metric-card" id="tpsCard" title="ความเร็ว decode ล่าสุด ไม่รวมเวลา TTFT/prefill">
         <div class="card-title"><span>Speed (tok/s)</span><span class="badge" id="liveSource">idle</span></div>
         <div class="big mono"><span id="liveTps">—</span><small>tok/s</small></div>
         <canvas id="tpsSpark" class="spark" aria-label="tokens per second sparkline"></canvas>
@@ -517,7 +517,7 @@
           <div class="stats-grid">
             <div class="stat"><span>Prompt tok/s</span><b id="statPromptTps" class="mono">—</b></div>
             <div class="stat"><span>TTFT</span><b id="statTtft" class="mono">—</b></div>
-            <div class="stat"><span>Generation tok/s</span><b id="statTps" class="mono">—</b></div>
+            <div class="stat"><span>Generation tok/s</span><b id="statTps" class="mono" title="ความเร็ว decode เฉพาะช่วงสร้างคำตอบ ไม่รวม TTFT">—</b></div>
             <div class="stat"><span>Input tokens</span><b id="statIn" class="mono">—</b></div>
             <div class="stat"><span>Output tokens</span><b id="statOut" class="mono">—</b></div>
             <div class="stat"><span>Total time</span><b id="statTotal" class="mono">—</b></div>
@@ -1702,6 +1702,7 @@
         <button class="btn danger-ghost" id="sysOpsRollbackBtn" type="button">Rollback</button>
         <button class="btn danger-ghost" id="sysOpsRestartDashboardBtn" type="button">รีสตาร์ตแดชบอร์ด</button>
       </div>
+      <p class="hint">ถ้าอัปเดตผ่าน Web Terminal ให้รัน ./install.sh ใน tmux หรือ systemd-run และระบบจะเลื่อน restart Dashboard ไปเป็นขั้นตอนสุดท้าย; ระบบจะปฏิเสธการอัปเดตถ้ามี /var/lib/pacman/db.lck</p>
       <p class="hint warn-text hidden" id="sysOpsRestartDashboardStatus" role="status"></p>
       <details class="adv" id="sysOpsBackupsDetails">
         <summary>Backup tags</summary>

@@ -210,10 +210,21 @@ fi
 
 # --- start ----------------------------------------------------------------
 section "start dashboard"
-[[ "$DRY_RUN" = "1" ]] || run as_user systemctl --user restart arch-ai-dashboard.service
+DASHBOARD_RESTART_DEFERRED=0
+if [ "${DEFER_DASHBOARD_RESTART:-0}" = "1" ] || dashboard_web_terminal_active; then
+  DASHBOARD_RESTART_DEFERRED=1
+  state_set DASHBOARD_RESTART_PENDING 1
+  info "ตรวจพบ Web Terminal / DEFER_DASHBOARD_RESTART=1 — เลื่อน restart arch-ai-dashboard.service"
+  info "install.sh จะ restart service เป็นขั้นตอนสุดท้ายหลังงานอื่นและ install marker เสร็จครบ"
+else
+  state_set DASHBOARD_RESTART_PENDING 0
+  [[ "$DRY_RUN" = "1" ]] || run as_user systemctl --user restart arch-ai-dashboard.service
+fi
 
 if [ "$DRY_RUN" = "1" ]; then
   info "[dry-run] skipping health check"
+elif [ "$DASHBOARD_RESTART_DEFERRED" = "1" ]; then
+  info "skipping dashboard health check until the deferred final restart"
 else
   ok=0
   for _ in $(seq 1 30); do
@@ -239,5 +250,6 @@ cat <<EOF
     state dir : $STATE_DIR (0700)
     sudoers   : $SUDOERS
     polkit    : ${POLKIT:-<none>}
+    restart   : $([ "$DASHBOARD_RESTART_DEFERRED" = "1" ] && echo "deferred to install.sh final step" || echo "restarted")
 EOF
 ok "stage 05 complete"

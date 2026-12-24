@@ -7,6 +7,7 @@
 # Supports DRY_RUN=1 (prints the plan without touching the machine).
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+require_pacman_unlocked
 
 UPDATE_LLAMA_SWAP="${UPDATE_LLAMA_SWAP:-1}"
 LLAMA_SWAP_REPO="${LLAMA_SWAP_REPO:-mostlygeek/llama-swap}"

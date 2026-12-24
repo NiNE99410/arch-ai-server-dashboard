@@ -3513,5 +3513,664 @@ class DashboardFeatureUiMarkerTests(unittest.TestCase):
         ):
             self.assertIn(marker, i18n + index)
 
+
+class RealtimeTokenSpeedTests(unittest.TestCase):
+    def test_long_ttft_uses_decode_only_speed_not_total_time(self):
+        # 60 tokens decoded in 1.3s after a 29.87s TTFT => ~45.4 tok/s.
+        first = 29.87
+        end = 31.17
+        tps = SERVER.core.final_generation_tps(
+            output_tokens=60, first_token_ts=first, end_ts=end
+        )
+        self.assertIsNotNone(tps)
+        self.assertAlmostEqual(tps, 59 / 1.3, places=4)
+        self.assertGreater(tps, 45.0)
+        # A total-time formula would report ~1.9 tok/s; it must never be used.
+        self.assertNotAlmostEqual(tps, 60 / end, places=0)
+
+        tracker = SERVER.core.TokenSpeedTracker()
+        tracker.start(0.0)
+        for i in range(60):
+            tracker.add_tokens(1, first + i * (1.3 / 59))
+        final = tracker.finish(end, output_tokens=60)
+        self.assertAlmostEqual(final["ttft"], 29.87, places=2)
+        self.assertAlmostEqual(final["tps"], 59 / 1.3, places=1)
+        self.assertEqual(final["avg_decode_tok_s"], final["tps"])
+        self.assertEqual(final["phase"], "idle")
+
+    def test_llama_timings_predicted_per_second_takes_priority(self):
+        first = 5.0
+        end = 6.3
+        timings = {
+            "predicted_per_second": 47.25,
+            "predicted_n": 60,
+            "predicted_ms": 1300,
+            "prompt_ms": 5000,
+        }
+        metrics = SERVER._extract_openai_metrics(
+            {"completion_tokens": 60},
+            timings,
+            first_token_ts=first,
+            end_ts=end,
+        )
+        self.assertEqual(metrics["tps"], 47.25)
+        self.assertEqual(metrics["predicted_n"], 60)
+        self.assertEqual(metrics["predicted_ms"], 1300)
+        tracker = SERVER.core.TokenSpeedTracker()
+        tracker.start(0.0)
+        for i in range(60):
+            tracker.add_tokens(1, first + i * (1.3 / 59))
+        final = tracker.finish(
+            end,
+            output_tokens=60,
+            predicted_per_second=timings["predicted_per_second"],
+            predicted_n=timings["predicted_n"],
+            predicted_ms=timings["predicted_ms"],
+            ttft=first,
+        )
+        self.assertEqual(final["tps"], 47.25)
+        # Without predicted_per_second, predicted_n/predicted_ms is next.
+        metrics2 = SERVER._extract_openai_metrics(
+            {"completion_tokens": 60},
+            {"predicted_n": 60, "predicted_ms": 1250},
+            first_token_ts=first,
+            end_ts=end,
+        )
+        self.assertAlmostEqual(metrics2["tps"], 48.0, places=4)
+        # With no timings at all, fallback is (output - 1) / decode span.
+        metrics3 = SERVER._extract_openai_metrics(
+            {"completion_tokens": 60}, {}, first_token_ts=first, end_ts=end
+        )
+        self.assertAlmostEqual(metrics3["tps"], 59 / 1.3, places=4)
+
+    def test_sliding_window_reflects_recent_speed_change(self):
+        tracker = SERVER.core.TokenSpeedTracker(window_sec=1.5)
+        tracker.start(0.0)
+        # Fast phase: ~40 tok/s for 2 seconds.
+        for i in range(1, 81):
+            tracker.add_tokens(1, i * 0.025)
+        fast = tracker.snapshot(2.0)["live_tps"]
+        self.assertGreater(fast, 35.0)
+        self.assertLess(fast, 45.0)
+        # Slow phase: ~4 tok/s; the trailing window must drop quickly.
+        for j in range(1, 9):
+            tracker.add_tokens(1, 2.0 + j * 0.25)
+        slow = tracker.snapshot(4.0)["live_tps"]
+        self.assertIsNotNone(slow)
+        self.assertLess(slow, 8.0)
+        self.assertGreater(slow, 2.0)
+        self.assertLess(slow, fast / 3)
+
+    def test_single_token_zero_division_tool_calls_and_reasoning_no_crash(self):
+        self.assertIsNone(
+            SERVER.core.final_generation_tps(
+                output_tokens=1, first_token_ts=10.0, end_ts=11.0
+            )
+        )
+        self.assertIsNone(
+            SERVER.core.final_generation_tps(
+                output_tokens=10, first_token_ts=10.0, end_ts=10.0
+            )
+        )
+        self.assertIsNone(SERVER.core.final_generation_tps(output_tokens=0))
+        tracker = SERVER.core.TokenSpeedTracker()
+        tracker.start(10.0)
+        self.assertEqual(tracker.snapshot(10.0)["phase"], "prefill")
+        self.assertIsNone(tracker.snapshot(10.0)["live_tps"])
+        one = tracker.add_tokens(1, 10.0)
+        self.assertEqual(one["phase"], "generating")
+        self.assertEqual(one["tokens"], 1)
+        self.assertIsNone(one["live_tps"])
+        self.assertEqual(tracker.add_tokens(0, 10.0)["tokens"], 1)
+        # Tool-call / reasoning-only chunks still count as the first token.
+        self.assertEqual(
+            SERVER._openai_choice_token_parts(
+                {"delta": {"tool_calls": [{"id": "c1", "function": {"name": "f"}}]}}
+            ),
+            1,
+        )
+        self.assertEqual(
+            SERVER._openai_choice_token_parts(
+                {"delta": {"reasoning_content": "thinking"}}
+            ),
+            1,
+        )
+        self.assertEqual(
+            SERVER._openai_choice_token_parts({"delta": {"content": "hi"}}), 1
+        )
+        self.assertEqual(
+            SERVER._openai_choice_token_parts(
+                {"delta": {"reasoning_content": "x", "content": "y"}}
+            ),
+            2,
+        )
+        self.assertEqual(SERVER._openai_choice_token_parts({"delta": {}}), 0)
+
+    def test_live_registry_phases_and_recent_completion(self):
+        reg = SERVER.core.LiveSpeedRegistry(window_sec=1.5)
+        reg.begin("s1", model="gemma", source="playground", started=100.0)
+        prefill = reg.snapshot(100.4)
+        self.assertTrue(prefill["active"])
+        self.assertEqual(prefill["phase"], "prefill")
+        self.assertIsNone(prefill["tps"])
+        self.assertIsNone(prefill["ttft"])
+        reg.touch("s1", 1, 100.7)
+        gen1 = reg.snapshot(100.75)
+        self.assertEqual(gen1["phase"], "generating")
+        self.assertIsNone(gen1["tps"])
+        reg.touch("s1", 1, 100.8)
+        gen2 = reg.snapshot(100.8)
+        self.assertEqual(gen2["phase"], "generating")
+        self.assertIsNotNone(gen2["tps"])
+        done = reg.finish(
+            "s1", now=101.0, output_tokens=60, predicted_per_second=47.5, ttft=0.7
+        )
+        self.assertFalse(done["active"])
+        self.assertEqual(done["tps"], 47.5)
+        last = reg.snapshot(102.0)
+        self.assertFalse(last["active"])
+        self.assertEqual(last["phase"], "idle")
+        self.assertEqual(last["tps"], 47.5)
+        self.assertEqual(last["model"], "gemma")
+        reg.reset()
+        empty = reg.snapshot(103.0)
+        self.assertEqual(empty["phase"], "idle")
+        self.assertIsNone(empty["tps"])
+
+    def test_frontend_backend_realtime_speed_markers_and_i18n(self):
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text()
+        index = (ROOT / "dashboard" / "static" / "index.html").read_text()
+        i18n = (ROOT / "dashboard" / "static" / "i18n.js").read_text()
+        server_src = (ROOT / "dashboard" / "server.py").read_text()
+        self.assertIn('elif path == "/api/live":', server_src)
+        self.assertIn("_live_speed.snapshot()", server_src)
+        self.assertIn("avg_decode_tok_s", server_src)
+        self.assertIn("_openai_choice_token_parts", server_src)
+        for marker in (
+            "LIVE_SPEED_WINDOW_MS = 1500",
+            "LIVE_SPEED_PAINT_MS = 200",
+            "chatRecordLiveToken",
+            "pollLiveState",
+            'api("/api/live")',
+            "phase: \"prefill\"",
+            "phase: \"generating\"",
+            "pollLiveState",
+            "}, 250);",
+            "(Number(outN) - 1)",
+            "avg_decode_tok_s",
+        ):
+            self.assertIn(marker, app)
+        self.assertNotIn("const tps = chat.tokens / span;", app)
+        self.assertNotIn("tps = Number(outN) / genSecs;", app)
+        self.assertIn("ความเร็ว decode ล่าสุด ไม่รวมเวลา TTFT/prefill", index)
+        self.assertIn("ความเร็ว decode เฉพาะช่วงสร้างคำตอบ ไม่รวม TTFT", index)
+        self.assertIn(
+            '"ความเร็ว decode ล่าสุด ไม่รวมเวลา TTFT/prefill": "Latest decode speed, excluding TTFT/prefill"',
+            i18n,
+        )
+        self.assertIn(
+            '"ความเร็ว decode เฉพาะช่วงสร้างคำตอบ ไม่รวม TTFT": "Decode speed during generation only, excluding TTFT"',
+            i18n,
+        )
+
+
+class ShellSafetyAndUpdateGuardTests(unittest.TestCase):
+    # Shell/Python checks for partial-upgrade, DKMS, pacman lock and Web Terminal guards.
+
+    @staticmethod
+    def _write_exec(path: Path, text: str) -> None:
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o755)
+
+    def _bash(self, script: str, *, env=None, timeout: int = 20):
+        full_env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/tmp"),
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "INSTALL_DIR": str(ROOT),
+            "NO_COLOR": "1",
+        }
+        if env:
+            full_env.update({k: str(v) for k, v in env.items()})
+        return subprocess.run(
+            ["bash", "-c", script],
+            cwd=str(ROOT),
+            env=full_env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+
+    def _pacman_stub(self, bin_dir: Path) -> None:
+        self._write_exec(
+            bin_dir / "pacman",
+            r'''#!/usr/bin/env bash
+if [ "$1" = "-Q" ]; then
+  case "$2" in
+    linux)
+      [ -n "${LINUX_VER:-}" ] || exit 1
+      echo "linux $LINUX_VER"
+      exit 0
+      ;;
+    linux-headers)
+      [ -n "${HEADERS_VER:-}" ] || exit 1
+      echo "linux-headers $HEADERS_VER"
+      exit 0
+      ;;
+  esac
+  exit 1
+fi
+if [ "$1" = "-Si" ]; then exit 0; fi
+if [ "$1" = "-Syu" ] || [ "$1" = "-S" ]; then
+  printf '%s\n' "$*" >> "${PACMAN_LOG:-/dev/null}"
+  exit 0
+fi
+exit 0
+''',
+        )
+
+    def test_kernel_header_status_detects_mismatch_and_missing_headers(self):
+        with tempfile.TemporaryDirectory() as td:
+            bin_dir = Path(td) / "bin"
+            bin_dir.mkdir()
+            self._pacman_stub(bin_dir)
+            path = f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}"
+            script = r'''
+source scripts/lib.sh
+set +e
+out="$(kernel_header_status linux linux-headers)"
+rc=$?
+printf 'rc=%s out=%s\n' "$rc" "$out"
+'''
+            mismatch = self._bash(
+                script,
+                env={"PATH": path, "LINUX_VER": "6.13.1-arch1-1", "HEADERS_VER": "6.12.9-arch1-1"},
+            )
+            self.assertEqual(mismatch.returncode, 0, mismatch.stderr)
+            self.assertIn("rc=2 out=mismatch 6.13.1-arch1-1 6.12.9-arch1-1", mismatch.stdout)
+
+            aligned = self._bash(
+                script,
+                env={"PATH": path, "LINUX_VER": "6.13.1-arch1-1", "HEADERS_VER": "6.13.1-arch1-1"},
+            )
+            self.assertIn("rc=0 out=ok 6.13.1-arch1-1", aligned.stdout)
+
+            missing = self._bash(
+                script,
+                env={"PATH": path, "LINUX_VER": "6.13.1-arch1-1", "HEADERS_VER": ""},
+            )
+            self.assertIn("rc=1 out=missing_headers 6.13.1-arch1-1", missing.stdout)
+
+    def test_dkms_status_empty_fails_strict_and_suggests_commands(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            log = root / "dkms.log"
+            src = root / "src"
+            (src / "nvidia-1.0").mkdir(parents=True)
+            (src / "nvidia-1.0" / "dkms.conf").write_text(
+                'PACKAGE_NAME="nvidia"\nPACKAGE_VERSION="1.0"\n', encoding="utf-8"
+            )
+            self._write_exec(
+                bin_dir / "dkms",
+                r'''#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$DKMS_LOG"
+if [ "$1" = "status" ]; then
+  [ -n "${DKMS_STATUS_TEXT:-}" ] && printf '%s\n' "$DKMS_STATUS_TEXT"
+  if [ "${DKMS_AFTER_AUTO:-0}" = "1" ] && [ -f "${DKMS_INSTALLED_MARK:-}" ]; then
+    printf 'nvidia/1.0, %s, x86_64: installed\n' "${DKMS_KERNEL:-}"
+  fi
+  exit 0
+fi
+if [ "$1" = "autoinstall" ] && [ "${DKMS_AUTO_TOUCH:-0}" = "1" ]; then
+  touch "${DKMS_INSTALLED_MARK:?}"
+fi
+exit 0
+''',
+            )
+            path = f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}"
+            script = r'''
+source scripts/lib.sh
+set +e
+KERNEL_PKGS=(linux)
+HEADERS_PKGS=(linux-headers)
+ensure_nvidia_dkms_built nvidia-open-dkms 6.12.1-arch1-1
+rc=$?
+printf '\n__RC__=%s\n' "$rc"
+'''
+            env = {
+                "PATH": path,
+                "DRY_RUN": "0",
+                "DKMS_LOG": str(log),
+                "DKMS_STATUS_TEXT": "",
+                "DKMS_SRC_DIR": str(src),
+            }
+            res = self._bash(script, env=env)
+            output = res.stdout + res.stderr
+            self.assertEqual(res.returncode, 0, output)
+            self.assertIn("__RC__=1", output)
+            self.assertIn("ห้ามรีบูต (DO NOT REBOOT)", output)
+            self.assertIn("dkms autoinstall -k 6.12.1-arch1-1", output)
+            self.assertIn("dkms status ว่าง", output)
+            calls = log.read_text(encoding="utf-8")
+            self.assertIn("add -m nvidia -v 1.0", calls)
+            self.assertIn("autoinstall -k 6.12.1-arch1-1", calls)
+
+    def test_dkms_autoinstall_fallback_succeeds_after_status_becomes_installed(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            log = root / "dkms.log"
+            mark = root / "installed"
+            src = root / "src"
+            (src / "nvidia-1.0").mkdir(parents=True)
+            (src / "nvidia-1.0" / "dkms.conf").write_text(
+                'PACKAGE_NAME="nvidia"\nPACKAGE_VERSION="1.0"\n', encoding="utf-8"
+            )
+            self._write_exec(
+                bin_dir / "dkms",
+                r'''#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$DKMS_LOG"
+if [ "$1" = "status" ]; then
+  [ -n "${DKMS_STATUS_TEXT:-}" ] && printf '%s\n' "$DKMS_STATUS_TEXT"
+  if [ "${DKMS_AFTER_AUTO:-0}" = "1" ] && [ -f "${DKMS_INSTALLED_MARK:-}" ]; then
+    printf 'nvidia/1.0, %s, x86_64: installed\n' "${DKMS_KERNEL:-}"
+  fi
+  exit 0
+fi
+if [ "$1" = "autoinstall" ] && [ "${DKMS_AUTO_TOUCH:-0}" = "1" ]; then
+  touch "${DKMS_INSTALLED_MARK:?}"
+fi
+exit 0
+''',
+            )
+            path = f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}"
+            script = r'''
+source scripts/lib.sh
+set +e
+KERNEL_PKGS=(linux)
+HEADERS_PKGS=(linux-headers)
+ensure_nvidia_dkms_built nvidia-open-dkms 6.12.1-arch1-1
+rc=$?
+printf '\n__RC__=%s\n' "$rc"
+'''
+            res = self._bash(
+                script,
+                env={
+                    "PATH": path,
+                    "DRY_RUN": "0",
+                    "DKMS_LOG": str(log),
+                    "DKMS_STATUS_TEXT": "",
+                    "DKMS_SRC_DIR": str(src),
+                    "DKMS_AFTER_AUTO": "1",
+                    "DKMS_AUTO_TOUCH": "1",
+                    "DKMS_INSTALLED_MARK": str(mark),
+                    "DKMS_KERNEL": "6.12.1-arch1-1",
+                },
+            )
+            output = res.stdout + res.stderr
+            self.assertIn("__RC__=0", output)
+            self.assertIn("installed for 6.12.1-arch1-1", output)
+            calls = log.read_text(encoding="utf-8")
+            self.assertIn("add -m nvidia -v 1.0", calls)
+            self.assertIn("autoinstall -k 6.12.1-arch1-1", calls)
+
+    def test_dkms_dry_run_with_empty_status_plans_without_changes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            log = root / "dkms.log"
+            src = root / "src"
+            (src / "nvidia-1.0").mkdir(parents=True)
+            (src / "nvidia-1.0" / "dkms.conf").write_text(
+                'PACKAGE_NAME="nvidia"\nPACKAGE_VERSION="1.0"\n', encoding="utf-8"
+            )
+            self._write_exec(
+                bin_dir / "dkms",
+                r'''#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$DKMS_LOG"
+[ "$1" = "status" ] && [ -n "${DKMS_STATUS_TEXT:-}" ] && printf '%s\n' "$DKMS_STATUS_TEXT"
+exit 0
+''',
+            )
+            path = f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}"
+            script = r'''
+source scripts/lib.sh
+set +e
+KERNEL_PKGS=(linux)
+HEADERS_PKGS=(linux-headers)
+ensure_nvidia_dkms_built nvidia-open-dkms 6.12.1-arch1-1
+rc=$?
+printf '\n__RC__=%s\n' "$rc"
+'''
+            res = self._bash(
+                script,
+                env={
+                    "PATH": path,
+                    "DRY_RUN": "1",
+                    "DKMS_LOG": str(log),
+                    "DKMS_STATUS_TEXT": "",
+                    "DKMS_SRC_DIR": str(src),
+                },
+            )
+            output = res.stdout + res.stderr
+            self.assertIn("__RC__=0", output)
+            self.assertIn("[dry-run] would run: dkms add", output)
+            self.assertIn("dkms autoinstall -k 6.12.1-arch1-1", output)
+            calls = log.read_text(encoding="utf-8")
+            self.assertEqual(calls.strip(), "status")
+
+    def test_dkms_status_installed_for_empty_status_and_mkinitcpio_error_detection(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            single = root / "single.log"
+            double = root / "double.log"
+            clean = root / "clean.log"
+            single.write_text("==> ERROR: module not found: 'nvidia'\n", encoding="utf-8")
+            double.write_text('==> ERROR: module not found: "nvidia"\n', encoding="utf-8")
+            clean.write_text("==> Build complete.\n", encoding="utf-8")
+            script = r'''
+source scripts/lib.sh
+set +e
+if dkms_status_installed_for 6.12.1-arch1-1 ""; then echo empty=yes; else echo empty=no; fi
+if dkms_status_installed_for 6.12.1-arch1-1 "nvidia/1.0, 6.12.1-arch1-1, x86_64: installed"; then echo inst=yes; else echo inst=no; fi
+if mkinitcpio_log_has_missing_nvidia "$1"; then echo single=yes; else echo single=no; fi
+if mkinitcpio_log_has_missing_nvidia "$2"; then echo double=yes; else echo double=no; fi
+if mkinitcpio_log_has_missing_nvidia "$3"; then echo clean=yes; else echo clean=no; fi
+'''
+            res = subprocess.run(
+                ["bash", "-c", script, "check", str(single), str(double), str(clean)],
+                cwd=str(ROOT),
+                env={
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "HOME": os.environ.get("HOME", "/tmp"),
+                    "INSTALL_DIR": str(ROOT),
+                    "DRY_RUN": "1",
+                },
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("empty=no", res.stdout)
+            self.assertIn("inst=yes", res.stdout)
+            self.assertIn("single=yes", res.stdout)
+            self.assertIn("double=yes", res.stdout)
+            self.assertIn("clean=no", res.stdout)
+
+    def test_pacman_lock_guard_and_web_terminal_detection(self):
+        with tempfile.TemporaryDirectory() as td:
+            lock = Path(td) / "db.lck"
+            lock.write_text("", encoding="utf-8")
+            script = r'''
+source scripts/lib.sh
+set +e
+require_pacman_unlocked
+rc=$?
+printf '__RC__=%s\n' "$rc"
+'''
+            blocked = self._bash(
+                script, env={"PACMAN_DB_LOCK": str(lock), "DRY_RUN": "0"}
+            )
+            output = blocked.stdout + blocked.stderr
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertIn("db.lck", output)
+            self.assertIn("pgrep -a pacman", output)
+            self.assertIn("ยกเลิกก่อนเริ่ม", output)
+
+            dry = self._bash(script, env={"PACMAN_DB_LOCK": str(lock), "DRY_RUN": "1"})
+            self.assertIn("__RC__=0", dry.stdout + dry.stderr)
+            self.assertIn("[dry-run]", dry.stdout + dry.stderr)
+
+            clear = self._bash(
+                script, env={"PACMAN_DB_LOCK": str(Path(td) / "none.lck"), "DRY_RUN": "0"}
+            )
+            self.assertIn("__RC__=0", clear.stdout + clear.stderr)
+
+            term_script = r'''
+source scripts/lib.sh
+set +e
+dashboard_web_terminal_active
+a=$?
+web_terminal_safety_note
+printf '__A__=%s\n' "$a"
+'''
+            term = self._bash(term_script, env={"ARCH_AI_WEB_TERMINAL": "1"})
+            term_out = term.stdout + term.stderr
+            self.assertIn("__A__=0", term_out)
+            self.assertIn("tmux", term_out)
+            self.assertIn("systemd-run", term_out)
+
+            normal = self._bash(term_script, env={"ARCH_AI_WEB_TERMINAL": "0"})
+            self.assertIn("__A__=1", normal.stdout + normal.stderr)
+
+    def test_system_ops_update_rejects_pacman_lock(self):
+        with tempfile.TemporaryDirectory() as td:
+            lock = Path(td) / "db.lck"
+            lock.write_text("", encoding="utf-8")
+            ops = SERVER.core.SystemOps(
+                td,
+                os.path.join(td, "state"),
+                pacman_lock_path=str(lock),
+            )
+            self.assertTrue(ops.pacman_lock()["locked"])
+            with self.assertRaises(ValueError) as cm:
+                ops.update()
+            self.assertIn("db.lck", str(cm.exception))
+            self.assertIn("pgrep -a pacman", str(cm.exception))
+            with mock.patch.dict(os.environ, {"PACMAN_DB_LOCK": str(lock)}):
+                info = SERVER.core.pacman_lock_info()
+            self.assertTrue(info["locked"])
+            self.assertEqual(info["path"], str(lock))
+
+    def test_update_install_scripts_have_partial_upgrade_and_terminal_guards(self):
+        lib = (ROOT / "scripts" / "lib.sh").read_text(encoding="utf-8")
+        deps = (ROOT / "scripts" / "02_system_deps.sh").read_text(encoding="utf-8")
+        stage03 = (ROOT / "scripts" / "03_ai_backends.sh").read_text(encoding="utf-8")
+        stage05 = (ROOT / "scripts" / "05_dashboard_setup.sh").read_text(encoding="utf-8")
+        update_llama = (ROOT / "scripts" / "update-llama-swap.sh").read_text(encoding="utf-8")
+        update_openwebui = (ROOT / "update-openwebui.sh").read_text(encoding="utf-8")
+        install = (ROOT / "install.sh").read_text(encoding="utf-8")
+        bootstrap = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")
+        server_src = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")
+        core_src = (ROOT / "dashboard" / "backend_core.py").read_text(encoding="utf-8")
+        index = (ROOT / "dashboard" / "static" / "index.html").read_text(encoding="utf-8")
+        i18n = (ROOT / "dashboard" / "static" / "i18n.js").read_text(encoding="utf-8")
+
+        # No partial-upgrade database refresh: -Syu only for package installs.
+        for name, text in (
+            ("lib.sh", lib),
+            ("02_system_deps.sh", deps),
+            ("install.sh", install),
+            ("bootstrap.sh", bootstrap),
+        ):
+            self.assertIn("pacman -Syu", text, name)
+            self.assertNotIn("pacman -Sy --needed", text, name)
+            for line in text.splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                self.assertNotIn("pacman -Sy ", line, f"{name}: {line}")
+                self.assertNotIn("pacman -S --needed", line, f"{name}: {line}")
+
+        for marker in (
+            "require_pacman_unlocked",
+            "kernel_header_status",
+            "ensure_nvidia_dkms_built",
+            "installed_kernel_versions",
+            "mkinitcpio_log_has_missing_nvidia",
+            'pacman -Syu --needed --noconfirm "${_nvidia_tx[@]}"',
+            'die "NVIDIA DKMS ไม่พร้อม — ห้ามรีบูต',
+            'die "mkinitcpio -P ไม่ผ่าน — ห้ามรีบูต"',
+            "KERNEL_PKGS",
+            "HEADERS_PKGS",
+            'die "kernel/headers ไม่พร้อม — ห้ามรีบูต"',
+            'die "$_nvidia_pkg ยังไม่ถูกติดตั้งหลัง pacman -Syu',
+        ):
+            self.assertIn(marker, deps)
+
+        for marker in (
+            "PACMAN_DB_LOCK",
+            "require_pacman_unlocked",
+            "dkms_status_installed_for",
+            "dkms add -m",
+            "dkms autoinstall -k",
+            "ห้ามรีบูต (DO NOT REBOOT)",
+            "ARCH_AI_WEB_TERMINAL",
+            "dashboard_web_terminal_active",
+            "tmux new -s arch-ai-update",
+            "systemd-run --user",
+            "schedule_dashboard_service_restart",
+        ):
+            self.assertIn(marker, lib)
+
+        for marker in (
+            "check_early_pacman_lock",
+            "DEFER_DASHBOARD_RESTART",
+            "dashboard_web_terminal_active",
+            "DASHBOARD_RESTART_PENDING",
+            "schedule_dashboard_service_restart",
+            "pacman -Syu --needed --noconfirm",
+        ):
+            self.assertIn(marker, install)
+
+        self.assertIn("state_set DASHBOARD_RESTART_PENDING 1", stage05)
+        self.assertIn("DASHBOARD_RESTART_DEFERRED", stage05)
+        self.assertIn("require_pacman_unlocked", stage03)
+        self.assertIn("require_pacman_unlocked", update_llama)
+        self.assertIn("PACMAN_DB_LOCK", update_openwebui)
+        self.assertIn("db.lck", update_openwebui)
+        self.assertIn("pacman -Syu --needed --noconfirm git", bootstrap)
+
+        for marker in (
+            '"ARCH_AI_WEB_TERMINAL": "1"',
+            "core.pacman_lock_info()",
+            "core.pacman_lock_error(lock)",
+            'res["dashboard_restart"] = schedule_dashboard_restart(',
+            "409,",
+        ):
+            self.assertIn(marker, server_src)
+
+        for marker in (
+            "def pacman_lock_info",
+            "def pacman_lock_error",
+            "update rejected: pacman db lock present",
+            "pacman_locked",
+        ):
+            self.assertIn(marker, core_src)
+
+        hint = (
+            "ถ้าอัปเดตผ่าน Web Terminal ให้รัน ./install.sh ใน tmux หรือ systemd-run "
+            "และระบบจะเลื่อน restart Dashboard ไปเป็นขั้นตอนสุดท้าย; "
+            "ระบบจะปฏิเสธการอัปเดตถ้ามี /var/lib/pacman/db.lck"
+        )
+        self.assertIn(hint, index)
+        self.assertIn(hint, i18n)
+        self.assertIn("tmux or systemd-run", i18n)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
