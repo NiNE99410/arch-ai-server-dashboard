@@ -2839,3 +2839,19 @@ body { overscroll-behavior-y: none; }
   .key-actions .btn { padding: 5px 8px; font-size: 11px; }
   #keysExportBtn, #keysImportBtn { flex: 1 1 auto; }
 }
+
+/* phones: chat header and settings tabs fit on one line */
+@media (max-width: 640px) {
+  .chat-head { gap: 6px; padding: 0 8px; }
+  .chat-head .btn { flex: 0 0 auto; white-space: nowrap; }
+  .chat-actions { flex: 1 1 0; min-width: 0; justify-content: flex-end; }
+  .chat-actions .chat-model-quick { flex: 1 1 0; width: 0; min-width: 0; }
+  #tab-settings [role="tablist"] { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; justify-content: flex-start; }
+  #tab-settings [role="tablist"] > * { flex: 0 0 auto; white-space: nowrap; }
+}
+
+/* phones: composer buttons stay on one row (System Prompt becomes icon only) */
+@media (max-width: 520px) {
+  .composer .btn.composer-system { font-size: 0; width: 40px; min-width: 40px; padding: 0; gap: 0; }
+}
+.composer { width: 100%; }

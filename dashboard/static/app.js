@@ -374,7 +374,7 @@
     chat: "แชท / Generate",
     images: "รูปภาพ",
     downloads: "ดาวน์โหลด",
-    api: "API & การใช้",
+    api: "API และการใช้งาน",
     logs: "Log",
     terminal: "Terminal",
     tailscale: "Tailscale",
@@ -960,7 +960,7 @@
     if (!loaded.length) {
       const p = document.createElement("p");
       p.className = "muted";
-      p.textContent = "No models loaded.";
+      p.textContent = "ยังไม่มีโมเดลที่โหลดไว้";
       box.appendChild(p);
       return;
     }
@@ -2193,7 +2193,7 @@
       }
       auxBox.textContent = "";
       if (!orphans.length) {
-        auxBox.innerHTML = `<p class="muted">ไม่พบไฟล์ companion ที่ยังไม่จับคู่ (missing/orphan)</p>`;
+        auxBox.innerHTML = `<p class="muted">ไม่มีไฟล์ที่ต้องจับคู่</p>`;
       } else {
         const mainModels = (state.models || []).filter((m) => m && m.loadable !== false);
         for (const a of orphans) {
@@ -2313,7 +2313,7 @@
     $("modelsCount").textContent = `${rows.length + strataRows.length} / ${totalCount}`;
 
     if (!rows.length && !strataRows.length) {
-      body.innerHTML = `<tr><td colspan="8" class="muted">No models match.</td></tr>`;
+      body.innerHTML = `<tr><td colspan="8" class="muted">ไม่พบโมเดล</td></tr>`;
       return;
     }
 
@@ -3804,7 +3804,7 @@
     $(ids.pct).textContent = "—";
     renderEstimateSpec(vramSpecEl, ["กำลังอ่านความจุการ์ดและ RAM…"]);
     $(ids.ramText).textContent = "กำลังคำนวณ…";
-    $(ids.ramHint).textContent = "รวมน้ำหนักที่ offload ไป CPU + KV cache";
+    $(ids.ramHint).textContent = "ส่วนที่ย้ายไป CPU + KV cache";
     $(ids.ramPct).textContent = "—";
     renderEstimateSpec(ramSpecEl, []);
     renderEstimateBreakdown($(ids.breakdown), []);
@@ -3914,7 +3914,7 @@
       } else if (ramGib <= 0.005) {
         ramHint = "ไม่ได้ใช้ RAM เพิ่ม — น้ำหนักและ KV cache อยู่บน VRAM ทั้งหมด";
       } else {
-        ramHint = "รวมน้ำหนักที่ offload ไป CPU + KV cache";
+        ramHint = "ส่วนที่ย้ายไป CPU + KV cache";
       }
       $(ids.ramHint).textContent = ramHint;
       const ramSpecParts = [];
@@ -5442,8 +5442,8 @@
     const btn = $("chatSideToggle");
     if (btn) {
       btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
-      btn.textContent = collapsed ? "แสดง Playground" : "ซ่อน Playground";
-      btn.title = collapsed ? "แสดงแผง Playground" : "ซ่อนแผง Playground";
+      btn.textContent = collapsed ? "ตัวเลือก" : "ซ่อนตัวเลือก";
+      btn.title = collapsed ? "แสดงแผง Playground" : "ซ่อนตัวเลือก";
     }
     if (persist) {
       try { localStorage.setItem("arch-local-ai.chatSideCollapsed", collapsed ? "1" : "0"); } catch {}
@@ -6297,7 +6297,7 @@
     if (!body) return;
     body.textContent = "";
     const keys = state.api.keys || [];
-    $("keysCount").textContent = `${keys.length} key${keys.length === 1 ? "" : "s"} · ${state.api.require_key ? "auth required" : "open access"}`;
+    $("keysCount").textContent = `${keys.length} คีย์ · ${state.api.require_key ? "ต้องใช้คีย์" : "ไม่ต้องใช้คีย์"}`;
     if (!keys.length) {
       body.innerHTML = `<tr><td colspan="6" class="muted">ยังไม่มีคีย์ — สร้างด้านบนได้เลย</td></tr>`;
       return;
@@ -9237,7 +9237,7 @@
     const checkBtn = $("componentsCheckUpdatesBtn");
     if (checkBtn) {
       checkBtn.disabled = updatesBusy || jobActive;
-      checkBtn.textContent = updatesBusy ? "กำลังเช็คอัปเดต…" : "เช็คอัปเดต";
+      checkBtn.textContent = updatesBusy ? "กำลังเช็คอัปเดต…" : "ตรวจอัปเดต";
     }
     renderStrataFlow();
   }

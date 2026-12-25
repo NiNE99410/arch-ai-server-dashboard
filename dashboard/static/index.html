@@ -80,19 +80,19 @@
     </button>
     <nav class="tabs" id="tabs" role="tablist">
       <div class="nav-group nav-primary">
-        <p class="nav-label">ใช้งานหลัก</p>
+        <p class="nav-label">เมนูหลัก</p>
         <button class="tab active" data-tab="overview" type="button"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><span>ภาพรวม</span></button>
         <button class="tab" data-tab="models" type="button"><svg class="ic" aria-hidden="true"><use href="#i-cube"/></svg><span>โมเดล</span></button>
         <button class="tab" data-tab="chat" type="button"><svg class="ic" aria-hidden="true"><use href="#i-chat"/></svg><span>แชท / Generate</span></button>
         <button class="tab" data-tab="images" type="button"><svg class="ic" aria-hidden="true"><use href="#i-image"/></svg><span>รูปภาพ</span></button>
       </div>
       <div class="nav-group nav-manage">
-        <p class="nav-label">จัดการข้อมูล</p>
+        <p class="nav-label">จัดการ</p>
         <button class="tab" data-tab="downloads" type="button"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>ดาวน์โหลด</span></button>
-        <button class="tab" data-tab="api" type="button"><svg class="ic" aria-hidden="true"><use href="#i-code"/></svg><span>API &amp; การใช้</span></button>
+        <button class="tab" data-tab="api" type="button"><svg class="ic" aria-hidden="true"><use href="#i-code"/></svg><span>API และการใช้งาน</span></button>
       </div>
       <div class="nav-group nav-system">
-        <p class="nav-label">ดูแลระบบ</p>
+        <p class="nav-label">ระบบ</p>
         <button class="tab" data-tab="logs" type="button"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg><span>Log</span></button>
         <button class="tab" data-tab="terminal" type="button"><svg class="ic" aria-hidden="true"><use href="#i-terminal"/></svg><span>Terminal</span></button>
         <button class="tab" data-tab="tailscale" type="button"><svg class="ic" aria-hidden="true"><use href="#i-tailscale"/></svg><span>Tailscale</span></button>
@@ -111,7 +111,7 @@
     <div class="cmd-card">
       <input id="cmdInput" class="cmd-input" type="text" autocomplete="off" spellcheck="false" placeholder="พิมพ์เพื่อค้นหาหน้าหรือคำสั่ง…" aria-label="พิมพ์เพื่อค้นหาหน้าหรือคำสั่ง…" aria-controls="cmdList">
       <ul id="cmdList" class="cmd-list" role="listbox"></ul>
-      <p class="cmd-foot"><span><kbd>↑</kbd><kbd>↓</kbd> เลื่อนเลือกรายการ</span><span><kbd>Enter</kbd> เปิดรายการที่เลือก</span><span><kbd>Esc</kbd> ปิดหน้าต่างนี้</span></p>
+      <p class="cmd-foot"><span><kbd>↑</kbd><kbd>↓</kbd> เลื่อน</span><span><kbd>Enter</kbd> เปิดรายการ</span><span><kbd>Esc</kbd> ปิดหน้าต่าง</span></p>
     </div>
   </div>
 
@@ -209,21 +209,21 @@
         <div class="big metric-model mono" id="overviewActiveModel">—</div>
         <div class="active-model-id-row">
           <code id="overviewActiveModelId" class="active-model-id mono" title="Model ID">—</code>
-          <button id="overviewActiveModelCopy" class="btn ghost small" type="button" data-copy="overviewActiveModelId" title="คัดลอก Model ID" aria-label="คัดลอก Model ID">Copy</button>
+          <button id="overviewActiveModelCopy" class="btn ghost small" type="button" data-copy="overviewActiveModelId" title="คัดลอก Model ID" aria-label="คัดลอก Model ID">คัดลอก</button>
         </div>
         <div class="kv"><span>Backend</span><b id="overviewActiveBackend" class="mono">—</b></div>
         <div class="kv hidden" id="overviewStrataResRow"><span>Strata RAM / VRAM</span><b id="overviewStrataRes" class="mono">—</b></div>
         <div class="kv"><span>โมเดลในเครื่อง</span><b id="lmModels" class="mono">—</b></div>
         <div class="kv"><span>โหลดอยู่ตอนนี้</span><b id="lmLoaded" class="mono">—</b></div>
         <div class="kv"><span>โหลดอัตโนมัติ</span><b id="lmJit" class="mono">—</b></div>
-        <div class="kv"><span>ทำงานมาแล้ว</span><b id="uptime" class="mono">—</b></div>
+        <div class="kv"><span>เปิดมาแล้ว</span><b id="uptime" class="mono">—</b></div>
         <div class="quick">
           <button id="abortBtnOverview" class="btn danger-ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg> หยุดการตอบ</button>
           <button id="unloadAllBtn2" class="btn ghost small" type="button">คืน VRAM</button>
         </div>
       </article>
 
-      <h3 class="bento-label">ทรัพยากรเครื่องแบบสด</h3>
+      <h3 class="bento-label">สถานะเครื่องตอนนี้</h3>
       <article class="card span-4 glow metric-card" id="gpuCard">
         <div class="card-title"><span>GPU / Temp</span><span id="gpuName" class="muted mono">—</span></div>
         <div class="big mono"><span id="gpuUtil">—</span><small>%</small></div>
@@ -237,8 +237,8 @@
         <div class="big mono"><span id="vramPct">—</span><small>%</small></div>
         <canvas id="vramSpark" class="spark" aria-label="VRAM sparkline"></canvas>
         <div class="bar"><i id="gpuVramBar" style="width:0%"></i></div>
-        <div class="kv"><span>Used</span><b id="vramUsed" class="mono">—</b></div>
-        <div class="kv"><span>Free</span><b id="vramFree" class="mono">—</b></div>
+        <div class="kv"><span>ใช้ไป</span><b id="vramUsed" class="mono">—</b></div>
+        <div class="kv"><span>ว่าง</span><b id="vramFree" class="mono">—</b></div>
       </article>
 
       <article class="card span-4 glow metric-card" id="tpsCard" title="ความเร็ว decode ล่าสุด ไม่รวมเวลา TTFT/prefill">
@@ -254,7 +254,7 @@
         <div class="big mono"><span id="ramPct">—</span></div>
         <canvas id="ramSpark" class="spark" aria-label="RAM sparkline"></canvas>
         <div class="bar"><i id="ramBar" style="width:0%"></i></div>
-        <div class="kv"><span>Used</span><b id="ramUsed" class="mono">—</b></div>
+        <div class="kv"><span>ใช้ไป</span><b id="ramUsed" class="mono">—</b></div>
         <div class="kv"><span>Swap</span><b id="swapUsed" class="mono">—</b></div>
       </article>
 
@@ -271,7 +271,7 @@
         <div class="card-title"><span>Disk /</span><span class="muted mono" id="diskPct">—</span></div>
         <div class="big mono"><span id="diskFree">—</span><small>free</small></div>
         <div class="bar"><i id="diskBar" style="width:0%"></i></div>
-        <div class="kv"><span>Used</span><b id="diskUsed" class="mono">—</b></div>
+        <div class="kv"><span>ใช้ไป</span><b id="diskUsed" class="mono">—</b></div>
       </article>
 
       <article class="card span-3 metric-card">
@@ -286,7 +286,7 @@
           <h2>โมเดลที่โหลดอยู่</h2>
           <button class="btn ghost small" id="overviewRefresh" type="button">รีเฟรช</button>
         </div>
-        <div id="loadedList" class="loaded-list"><p class="muted">No models loaded.</p></div>
+        <div id="loadedList" class="loaded-list"><p class="muted">ยังไม่มีโมเดลที่โหลดไว้</p></div>
       </article>
 
       <article class="panel span-4 hidden" id="serviceCard">
@@ -308,25 +308,25 @@
             <p class="muted small" id="powerMeta">กำลังโหลดข้อมูลการใช้ไฟ…</p>
           </div>
           <div class="seg" id="powerPeriods" role="tablist" aria-label="ช่วงเวลา Power">
-            <button class="seg-btn" data-power-period="now" type="button">Now</button>
-            <button class="seg-btn" data-power-period="hour" type="button">Hour</button>
-            <button class="seg-btn active" data-power-period="day" type="button">Day</button>
-            <button class="seg-btn" data-power-period="week" type="button">Week</button>
-            <button class="seg-btn" data-power-period="month" type="button">Month</button>
-            <button class="seg-btn" data-power-period="year" type="button">Year</button>
+            <button class="seg-btn" data-power-period="now" type="button">ตอนนี้</button>
+            <button class="seg-btn" data-power-period="hour" type="button">ชั่วโมง</button>
+            <button class="seg-btn active" data-power-period="day" type="button">วัน</button>
+            <button class="seg-btn" data-power-period="week" type="button">สัปดาห์</button>
+            <button class="seg-btn" data-power-period="month" type="button">เดือน</button>
+            <button class="seg-btn" data-power-period="year" type="button">ปี</button>
           </div>
           <button id="powerToggle" class="btn ghost small" type="button" aria-expanded="true" aria-controls="powerBody">ซ่อนกราฟ</button>
         </div>
         <div id="powerBody">
         <div class="stats-grid power-stats">
-          <div class="stat"><span>Total</span><b id="powerTotal" class="mono">—</b></div>
+          <div class="stat"><span>รวม</span><b id="powerTotal" class="mono">—</b></div>
           <div class="stat"><span>GPU</span><b id="powerGpu" class="mono">—</b></div>
           <div class="stat"><span>CPU</span><b id="powerCpu" class="mono">—</b></div>
           <div class="stat"><span>Base</span><b id="powerBase" class="mono">—</b></div>
           <div class="stat"><span>เฉลี่ย</span><b id="powerAvg" class="mono">—</b></div>
           <div class="stat"><span>สูงสุด</span><b id="powerMax" class="mono">—</b></div>
           <div class="stat"><span>พลังงาน</span><b id="powerEnergy" class="mono">—</b></div>
-          <div class="stat"><span>ค่าไฟประมาณการ</span><b id="powerCost" class="mono">—</b></div>
+          <div class="stat"><span>ค่าไฟโดยประมาณ</span><b id="powerCost" class="mono">—</b></div>
           <div class="stat"><span>Idle / Inference</span><b id="powerIdleInference" class="mono">—</b></div>
           <div class="stat"><span>Samples</span><b id="powerSamples" class="mono">—</b></div>
         </div>
@@ -334,7 +334,7 @@
           <canvas id="powerChart" class="power-chart" aria-label="กราฟการใช้ไฟรวม / GPU / CPU"></canvas>
         </div>
         <div class="power-legend">
-          <span><i class="legend-dot dot-total"></i>Total</span>
+          <span><i class="legend-dot dot-total"></i>รวม</span>
           <span><i class="legend-dot dot-gpu"></i>GPU</span>
           <span><i class="legend-dot dot-cpu"></i>CPU</span>
         </div>
@@ -354,13 +354,13 @@
     <div class="panel" id="modelsLoadedPanel">
       <div class="panel-head wrap">
         <h2>โมเดลที่โหลดแล้ว <span id="modelsLoadedCount" class="badge">0</span></h2>
-        <button class="btn ghost small" id="modelsLoadedRefresh" type="button">Refresh</button>
+        <button class="btn ghost small" id="modelsLoadedRefresh" type="button">รีเฟรช</button>
       </div>
       <div id="modelsLoadedList" class="loaded-list"><p class="muted">ยังไม่มีโมเดลที่โหลดไว้</p></div>
     </div>
     <div class="panel">
       <div class="panel-head wrap">
-        <h2>Models <span id="modelsCount" class="muted mono"></span> <span class="help-tip" title="Load ตั้งค่าการโหลด/ประมาณ VRAM • ปุ่ม sliders แก้ค่าต่อโมเดล • รองรับ .gguf, .strata และ GGUF แบบแบ่งส่วน (sharded) • Draft/Vision/PLE/MTP ถูกซ่อนไว้ใน Companion panel">?</span></h2>
+        <h2>โมเดล <span id="modelsCount" class="muted mono"></span></h2>
         <div class="toolbar">
           <input id="modelSearch" class="input" type="search" placeholder="ค้นหาโมเดล…">
           <select id="modelType" class="input">
@@ -369,21 +369,21 @@
             <option value="embedding">Embedding</option>
             <option value="strata">Strata (.strata)</option>
           </select>
-          <label class="check"><input id="modelLoadedOnly" type="checkbox"> loaded only</label>
-          <button class="btn ghost" id="modelsRefresh" type="button">Refresh</button>
+          <label class="check"><input id="modelLoadedOnly" type="checkbox"> เฉพาะที่โหลดอยู่</label>
+          <button class="btn ghost" id="modelsRefresh" type="button">รีเฟรช</button>
         </div>
       </div>
       <div class="table-wrap">
         <table class="table">
           <thead>
             <tr>
-              <th>Model</th>
-              <th>Type</th>
+              <th>โมเดล</th>
+              <th>ชนิด</th>
               <th>Params</th>
               <th>Quant</th>
-              <th>Size</th>
+              <th>ขนาด</th>
               <th>Context</th>
-              <th>State</th>
+              <th>สถานะ</th>
               <th></th>
             </tr>
           </thead>
@@ -395,11 +395,10 @@
     </div>
     <div class="panel" id="auxPanel">
       <div class="panel-head wrap">
-        <h2>Missing / Orphan Companions <span id="auxCount" class="badge">0</span> <span class="help-tip" title="Companion (Draft/Vision/PLE/MTP) ที่ยังไม่ถูกจับคู่กับโมเดลหลัก — จับคู่เองได้จากรายการนี้ หรือเปิด/ปิดและเลือกรุ่นได้ใน Companion panel ของการ์ดโมเดล">?</span></h2>
-        <span id="auxSupported" class="muted mono small"></span>
+        <h2>ไฟล์เสริมที่ยังไม่จับคู่ <span id="auxCount" class="badge">0</span></h2>
+        <span id="auxSupported" class="muted mono small hidden"></span>
       </div>
-      <p class="hint">ไฟล์ Companion ถูกซ่อนจากรายการโมเดลหลัก — Draft (dspark-/draft-/eagle-/mtp-/dflash-) และ Vision (mmproj) จับคู่กับโมเดลตระกูลเดียวกันโดยอัตโนมัติ; ไฟล์ที่ยังไม่จับคู่จะแสดงที่นี่เพื่อจับคู่แบบ manual</p>
-      <div id="auxList" class="aux-list"><p class="muted">ยังไม่พบไฟล์ Companion ที่ยังไม่จับคู่</p></div>
+      <div id="auxList" class="aux-list"><p class="muted">ไม่มีไฟล์ที่ต้องจับคู่</p></div>
     </div>
     <div class="panel" id="strataFilesPanel">
       <div class="panel-head wrap">
@@ -497,7 +496,7 @@
           <input id="hideOpenWebuiChk" type="checkbox"> ซ่อน Open WebUI
         </label>
         <div class="quick">
-          <button id="chatBenchmark" class="btn ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg> Run Benchmark</button>
+          <button id="chatBenchmark" class="btn ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg> ทดสอบความเร็ว</button>
         </div>
         <details class="req-preview">
           <summary>API request</summary>
@@ -528,12 +527,12 @@
         <div class="panel chat-benchmark-panel">
           <div class="panel-head wrap">
             <h2>Benchmark <span id="benchCount" class="muted mono"></span></h2>
-            <button id="benchRefresh" class="btn ghost small" type="button">Refresh</button>
+            <button id="benchRefresh" class="btn ghost small" type="button">รีเฟรช</button>
           </div>
           <div class="table-wrap">
             <table class="table compact">
               <thead>
-                <tr><th>Time</th><th>Model</th><th>TTFT</th><th>tok/s</th><th>Peak VRAM</th><th>Load</th><th>Output</th></tr>
+                <tr><th>เวลา</th><th>โมเดล</th><th>TTFT</th><th>tok/s</th><th>Peak VRAM</th><th>Load</th><th>Output</th></tr>
               </thead>
               <tbody id="benchBody"><tr><td colspan="7" class="muted">ยังไม่มีผล benchmark</td></tr></tbody>
             </table>
@@ -546,11 +545,11 @@
         <div class="chat-shell chat-empty-mode">
           <div class="chat-head">
             <div class="chat-head-left">
-              <button id="chatSideToggle" class="btn ghost small chat-side-toggle" type="button" aria-controls="chatSide" aria-expanded="true" title="ซ่อนแผง Playground">ซ่อน Playground</button>
+              <button id="chatSideToggle" class="btn ghost small chat-side-toggle" type="button" aria-controls="chatSide" aria-expanded="true" title="ซ่อนตัวเลือก">ซ่อนตัวเลือก</button>
             </div>
             <div class="chat-actions">
               <select id="chatModelQuick" class="input chat-model-quick" title="สลับโมเดล" aria-label="สลับโมเดล"></select>
-              <button id="chatNew" class="btn ghost small chat-new-btn" type="button">New chat</button>
+              <button id="chatNew" class="btn ghost small chat-new-btn" type="button">แชทใหม่</button>
             </div>
           </div>
 
@@ -601,11 +600,11 @@
     <div class="panel">
       <div class="panel-head wrap">
         <div>
-          <h2>Image Library <span id="imgLibStatsBadge" class="badge">…</span></h2>
+          <h2>คลังรูป <span id="imgLibStatsBadge" class="badge">…</span></h2>
           <p class="muted small" id="imgLibMeta">กำลังโหลดคลังรูป…</p>
         </div>
         <div class="toolbar">
-          <button class="btn ghost small" id="imgLibRefresh" type="button">Refresh</button>
+          <button class="btn ghost small" id="imgLibRefresh" type="button">รีเฟรช</button>
         </div>
       </div>
       <div class="lib-toolbar">
@@ -657,7 +656,7 @@
         <div class="toolbar">
           <button class="btn" id="imgComfyStartBtn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg> Start ComfyUI</button>
           <button class="btn danger-ghost" id="imgComfyStopBtn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg> Stop ComfyUI</button>
-          <button class="btn ghost" id="imgRefresh" type="button">Refresh</button>
+          <button class="btn ghost" id="imgRefresh" type="button">รีเฟรช</button>
           <button class="btn ghost hidden" id="imgSync" type="button">ซิงก์กับ Open WebUI</button>
         </div>
       </div>
@@ -826,7 +825,7 @@
           <h2>โมเดลภาพในเครื่อง <span id="imgModelsCount" class="muted mono"></span></h2>
         </div>
         <div class="toolbar">
-          <button class="btn ghost" id="imgModelsRefresh" type="button">Refresh</button>
+          <button class="btn ghost" id="imgModelsRefresh" type="button">รีเฟรช</button>
           <button class="btn" id="imgModelsDownload" type="button">ดาวน์โหลดโมเดลภาพ</button>
         </div>
       </div>
@@ -914,7 +913,7 @@
           <h2>Strata Models <span id="strataCatalogCount" class="muted mono"></span></h2>
           <div class="toolbar">
             <span id="strataCatalogDisk" class="pill mono">—</span>
-            <button class="btn ghost" id="strataCatalogRefresh" type="button">Refresh</button>
+            <button class="btn ghost" id="strataCatalogRefresh" type="button">รีเฟรช</button>
           </div>
         </div>
         <p id="strataCatalogStatus" class="hint">กำลังโหลดแคตตาล็อกโมเดล Strata…</p>
@@ -923,10 +922,10 @@
           <table class="table strata-table">
             <thead>
               <tr>
-                <th>Model</th>
+                <th>โมเดล</th>
                 <th>Quant</th>
-                <th>Size</th>
-                <th>Status</th>
+                <th>ขนาด</th>
+                <th>สถานะ</th>
                 <th></th>
               </tr>
             </thead>
@@ -984,7 +983,7 @@
           <h2>งานดาวน์โหลด <span id="hfJobsCount" class="muted mono"></span></h2>
         </div>
         <div class="toolbar">
-          <button id="hfJobsRefresh" class="btn ghost small" type="button">Refresh</button>
+          <button id="hfJobsRefresh" class="btn ghost small" type="button">รีเฟรช</button>
           <button id="hfJobsClear" class="btn ghost small" type="button">ล้างงานที่จบแล้ว</button>
         </div>
       </div>
@@ -1018,15 +1017,15 @@
       <div class="panel-head wrap">
         <h2>API gateway</h2>
         <div class="toolbar">
-          <label class="switch"><input id="apiEnabled" type="checkbox"> <span>Enabled</span></label>
-          <label class="switch"><input id="apiRequireKey" type="checkbox"> <span>Require API key</span></label>
+          <label class="switch"><input id="apiEnabled" type="checkbox"> <span>เปิดใช้งาน</span></label>
+          <label class="switch"><input id="apiRequireKey" type="checkbox"> <span>ต้องใช้ API key</span></label>
         </div>
       </div>
       <div class="url-grid">
         <div class="url-item">
           <span>OpenAI-compatible</span>
           <code id="apiOpenaiBase" class="code">—</code>
-          <button class="btn ghost small" data-copy="apiOpenaiBase" type="button">Copy</button>
+          <button class="btn ghost small" data-copy="apiOpenaiBase" type="button">คัดลอก</button>
         </div>
       </div>
     </div>
@@ -1038,30 +1037,30 @@
           <span id="keysCount" class="muted"></span>
         </div>
         <div class="toolbar">
-          <button id="keysExportBtn" class="btn ghost small" type="button">Export keys</button>
-          <button id="keysImportBtn" class="btn ghost small" type="button">Import keys</button>
+          <button id="keysExportBtn" class="btn ghost small" type="button">ส่งออกคีย์</button>
+          <button id="keysImportBtn" class="btn ghost small" type="button">นำเข้าคีย์</button>
           <input id="keysImportInput" type="file" accept="application/json,.json" class="hidden">
         </div>
       </div>
       <div class="key-form">
         <input id="keyName" class="input" type="text" placeholder="ชื่อคีย์ เช่น laptop / bot">
         <select id="keyScope" class="input">
-          <option value="chat">chat only</option>
+          <option value="chat">แชทเท่านั้น</option>
           <option value="full">full (ผู้ดูแล — legacy admin)</option>
         </select>
-        <button id="keyCreate" class="btn" type="button">Create key</button>
+        <button id="keyCreate" class="btn" type="button">สร้างคีย์</button>
       </div>
       <div id="newKeyBox" class="new-key hidden">
         <p><b>คัดลอกคีย์นี้ตอนนี้</b> — ระบบจะไม่แสดงอีก</p>
         <div class="copyrow">
           <code id="newKeyValue" class="code"></code>
-          <button id="newKeyCopy" class="btn small" type="button">Copy</button>
+          <button id="newKeyCopy" class="btn small" type="button">คัดลอก</button>
         </div>
       </div>
       <div class="table-wrap key-table-wrap">
         <table class="table key-table">
           <thead>
-            <tr><th>Name</th><th>Prefix</th><th>Scope</th><th>Requests</th><th>Last used</th><th></th></tr>
+            <tr><th>ชื่อ</th><th>Prefix</th><th>Scope</th><th>Requests</th><th>ใช้ล่าสุด</th><th></th></tr>
           </thead>
           <tbody id="keysBody"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
         </table>
@@ -1070,13 +1069,13 @@
 
     <div class="panel">
       <div class="panel-head wrap">
-        <h2>Usage</h2>
+        <h2>การใช้งาน</h2>
         <div class="toolbar">
           <div class="seg" id="usageRange">
-            <button class="seg-btn active" data-range="today" type="button">Today</button>
-            <button class="seg-btn" data-range="7d" type="button">7 days</button>
-            <button class="seg-btn" data-range="30d" type="button">30 days</button>
-            <button class="seg-btn" data-range="all" type="button">All</button>
+            <button class="seg-btn active" data-range="today" type="button">วันนี้</button>
+            <button class="seg-btn" data-range="7d" type="button">7 วัน</button>
+            <button class="seg-btn" data-range="30d" type="button">30 วัน</button>
+            <button class="seg-btn" data-range="all" type="button">ทั้งหมด</button>
           </div>
           <label class="usage-key-pick">
             <span>API / key</span>
@@ -1084,8 +1083,8 @@
               <option value="all">ทุก API / key (รวม)</option>
             </select>
           </label>
-          <button id="usageRefresh" class="btn ghost" type="button">Refresh</button>
-          <button id="usageClear" class="btn danger small" type="button">Clear</button>
+          <button id="usageRefresh" class="btn ghost" type="button">รีเฟรช</button>
+          <button id="usageClear" class="btn danger small" type="button">ล้าง</button>
         </div>
       </div>
       <div class="usage-cards">
@@ -1101,11 +1100,11 @@
       </div>
       <h3 id="usageChartTitle">Daily requests (30 days)</h3>
       <div id="usageChart" class="usage-chart"></div>
-      <h3>By model</h3>
+      <h3>แยกตามโมเดล</h3>
       <div class="table-wrap">
         <table class="table">
           <thead>
-            <tr><th>Model</th><th>Requests</th><th>Input</th><th>Output</th><th>Avg tok/s</th><th>Avg TTFT</th><th>Failed</th></tr>
+            <tr><th>โมเดล</th><th>Requests</th><th>Input</th><th>Output</th><th>Avg tok/s</th><th>Avg TTFT</th><th>Failed</th></tr>
           </thead>
           <tbody id="usageModels"><tr><td colspan="7" class="muted">Loading…</td></tr></tbody>
         </table>
@@ -1119,11 +1118,11 @@
           <tbody id="usageKeys"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody>
         </table>
       </div>
-      <h3>Recent requests</h3>
+      <h3>คำขอล่าสุด</h3>
       <div class="table-wrap">
         <table class="table">
           <thead>
-            <tr><th>Time</th><th>Source</th><th>Model</th><th>API / key</th><th>In</th><th>Out</th><th>tok/s</th><th>TTFT</th><th>Load</th><th>Status</th></tr>
+            <tr><th>เวลา</th><th>Source</th><th>โมเดล</th><th>API / key</th><th>In</th><th>Out</th><th>tok/s</th><th>TTFT</th><th>Load</th><th>สถานะ</th></tr>
           </thead>
           <tbody id="usageRecent"><tr><td colspan="10" class="muted">Loading…</td></tr></tbody>
         </table>
@@ -1163,7 +1162,7 @@
           </select>
           <label class="check"><input id="logHidePolling" type="checkbox" checked> ซ่อน polling GET</label>
           <label class="check"><input id="logAuto" type="checkbox" checked> auto refresh</label>
-          <button class="btn ghost" id="logRefresh" type="button">Refresh</button>
+          <button class="btn ghost" id="logRefresh" type="button">รีเฟรช</button>
           <button class="btn ghost" id="logPrune" type="button">Prune</button>
           <button class="btn danger-ghost" id="logAbort" type="button"><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg> Abort generation</button>
         </div>
@@ -1198,7 +1197,7 @@
             <h2>Setup Wizard <span id="setupWizardBadge" class="badge">—</span></h2>
           </div>
           <div class="toolbar">
-            <button id="setupRefreshBtn" class="btn ghost small" type="button">Refresh</button>
+            <button id="setupRefreshBtn" class="btn ghost small" type="button">รีเฟรช</button>
           </div>
         </div>
         <div class="setup-flow">
@@ -1229,12 +1228,11 @@
         <div class="panel-head wrap">
           <div>
             <h2>คอมโพเนนต์ <span id="componentsStatusBadge" class="badge">—</span></h2>
-            <p class="muted small">ตรวจสถานะและจัดการทุกคอมโพเนนต์จากแหล่งเดียว — ติดตั้ง / อัปเดต / ลบ ได้ในหน้านี้</p>
           </div>
           <div class="toolbar">
             <label class="check"><input id="componentsDryRun" type="checkbox"> dry-run (ไม่ติดตั้งจริง)</label>
-            <button id="componentsCheckUpdatesBtn" class="btn ghost small" type="button">เช็คอัปเดต</button>
-            <button id="componentsRefreshBtn" class="btn ghost small" type="button">รีเช็คสถานะ</button>
+            <button id="componentsCheckUpdatesBtn" class="btn ghost small" type="button">ตรวจอัปเดต</button>
+            <button id="componentsRefreshBtn" class="btn ghost small" type="button">ตรวจอีกครั้ง</button>
           </div>
         </div>
         <div id="componentsGrid" class="components-grid">
@@ -1323,49 +1321,48 @@
         <div class="panel-head wrap">
           <div>
             <h2>ตัวเลือกติดตั้ง <span class="muted small">· CLI</span></h2>
-            <p class="muted small">component เสริมเป็น optional (ค่าเริ่มต้นปิด) — รัน install.sh ซ้ำด้วย flag ที่ต้องการเพื่อเพิ่มโดยไม่ลบข้อมูลเดิม</p>
           </div>
         </div>
         <div class="install-cmds">
           <div class="copyrow">
             <span class="cmd-label">เริ่มติดตั้ง</span>
             <code id="installCmdBase" class="code mono">./install.sh</code>
-            <button class="btn ghost small" data-copy="installCmdBase" type="button">Copy</button>
+            <button class="btn ghost small" data-copy="installCmdBase" type="button">คัดลอก</button>
           </div>
           <div class="copyrow">
             <span class="cmd-label">ครบชุด</span>
             <code id="installCmdAll" class="code mono">./install.sh --with-openwebui --with-comfyui --with-openrgb --with-strata --with-tailscale --with-cloudflare</code>
-            <button class="btn ghost small" data-copy="installCmdAll" type="button">Copy</button>
+            <button class="btn ghost small" data-copy="installCmdAll" type="button">คัดลอก</button>
           </div>
           <div class="copyrow">
             <span class="cmd-label">Open WebUI</span>
             <code id="installCmdWebui" class="code mono">./install.sh --with-openwebui</code>
-            <button class="btn ghost small" data-copy="installCmdWebui" type="button">Copy</button>
+            <button class="btn ghost small" data-copy="installCmdWebui" type="button">คัดลอก</button>
           </div>
           <div class="copyrow">
             <span class="cmd-label">ComfyUI</span>
             <code id="installCmdComfy" class="code mono">./install.sh --with-comfyui</code>
-            <button class="btn ghost small" data-copy="installCmdComfy" type="button">Copy</button>
+            <button class="btn ghost small" data-copy="installCmdComfy" type="button">คัดลอก</button>
           </div>
           <div class="copyrow">
             <span class="cmd-label">OpenRGB</span>
             <code id="installCmdOpenrgb" class="code mono">./install.sh --with-openrgb</code>
-            <button class="btn ghost small" data-copy="installCmdOpenrgb" type="button">Copy</button>
+            <button class="btn ghost small" data-copy="installCmdOpenrgb" type="button">คัดลอก</button>
           </div>
           <div class="copyrow">
             <span class="cmd-label">Strata</span>
             <code id="installCmdStrata" class="code mono">./install.sh --with-strata</code>
-            <button class="btn ghost small" data-copy="installCmdStrata" type="button">Copy</button>
+            <button class="btn ghost small" data-copy="installCmdStrata" type="button">คัดลอก</button>
           </div>
           <div class="copyrow">
             <span class="cmd-label">Tailscale</span>
             <code id="installCmdTailscale" class="code mono">./install.sh --with-tailscale</code>
-            <button class="btn ghost small" data-copy="installCmdTailscale" type="button">Copy</button>
+            <button class="btn ghost small" data-copy="installCmdTailscale" type="button">คัดลอก</button>
           </div>
           <div class="copyrow">
             <span class="cmd-label">Cloudflare</span>
             <code id="installCmdCloudflare" class="code mono">./install.sh --with-cloudflare</code>
-            <button class="btn ghost small" data-copy="installCmdCloudflare" type="button">Copy</button>
+            <button class="btn ghost small" data-copy="installCmdCloudflare" type="button">คัดลอก</button>
           </div>
         </div>
       </article>
@@ -1381,7 +1378,7 @@
           <p class="muted" id="tailscaleMeta">กำลังโหลดสถานะ Tailscale…</p>
         </div>
         <div class="toolbar">
-          <button id="tailscaleRefreshBtn" class="btn ghost small" type="button">Refresh</button>
+          <button id="tailscaleRefreshBtn" class="btn ghost small" type="button">รีเฟรช</button>
         </div>
       </div>
       <p id="tailscaleError" class="hint warn-text hidden"></p>
@@ -1459,7 +1456,7 @@
           <p class="muted" id="mcpMeta">กำลังโหลดสถานะ MCP…</p>
         </div>
         <div class="toolbar">
-          <button id="mcpRefreshBtn" class="btn ghost small" type="button">Refresh</button>
+          <button id="mcpRefreshBtn" class="btn ghost small" type="button">รีเฟรช</button>
         </div>
       </div>
       <p id="mcpError" class="hint warn-text hidden"></p>
@@ -1468,7 +1465,6 @@
         <div class="settings-grid">
           <div>
             <h3>เปิดใช้งาน MCP</h3>
-            <p class="muted small">MCP เป็น read-only API ภายใน Dashboard — ใช้ token แยกและรับเฉพาะจาก localhost หรือ Tailscale (ตามที่เปิดไว้) • ปิดได้ตลอดเวลาโดยไม่กระทบหน้าเว็บหลัก</p>
             <label class="check"><input id="mcpEnabledToggle" type="checkbox"> เปิดใช้งาน MCP (read-only API)</label>
             <label class="check"><input id="mcpTailscaleToggle" type="checkbox"> อนุญาตคำขอจาก Tailscale</label>
             <div class="quick">
@@ -1490,7 +1486,7 @@
                 <button id="mcpCopyTokenBtn" class="btn ghost small" type="button">คัดลอก</button>
               </div>
             </label>
-            <p class="muted small">ตัวอย่าง config สำหรับ MCP client (Claude Desktop / Cursor / อื่น ๆ)</p>
+            <p class="muted small">ตัวอย่าง config สำหรับ MCP client</p>
             <pre id="mcpClientConfig" class="logbox small mono">—</pre>
             <div class="quick">
               <button id="mcpCopyConfigBtn" class="btn ghost small" type="button">คัดลอก config</button>
@@ -1515,8 +1511,8 @@
   <section id="tab-settings" class="tab-panel">
     <div class="seg settings-tabs" id="settingsTabs" role="tablist" aria-label="หมวดการตั้งค่า">
       <button class="seg-btn active" type="button" role="tab" aria-selected="true" data-settings-tab="general">ทั่วไป</button>
-      <button class="seg-btn" type="button" role="tab" aria-selected="false" data-settings-tab="system">ระบบ &amp; อัปเดต</button>
-      <button class="seg-btn" type="button" role="tab" aria-selected="false" data-settings-tab="security">ความปลอดภัย &amp; สำรองข้อมูล</button>
+      <button class="seg-btn" type="button" role="tab" aria-selected="false" data-settings-tab="system">ระบบ</button>
+      <button class="seg-btn" type="button" role="tab" aria-selected="false" data-settings-tab="security">ความปลอดภัย</button>
       <button class="seg-btn" type="button" role="tab" aria-selected="false" data-settings-tab="danger">โซนอันตราย</button>
     </div>
 
@@ -1575,7 +1571,6 @@
       <div class="panel-head wrap">
         <div>
           <h2>ตั้งค่าค่าไฟฟ้า / Power</h2>
-          <p class="muted small">ใช้คำนวณพลังงานจริง (wall power = total / PSU efficiency) และค่าไฟประมาณการแยก Idle / Inference</p>
         </div>
         <span id="powerSettingsStatus" class="badge">—</span>
       </div>
@@ -1602,7 +1597,7 @@
           <input id="powerPsuEff" class="input" type="number" min="1" max="100" step="1" value="100">
         </label>
       </div>
-      <p class="hint">PSU Efficiency 100% = คำนวณจากไฟที่การ์ด/CPU รายงานตรง ๆ • ถ้าใช้ PSU ประสิทธิภาพ ~85–90% ให้ใส่ค่าจริงเพื่อประมาณไฟที่ปลั๊ก</p>
+      <p class="hint">100% = ใช้ค่าที่ GPU/CPU รายงาน · ใส่ค่า PSU จริง (~85–90%) เพื่อประมาณไฟที่ปลั๊ก</p>
       <div class="quick">
         <button id="savePowerSettings" class="btn" type="button">บันทึก</button>
       </div>
@@ -1615,7 +1610,7 @@
           <p class="muted small" id="strataFlowMeta">กำลังโหลดสถานะ Strata…</p>
         </div>
         <div class="toolbar">
-          <button id="strataFlowRefresh" class="btn ghost small" type="button">Refresh</button>
+          <button id="strataFlowRefresh" class="btn ghost small" type="button">รีเฟรช</button>
         </div>
       </div>
       <p id="strataFlowError" class="hint warn-text hidden"></p>
@@ -1685,12 +1680,12 @@
           <h3>สถานะ ComfyUI</h3>
           <div class="kv"><span>Service</span><b id="comfySvcState">—</b></div>
           <div class="kv"><span>URL</span><b id="comfyUrl">—</b></div>
-          <div class="kv"><span>Models</span><b id="comfyModelCount">—</b></div>
+          <div class="kv"><span>โมเดล</span><b id="comfyModelCount">—</b></div>
           <div class="kv"><span>Checkpoints</span><b><code id="comfyDir" class="code">—</code></b></div>
           <div class="quick">
             <button id="comfyStartBtn" class="btn small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg> Start ComfyUI</button>
             <button id="comfyStopBtn" class="btn danger-ghost small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg> Stop ComfyUI</button>
-            <button id="comfyRefreshBtn" class="btn ghost small" type="button">Refresh</button>
+            <button id="comfyRefreshBtn" class="btn ghost small" type="button">รีเฟรช</button>
             <button id="comfyFreeBtn" class="btn ghost small" type="button">คืน VRAM</button>
             <button id="restartComfyBtn" class="btn ghost small" type="button">Restart ComfyUI</button>
           </div>
@@ -1756,7 +1751,7 @@
         <div class="stat"><span>Commit</span><b id="sysOpsCommit" class="mono">—</b></div>
         <div class="stat"><span>Upstream</span><b id="sysOpsUpstream" class="mono">—</b></div>
         <div class="stat"><span>Ahead / Behind</span><b id="sysOpsAheadBehind" class="mono">—</b></div>
-        <div class="stat"><span>เงื่อนไข repo</span><b id="sysOpsClean" class="mono">—</b></div>
+        <div class="stat"><span>สถานะ repo</span><b id="sysOpsClean" class="mono">—</b></div>
         <div class="stat"><span>Remote commit</span><b id="sysOpsRemoteCommit" class="mono">—</b></div>
         <div class="stat stat-wide"><span>Remote</span><b id="sysOpsRemote" class="mono">—</b></div>
         <div class="stat"><span>Restart hook</span><b id="sysOpsRestartHook" class="mono">—</b></div>
@@ -1779,7 +1774,7 @@
         <button class="btn danger-ghost" id="sysOpsRollbackBtn" type="button">Rollback</button>
         <button class="btn danger-ghost" id="sysOpsRestartDashboardBtn" type="button">รีสตาร์ตแดชบอร์ด</button>
       </div>
-      <p class="hint">ถ้าอัปเดตผ่าน Web Terminal ให้รัน ./install.sh ใน tmux หรือ systemd-run และระบบจะเลื่อน restart Dashboard ไปเป็นขั้นตอนสุดท้าย; ระบบจะปฏิเสธการอัปเดตถ้ามี /var/lib/pacman/db.lck</p>
+      <p class="hint">อัปเดตผ่าน Web Terminal ให้รันใน tmux หรือ systemd-run · อัปเดตไม่ได้ขณะมี /var/lib/pacman/db.lck</p>
       <p class="hint warn-text hidden" id="sysOpsRestartDashboardStatus" role="status"></p>
       <details class="adv" id="sysOpsBackupsDetails">
         <summary>Backup tags</summary>
@@ -1802,14 +1797,14 @@
           <p class="muted small" id="healthMeta">กำลังตรวจสอบสถานะบริการ…</p>
         </div>
         <div class="toolbar">
-          <button class="btn ghost small" id="healthRefresh" type="button">Refresh</button>
+          <button class="btn ghost small" id="healthRefresh" type="button">รีเฟรช</button>
         </div>
       </div>
       <div class="stats-grid health-stats">
         <div class="stat"><span>สถานะ</span><b id="healthState" class="mono">—</b></div>
-        <div class="stat"><span>ล้มเหลวต่อเนื่อง</span><b id="healthFailures" class="mono">—</b></div>
+        <div class="stat"><span>พลาดติดกัน</span><b id="healthFailures" class="mono">—</b></div>
         <div class="stat"><span>ตรวจล่าสุด</span><b id="healthLastCheck" class="mono">—</b></div>
-        <div class="stat"><span>สำเร็จล่าสุด</span><b id="healthLastOk" class="mono">—</b></div>
+        <div class="stat"><span>ปกติล่าสุด</span><b id="healthLastOk" class="mono">—</b></div>
         <div class="stat"><span>Latency</span><b id="healthLatency" class="mono">—</b></div>
         <div class="stat"><span>Restart count</span><b id="healthRestartCount" class="mono">—</b></div>
         <div class="stat"><span>Restart ล่าสุด</span><b id="healthLastRestart" class="mono">—</b></div>
@@ -1858,7 +1853,7 @@
           <h3>API base</h3>
           <div class="copyrow">
             <code id="apiBase" class="code">http://127.0.0.1:1234/v1</code>
-            <button id="copyApiBtn" class="btn ghost small" type="button">Copy</button>
+            <button id="copyApiBtn" class="btn ghost small" type="button">คัดลอก</button>
           </div>
         </div>
       </div>
@@ -1875,8 +1870,8 @@
       <div class="kv"><span>State / Images / Configs</span><b id="diskOverviewState" class="mono">—</b></div>
       <div class="kv"><span>Cache / Temp to clear</span><b id="diskOverviewCache" class="mono">—</b></div>
       <div class="quick">
-        <button id="diskRefreshBtn" class="btn ghost small" type="button">Refresh</button>
-        <button id="clearCacheBtn" class="btn danger-ghost small" type="button">เคลียร์แคช / ไฟล์ชั่วคราว</button>
+        <button id="diskRefreshBtn" class="btn ghost small" type="button">รีเฟรช</button>
+        <button id="clearCacheBtn" class="btn danger-ghost small" type="button">ล้างแคชและไฟล์ชั่วคราว</button>
       </div>
       <p class="hint" id="diskCacheHint"></p>
     </div>
@@ -1967,7 +1962,6 @@
       </div>
       <details class="adv" id="securitySessionDetails">
         <summary>ข้อมูลเซสชัน / Single Admin</summary>
-        <p class="hint">เข้าสู่ระบบด้วยรหัสผ่านเดียวจาก <code>dashboard/.env</code> • Session เป็น HttpOnly Cookie (SameSite=Lax)</p>
         <pre id="authInfoPre" class="logbox small">Loading…</pre>
       </details>
     </div>
@@ -1976,7 +1970,6 @@
       <div class="panel-head wrap">
         <div>
           <h2>Backup &amp; Restore <span id="backupStatus" class="badge">—</span> <span id="configBackupStatus" class="badge">—</span></h2>
-          <p class="muted small">.json = ข้อมูลแดชบอร์ดทั้งหมด (มี API key hash) • .zip = config และชื่อคีย์ (ไม่มี token/hash) — Restore เขียนทับ presets/model settings/benchmarks โดยคีย์เดิมไม่เปลี่ยน</p>
         </div>
       </div>
       <div class="settings-grid">
@@ -1987,8 +1980,7 @@
             <label class="btn ghost" for="backupImport"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> Import .json</label>
             <input id="backupImport" type="file" accept="application/json,.json" class="hidden">
           </div>
-          <p class="hint">สำรอง presets, API keys, ค่าต่อโมเดล, idle และ benchmark เป็นไฟล์ .json</p>
-          <p class="hint">ไฟล์สำรองมี API key hash อยู่ — เก็บไว้ในเครื่องที่เชื่อถือได้เท่านั้น</p>
+          <p class="hint">ไฟล์ .json มี API key hash เก็บไว้ในเครื่องที่ไว้ใจได้เท่านั้น</p>
         </div>
         <div>
           <h3>ไฟล์ config (.zip)</h3>
@@ -1997,8 +1989,7 @@
             <label class="btn ghost" for="configBackupImport"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> Restore config .zip</label>
             <input id="configBackupImport" type="file" accept="application/zip,.zip" class="hidden">
           </div>
-          <p class="hint">รวม presets, ชื่อ API key, per-model configs, idle/benchmarks และ gateway switches เป็น .zip เดียว (ไม่มี token/hash)</p>
-          <p class="hint">Restore เขียนทับ presets/model settings/benchmarks — คีย์และ token เดิมไม่เปลี่ยน</p>
+          <p class="hint">กู้คืนจะเขียนทับ preset และค่าโมเดล แต่คีย์กับ token ไม่เปลี่ยน</p>
         </div>
       </div>
     </div>
@@ -2009,7 +2000,6 @@
       <div class="panel-head wrap">
         <div>
           <h2>Power — Reboot / Shutdown</h2>
-          <p class="muted small">ปิด/รีบูตอย่างปลอดภัย — พิมพ์คำยืนยัน ติ๊กยืนยัน แล้วยืนยันในหน้าต่างอีกครั้ง • ต้องมี sudoers จาก installer</p>
         </div>
       </div>
       <div class="row2">
@@ -2050,8 +2040,8 @@
     <div class="panel danger-panel" id="deleteAiPanel">
       <div class="panel-head wrap">
         <div>
-          <h2>ลบ AI ออกจากเครื่อง (Delete AI) <span id="deleteAiBadge" class="badge down">อันตราย</span></h2>
-          <p class="muted small">ถอนการติดตั้ง llama-swap / dashboard / บริการเสริมตามตัวเลือก ต้องยืนยันด้วยข้อความ DELETE AI</p>
+          <h2>ลบ AI ออกจากเครื่อง <span id="deleteAiBadge" class="badge down">อันตราย</span></h2>
+          <p class="muted small">ถอน llama-swap, แดชบอร์ด และส่วนเสริมตามที่เลือก (พิมพ์ DELETE AI เพื่อยืนยัน)</p>
         </div>
         <div class="toolbar">
           <button id="deleteAiRefresh" class="btn ghost small" type="button">โหลดแผน</button>
@@ -2059,17 +2049,17 @@
       </div>
       <div class="stats-grid delete-ai-stats">
         <div class="stat"><span>Repo</span><b id="deleteAiRepo" class="mono">—</b></div>
-        <div class="stat"><span>State</span><b id="deleteAiState" class="mono">—</b></div>
+        <div class="stat"><span>สถานะ</span><b id="deleteAiState" class="mono">—</b></div>
         <div class="stat"><span>Uninstall script</span><b id="deleteAiScript" class="mono">—</b></div>
         <div class="stat"><span>สถานะ script</span><b id="deleteAiScriptState" class="mono">—</b></div>
       </div>
       <div class="preview-grid">
         <div class="preview-section">
-          <h3>จะลบ / Removes</h3>
+          <h3>จะถูกลบ</h3>
           <div id="deleteAiRemoves"><p class="muted small">—</p></div>
         </div>
         <div class="preview-section">
-          <h3>เก็บไว้ / Keeps</h3>
+          <h3>จะเก็บไว้</h3>
           <div id="deleteAiKeeps"><p class="muted small">—</p></div>
         </div>
       </div>
@@ -2084,7 +2074,7 @@
         <span>คำสั่งรันด้วยมือ (ถ้าไม่มี sudoers / script)</span>
         <div class="copyrow">
           <code id="deleteAiManualCmd" class="code">—</code>
-          <button id="deleteAiCopyCmd" class="btn ghost small" type="button">Copy</button>
+          <button id="deleteAiCopyCmd" class="btn ghost small" type="button">คัดลอก</button>
         </div>
       </label>
       <div class="quick">
@@ -2108,7 +2098,7 @@
   <div class="modal-card modal-card-sm">
     <div class="modal-head">
       <div>
-        <h2>Load model <span class="muted small">· llama-swap</span></h2>
+        <h2>โหลดโมเดล <span class="muted small">· llama-swap</span></h2>
         <p id="loadModelName" class="muted"></p>
       </div>
       <button id="loadClose" class="btn ghost small icon-btn" type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
@@ -2223,7 +2213,7 @@
       <div class="vram-estimate" id="vramEstimateBox">
         <div class="vram-estimate-head">
           <div>
-            <span>ประมาณการ VRAM (ตาม context/การโหลดที่เลือก)</span>
+            <span>VRAM ที่คาดว่าจะใช้</span>
             <b id="vramEstimateText" class="mono">—</b>
           </div>
           <button id="vramEstimateBtn" class="btn ghost small" type="button">คำนวณ</button>
@@ -2237,13 +2227,13 @@
         <div class="vram-estimate-sep"></div>
         <div class="vram-estimate-head">
           <div>
-            <span>ประมาณการ System RAM (Estimated RAM)</span>
+            <span>RAM ที่คาดว่าจะใช้</span>
             <b id="ramEstimateText" class="mono">—</b>
           </div>
         </div>
         <div class="bar big-bar ram-bar"><i id="ramEstimateBar" style="width:0%"></i></div>
         <div class="vram-estimate-foot">
-          <span id="ramEstimateHint" class="muted small">รวมน้ำหนักที่ offload ไป CPU + KV cache</span>
+          <span id="ramEstimateHint" class="muted small">ส่วนที่ย้ายไป CPU + KV cache</span>
           <span class="mono small" id="ramEstimatePct">—</span>
         </div>
         <div id="ramEstimateSpec" class="estimate-spec mono"></div>
@@ -2258,8 +2248,8 @@
         <button id="loadResetDefaults" class="btn ghost small" type="button">↺ คืนค่าโหลดเริ่มต้น</button>
       </div>
       <div class="modal-actions">
-        <button id="loadCancel" class="btn ghost" type="button">Cancel</button>
-        <button id="loadSubmit" class="btn" type="submit">Load now</button>
+        <button id="loadCancel" class="btn ghost" type="button">ยกเลิก</button>
+        <button id="loadSubmit" class="btn" type="submit">โหลดเลย</button>
       </div>
       <pre id="loadResult" class="logbox small hidden"></pre>
     </form>
@@ -2442,7 +2432,7 @@
       <div class="vram-estimate" id="msVramEstimateBox">
         <div class="vram-estimate-head">
           <div>
-            <span>ประมาณการ VRAM (ตามค่าที่แก้)</span>
+            <span>VRAM ที่คาดว่าจะใช้</span>
             <b id="msVramEstimateText" class="mono">—</b>
           </div>
           <button id="msVramEstimateBtn" class="btn ghost small" type="button">คำนวณ</button>
@@ -2456,13 +2446,13 @@
         <div class="vram-estimate-sep"></div>
         <div class="vram-estimate-head">
           <div>
-            <span>ประมาณการ System RAM (Estimated RAM)</span>
+            <span>RAM ที่คาดว่าจะใช้</span>
             <b id="msRamEstimateText" class="mono">—</b>
           </div>
         </div>
         <div class="bar big-bar ram-bar"><i id="msRamEstimateBar" style="width:0%"></i></div>
         <div class="vram-estimate-foot">
-          <span id="msRamEstimateHint" class="muted small">รวมน้ำหนักที่ offload ไป CPU + KV cache</span>
+          <span id="msRamEstimateHint" class="muted small">ส่วนที่ย้ายไป CPU + KV cache</span>
           <span class="mono small" id="msRamEstimatePct">—</span>
         </div>
         <div id="msRamEstimateSpec" class="estimate-spec mono"></div>
@@ -2471,7 +2461,7 @@
       </div>
 
       <hr class="sep">
-      <h3>การตั้งค่าการ predict / แชท (มีผลกับแชทในแดชบอร์ด)</h3>
+      <h3>การตอบในแชท (เฉพาะแดชบอร์ด)</h3>
       <div class="row2">
         <label class="field">
           <span>โหมด Thinking</span>
@@ -2566,7 +2556,7 @@
       </label>
 
       <details class="adv">
-        <summary>Operation fields อื่น ๆ / ค่าเฉพาะโมเดล (JSON)</summary>
+        <summary>ค่าอื่น ๆ เฉพาะโมเดล (JSON)</summary>
         <textarea id="msRawOperation" class="input mono" rows="8" spellcheck="false"></textarea>
       </details>
 
@@ -2579,11 +2569,11 @@
         <button id="msOpenLoad" class="btn ghost small" type="button">เปิดหน้า Load</button>
         <button id="msReload" class="btn ghost small" type="button">โหลดใหม่</button>
         <button id="msResetLoad" class="btn ghost small" type="button">↺ คืนค่าโหลดเริ่มต้น</button>
-        <button id="msResetOperation" class="btn ghost small" type="button">ล้าง operation ทั้งหมด</button>
+        <button id="msResetOperation" class="btn ghost small" type="button">ล้างค่าการตอบ</button>
       </div>
 
       <div class="modal-actions">
-        <button id="msCancel" class="btn ghost" type="button">Cancel</button>
+        <button id="msCancel" class="btn ghost" type="button">ยกเลิก</button>
         <button id="msSave" class="btn" type="submit">บันทึก</button>
       </div>
       <pre id="msResult" class="logbox small hidden"></pre>
@@ -2664,13 +2654,13 @@
         <textarea id="presetSystem" class="input" rows="3" placeholder="optional"></textarea>
       </label>
       <div class="adv-checks">
-        <label class="check"><input id="presetUnload" type="checkbox"> เป็นปุ่มคืน VRAM (unload all)</label>
-        <label class="check"><input id="presetKeepEmbedding" type="checkbox"> โหลด Embedding คู่ด้วย</label>
+        <label class="check"><input id="presetUnload" type="checkbox"> ใช้เป็นปุ่มคืน VRAM</label>
+        <label class="check"><input id="presetKeepEmbedding" type="checkbox"> โหลดโมเดล Embedding ด้วย</label>
       </div>
       <div class="modal-actions">
         <button id="presetReset" class="btn ghost small" type="button">คืนค่าเริ่มต้น</button>
         <span class="grow"></span>
-        <button id="presetCancel" class="btn ghost" type="button">Cancel</button>
+        <button id="presetCancel" class="btn ghost" type="button">ยกเลิก</button>
         <button id="presetSave" class="btn" type="submit">บันทึก preset</button>
       </div>
     </form>
@@ -2727,7 +2717,7 @@
     <p id="keyImportError" class="hint warn-text hidden"></p>
     <div class="confirm-actions">
       <button id="keyImportCancel" class="btn ghost" type="button">ยกเลิก</button>
-      <button id="keyImportSubmit" class="btn" type="button">Import keys</button>
+      <button id="keyImportSubmit" class="btn" type="button">นำเข้าคีย์</button>
     </div>
   </div>
 </div>
@@ -2754,7 +2744,7 @@
 <!-- generic confirmation modal (returns a promise) -->
 <div id="confirmModal" class="confirm-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmText">
   <div class="confirm-card" role="document">
-    <h2 id="confirmTitle">Confirm</h2>
+    <h2 id="confirmTitle">ยืนยัน</h2>
     <p id="confirmText"></p>
     <div id="confirmDetail" class="confirm-detail hidden"></div>
     <div id="confirmPhraseBox" class="confirm-phrase hidden">
@@ -2762,8 +2752,8 @@
       <input id="confirmPhraseInput" class="input mono" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false">
     </div>
     <div class="confirm-actions">
-      <button id="confirmCancel" class="btn ghost" type="button">Cancel</button>
-      <button id="confirmOk" class="btn danger" type="button">Confirm</button>
+      <button id="confirmCancel" class="btn ghost" type="button">ยกเลิก</button>
+      <button id="confirmOk" class="btn danger" type="button">ยืนยัน</button>
     </div>
   </div>
 </div>
@@ -2778,7 +2768,7 @@
       <input id="sudoPwInput" class="input" type="password" autocomplete="off" spellcheck="false">
     </div>
     <div class="confirm-actions">
-      <button id="sudoPwCancel" class="btn ghost" type="button">Cancel</button>
+      <button id="sudoPwCancel" class="btn ghost" type="button">ยกเลิก</button>
       <button id="sudoPwRun" class="btn danger" type="button">Run</button>
     </div>
   </div>

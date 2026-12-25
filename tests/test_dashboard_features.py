@@ -2691,8 +2691,7 @@ class FrontendCompanionUiTests(unittest.TestCase):
             ".orphan-pair-select",
         ):
             self.assertIn(marker, css)
-        self.assertIn("Missing / Orphan Companions", html)
-        self.assertIn("Draft/Vision/PLE/MTP", html)
+        self.assertIn("ไฟล์เสริมที่ยังไม่จับคู่", html)
         self.assertIn("def delete_auxiliary_file", server_src)
         self.assertIn('"/api/models/delete-part"', server_src)
         self.assertIn("AUX_VRAM_OVERHEAD_GIB = 0.6", server_src)
@@ -2707,7 +2706,6 @@ class FrontendCompanionUiTests(unittest.TestCase):
         i18n = (ROOT / "dashboard" / "static" / "i18n.js").read_text()
         server_src = (ROOT / "dashboard" / "server.py").read_text()
         scan_src = (ROOT / "llama-swap-scan.py").read_text()
-        self.assertIn("Draft (dspark-/draft-/eagle-/mtp-/dflash-)", html)
         self.assertIn(
             "Companion files are hidden from the main model list — Draft (dspark-/draft-/eagle-/mtp-/dflash-)",
             i18n,
@@ -4195,14 +4193,11 @@ printf '__A__=%s\n' "$a"
         ):
             self.assertIn(marker, core_src)
 
-        hint = (
-            "ถ้าอัปเดตผ่าน Web Terminal ให้รัน ./install.sh ใน tmux หรือ systemd-run "
-            "และระบบจะเลื่อน restart Dashboard ไปเป็นขั้นตอนสุดท้าย; "
-            "ระบบจะปฏิเสธการอัปเดตถ้ามี /var/lib/pacman/db.lck"
-        )
+        hint = "อัปเดตผ่าน Web Terminal ให้รันใน tmux หรือ systemd-run · อัปเดตไม่ได้ขณะมี /var/lib/pacman/db.lck"
         self.assertIn(hint, index)
         self.assertIn(hint, i18n)
         self.assertIn("tmux or systemd-run", i18n)
+        self.assertIn("/var/lib/pacman/db.lck exists", i18n)
 
 class CloudflareAndMcpTests(unittest.TestCase):
     def test_cloudflare_component_registration_and_flags(self):
