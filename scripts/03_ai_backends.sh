@@ -745,6 +745,13 @@ ensure_cloudflare_ready() {
     chmod 600 /etc/cloudflared/token
     ok "Cloudflare tunnel token written: /etc/cloudflared/token (0600)"
   fi
+  local cf_bin="${CLOUDFLARED_BIN:-}"
+  if [ -z "$cf_bin" ] || [ ! -x "$cf_bin" ]; then
+    cf_bin="$(command -v cloudflared 2>/dev/null || true)"
+  fi
+  if [ -n "$cf_bin" ] && [ -x "$cf_bin" ]; then
+    cloudflared_ensure_unit "$cf_bin" /etc/cloudflared/token
+  fi
   if svc_exists cloudflared.service; then
     if [ -n "$token" ] || [ -s /etc/cloudflared/token ] || [ -s /etc/cloudflared/config.yml ]; then
       run systemctl enable cloudflared.service >/dev/null 2>&1 || true

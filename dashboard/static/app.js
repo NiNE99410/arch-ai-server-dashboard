@@ -83,7 +83,7 @@
     systemOps: { busy: false, data: null, restarting: false },
     resetAi: { challenge: null, preview: null, busy: false, timer: null },
     deleteAi: { plan: null, busy: false },
-    components: { loaded: false, busy: false, data: null, error: null, job: null, poll: null, updates: null, updatesBusy: false, updatesError: null, updatesCheckedAt: 0 },
+    components: { loaded: false, busy: false, data: null, error: null, job: null, poll: null, updates: null, updatesBusy: false, updatesError: null, updatesCheckedAt: 0, cloudflareTokenBusy: false, cloudflareTokenVisible: false },
     tailscale: { loaded: false, busy: false, data: null, error: null, action: "" },
     mcp: { loaded: false, busy: false, saving: false, data: null, error: null, showToken: false },
     strataFlow: { data: null, busy: false, error: null, loadedAt: 0 },
@@ -9254,6 +9254,22 @@
         delBtn.disabled = busy;
       }
     }
+    const cfBusy = !!state.components.cloudflareTokenBusy;
+    const cfInput = $("cloudflareTokenInput");
+    if (cfInput) {
+      cfInput.type = state.components.cloudflareTokenVisible ? "text" : "password";
+      cfInput.disabled = cfBusy;
+    }
+    const cfToggle = $("cloudflareTokenToggleBtn");
+    if (cfToggle) {
+      cfToggle.disabled = cfBusy;
+      cfToggle.textContent = state.components.cloudflareTokenVisible ? "ซ่อน" : "แสดง";
+    }
+    const cfSave = $("cloudflareTokenSaveBtn");
+    if (cfSave) {
+      cfSave.disabled = cfBusy;
+      cfSave.textContent = cfBusy ? "กำลังบันทึก…" : "บันทึก token";
+    }
     setBadge($("componentsStatusBadge"), `${installedCount}/${COMPONENT_IDS.length} ติดตั้งแล้ว`, installedCount === COMPONENT_IDS.length ? "up" : "warn");
     const checkBtn = $("componentsCheckUpdatesBtn");
     if (checkBtn) {
@@ -9884,6 +9900,34 @@
       toast(`เริ่มลบ ${label}${dry ? " (dry-run)" : ""}…`);
     } catch (e) {
       toast(`เริ่มลบไม่สำเร็จ: ${e.message}`, true);
+    }
+  }
+
+  async function saveCloudflareToken() {
+    if (state.components.cloudflareTokenBusy) return;
+    const input = $("cloudflareTokenInput");
+    const token = (input ? input.value : "").trim();
+    if (!token) {
+      toast("กรุณาวาง Cloudflare tunnel token", true);
+      return;
+    }
+    state.components.cloudflareTokenBusy = true;
+    renderComponentsPanel();
+    try {
+      const res = await componentApiWithSudo("/api/components/cloudflare/token", { token });
+      if (!res) return;
+      if (input) input.value = "";
+      if (res.component) {
+        state.components.data = { ...(state.components.data || {}), cloudflare: res.component };
+      }
+      toast(res.message || "บันทึก Cloudflare tunnel token แล้ว");
+      await loadComponents(true);
+    } catch (e) {
+      toast(`บันทึก Cloudflare tunnel token ไม่สำเร็จ: ${e.message}`, true);
+      await loadComponents(true);
+    } finally {
+      state.components.cloudflareTokenBusy = false;
+      renderComponentsPanel();
     }
   }
 
@@ -12573,6 +12617,16 @@
       const comps = Object.values(res.components || {});
       const avail = comps.filter((c) => c && c.update_available).length;
       toast(avail ? `พบอัปเดต ${avail} รายการ` : "ทุกคอมโพเนนต์เป็นเวอร์ชันล่าสุดแล้ว", false);
+    });
+    $("cloudflareTokenForm")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      saveCloudflareToken();
+    });
+    $("cloudflareTokenToggleBtn")?.addEventListener("click", () => {
+      state.components.cloudflareTokenVisible = !state.components.cloudflareTokenVisible;
+      renderComponentsPanel();
+      const input = $("cloudflareTokenInput");
+      if (input) input.focus();
     });
     $("componentsGrid")?.addEventListener("click", (e) => {
       const delBtn = e.target.closest("[data-component-delete]");

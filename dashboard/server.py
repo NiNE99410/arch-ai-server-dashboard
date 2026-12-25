@@ -31,6 +31,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import tempfile
 import termios
 import threading
 import time
@@ -14874,6 +14875,137 @@ def _component_cloudflare():
     }
 
 
+def _redact_cloudflare_token(text: str, token: str) -> str:
+    """Keep the tunnel token out of API responses, logs and job output."""
+    out = str(text or "")
+    if token:
+        out = out.replace(token, "***")
+    return out
+
+
+def cloudflare_token_update(body):
+    """Validate + save the Cloudflare Tunnel token via the root helper.
+
+    The token travels through a 0600 temp file (never argv/env), then the
+    helper writes /etc/cloudflared/token (0600), creates cloudflared.service
+    if missing and restarts the service. Returns (http_status, payload).
+    """
+    if not isinstance(body, dict):
+        return 400, {"ok": False, "error": "invalid JSON body"}
+    token = body.get("token")
+    if not isinstance(token, str):
+        return 400, {"ok": False, "error": "token must be a string"}
+    token = token.strip()
+    if len(token) < 16:
+        return 400, {
+            "ok": False,
+            "error": "Cloudflare tunnel token สั้นเกินไปหรือว่าง",
+        }
+    if len(token) > 4096:
+        return 400, {"ok": False, "error": "Cloudflare tunnel token ยาวเกินไป"}
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in token):
+        return 400, {
+            "ok": False,
+            "error": "Cloudflare tunnel token ต้องไม่มีช่องว่างหรืออักขระควบคุม",
+        }
+    helper = os.path.join(INSTALL_ROOT, "scripts", "set-cloudflare-token.sh")
+    if not os.path.isfile(helper):
+        return 500, {"ok": False, "error": f"ไม่พบสคริปต์: {helper}"}
+
+    token_path = ""
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        fd, token_path = tempfile.mkstemp(prefix=".cloudflare-token-", dir=STATE_DIR)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(token + "\n")
+
+        base_argv = ["bash", helper, token_path, CLOUDFLARE_TOKEN_FILE]
+        sudo_stdin = None
+        if os.geteuid() == 0:
+            argv = base_argv
+        else:
+            sudo_password = (
+                body.get("sudo_password")
+                if isinstance(body.get("sudo_password"), str)
+                and body.get("sudo_password")
+                else None
+            )
+            sudo_rc, _sudo_out = _cmd_out(["sudo", "-n", "true"], timeout=3)
+            if sudo_rc == 0:
+                argv = ["sudo", "-n"] + base_argv
+            elif sudo_password:
+                argv = ["sudo", "-S", "-p", ""] + base_argv
+                sudo_stdin = sudo_password
+                sudo_password = None
+            else:
+                return 403, {
+                    "ok": False,
+                    "error": (
+                        "ต้องสิทธิ์ root สำหรับบันทึก Cloudflare tunnel token — "
+                        "กรุณากรอกรหัส sudo"
+                    ),
+                    "needs_sudo_password": True,
+                }
+
+        kwargs = {"capture_output": True, "text": True, "timeout": 45}
+        if sudo_stdin is not None:
+            kwargs["input"] = sudo_stdin + "\n"
+        else:
+            kwargs["stdin"] = subprocess.DEVNULL
+        try:
+            proc = subprocess.run(argv, **kwargs)
+        except subprocess.TimeoutExpired:
+            log_event("system", "Cloudflare tunnel token update timed out", "ERROR")
+            return 500, {
+                "ok": False,
+                "error": "บันทึก Cloudflare tunnel token ไม่สำเร็จ: หมดเวลารอ",
+            }
+        except Exception as e:
+            log_event("system", "Cloudflare tunnel token update failed", "ERROR")
+            return 500, {
+                "ok": False,
+                "error": _redact_cloudflare_token(
+                    f"บันทึก Cloudflare tunnel token ไม่สำเร็จ: {e}", token
+                )[:300],
+            }
+        raw = ((proc.stdout or "") + (proc.stderr or "")).strip()
+        out = _redact_cloudflare_token(raw, token)[-2000:]
+        try:
+            info = (
+                components_status(refresh=True)["components"].get("cloudflare") or {}
+            )
+        except Exception:
+            info = {}
+        if proc.returncode != 0:
+            log_event(
+                "system",
+                f"Cloudflare tunnel token update failed rc={proc.returncode}",
+                "WARNING",
+            )
+            return 500, {
+                "ok": False,
+                "error": "บันทึก Cloudflare tunnel token แล้วแต่เริ่ม cloudflared.service ไม่สำเร็จ"
+                if "token saved" in raw
+                else "บันทึก Cloudflare tunnel token ไม่สำเร็จ",
+                "output": out,
+                "component": info,
+            }
+        log_event("system", "Cloudflare tunnel token updated")
+        return 200, {
+            "ok": True,
+            "message": "บันทึก Cloudflare tunnel token แล้ว",
+            "output": out,
+            "component": info,
+        }
+    finally:
+        if token_path:
+            try:
+                os.unlink(token_path)
+            except OSError:
+                pass
+
+
 def system_settings():
     def run(args, timeout=10):
         try:
@@ -20350,6 +20482,9 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_service_restart_named("open-webui", action="restart")
         elif path == "/api/service/start-openwebui":
             self.handle_service_restart_named("open-webui", action="start")
+        elif path == "/api/components/cloudflare/token":
+            code, payload = cloudflare_token_update(body)
+            self.send_json(code, payload)
         elif path == "/api/components/install":
             component = str(body.get("component") or "").strip().lower()
             if body.get("confirm") is not True:

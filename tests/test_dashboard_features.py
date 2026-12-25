@@ -4671,6 +4671,214 @@ class CloudflareAndMcpTests(unittest.TestCase):
         ):
             self.assertIn(marker, i18n)
 
+    def test_cloudflare_token_web_ui_and_helper_markers(self):
+        server_src = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")
+        index = (ROOT / "dashboard" / "static" / "index.html").read_text(encoding="utf-8")
+        app = (ROOT / "dashboard" / "static" / "app.js").read_text(encoding="utf-8")
+        i18n = (ROOT / "dashboard" / "static" / "i18n.js").read_text(encoding="utf-8")
+        helper = (ROOT / "scripts" / "set-cloudflare-token.sh").read_text(encoding="utf-8")
+        lib = (ROOT / "scripts" / "lib.sh").read_text(encoding="utf-8")
+        stage03 = (ROOT / "scripts" / "03_ai_backends.sh").read_text(encoding="utf-8")
+
+        for marker in (
+            'elif path == "/api/components/cloudflare/token":',
+            "def cloudflare_token_update",
+            "def _redact_cloudflare_token",
+            '"set-cloudflare-token.sh"',
+            '"needs_sudo_password": True',
+        ):
+            self.assertIn(marker, server_src)
+        for marker in (
+            'id="cloudflareTokenForm"',
+            'id="cloudflareTokenInput"',
+            'id="cloudflareTokenToggleBtn"',
+            'id="cloudflareTokenSaveBtn"',
+            'placeholder="วาง tunnel token"',
+            'id="cloudflareTokenHint"',
+        ):
+            self.assertIn(marker, index)
+        for marker in (
+            "async function saveCloudflareToken",
+            '"/api/components/cloudflare/token"',
+            "cloudflareTokenBusy",
+            "cloudflareTokenVisible",
+            "saveCloudflareToken()",
+        ):
+            self.assertIn(marker, app)
+        for marker in (
+            '"วาง tunnel token": "Paste tunnel token"',
+            '"บันทึก token": "Save token"',
+            '"บันทึก Cloudflare tunnel token แล้ว": "Cloudflare tunnel token saved"',
+            '"กรุณาวาง Cloudflare tunnel token": "Paste a Cloudflare tunnel token first"',
+            '"ระบบจะเขียน /etc/cloudflared/token (0600) และ restart cloudflared.service":',
+        ):
+            self.assertIn(marker, i18n)
+        for marker in (
+            "cloudflared_ensure_unit",
+            "cloudflared_ensure_unit() {",
+            "--token-file",
+            "ExecStart=$bin --no-autoupdate tunnel run --token-file $token_file",
+        ):
+            self.assertIn(marker, lib)
+        for marker in (
+            "require_root",
+            "token input file is missing",
+            "chmod 600",
+            "mv -f \"$tmp_token\" \"$TOKEN_FILE\"",
+            "cloudflared_ensure_unit \"$BIN\" \"$TOKEN_FILE\"",
+            "systemctl restart cloudflared.service",
+            "systemctl is-active --quiet cloudflared.service",
+        ):
+            self.assertIn(marker, helper)
+        self.assertIn('cloudflared_ensure_unit "$cf_bin" /etc/cloudflared/token', stage03)
+
+    def test_cloudflare_token_update_validation(self):
+        bad_bodies = (
+            None,
+            [],
+            {},
+            {"token": 123},
+            {"token": None},
+            {"token": "   "},
+            {"token": "short"},
+            {"token": "a" * 4097},
+            {"token": "valid-token-1234567890 with space"},
+            {"token": "valid-token-1234567890\nsecond"},
+        )
+        with mock.patch.object(SERVER.subprocess, "run") as run_mock:
+            for body in bad_bodies:
+                code, payload = SERVER.cloudflare_token_update(body)
+                self.assertEqual(code, 400, body)
+                self.assertFalse(payload["ok"])
+        run_mock.assert_not_called()
+
+    def test_cloudflare_token_update_root_save_and_redaction(self):
+        token = "eyJhIjoiZXhhbXBsZS10dW5uZWwiLCJzIjoiMTIzNDU2Nzg5MCJ9"
+        fake_info = {
+            "installed": True,
+            "running": True,
+            "version": "2026.12.2",
+            "token_configured": True,
+            "service_active": True,
+        }
+        seen = {}
+        logged = []
+        status_calls = []
+
+        def fake_status(refresh=False):
+            status_calls.append(refresh)
+            return {"components": {"cloudflare": fake_info}}
+
+        def fake_run(argv, **kwargs):
+            seen["argv"] = list(argv)
+            seen["kwargs"] = dict(kwargs)
+            helper_idx = argv.index("bash")
+            src = Path(argv[helper_idx + 2])
+            seen["token_file_arg"] = argv[helper_idx + 3]
+            seen["content"] = src.read_text(encoding="utf-8")
+            seen["mode"] = src.stat().st_mode & 0o777
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                stdout=(
+                    "Cloudflare tunnel token saved: /etc/cloudflared/token (0600)\n"
+                    f"debug echo {token}\ncloudflared.service is active\n"
+                ),
+                stderr="",
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "scripts").mkdir()
+            (tmp / "scripts" / "set-cloudflare-token.sh").write_text(
+                "#!/usr/bin/env bash\n", encoding="utf-8"
+            )
+            state_dir = tmp / "state"
+            with mock.patch.object(SERVER, "STATE_DIR", str(state_dir)), \
+                 mock.patch.object(SERVER, "INSTALL_ROOT", str(tmp)), \
+                 mock.patch.object(SERVER, "CLOUDFLARE_TOKEN_FILE", "/etc/cloudflared/token"), \
+                 mock.patch.object(SERVER, "components_status", side_effect=fake_status), \
+                 mock.patch.object(
+                     SERVER, "log_event", lambda *a, **k: logged.append((a, k))
+                 ), \
+                 mock.patch.object(SERVER.os, "geteuid", return_value=0), \
+                 mock.patch.object(SERVER.subprocess, "run", side_effect=fake_run):
+                code, payload = SERVER.cloudflare_token_update({"token": f"  {token}  "})
+
+            self.assertEqual(code, 200)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["component"], fake_info)
+            self.assertEqual(status_calls, [True])
+            self.assertEqual(seen["content"], token + "\n")
+            self.assertEqual(seen["mode"], 0o600)
+            self.assertEqual(seen["token_file_arg"], "/etc/cloudflared/token")
+            self.assertEqual(seen["argv"][:3], ["bash", str(tmp / "scripts" / "set-cloudflare-token.sh"), seen["argv"][2]])
+            self.assertNotIn(token, " ".join(seen["argv"]))
+            self.assertEqual(seen["kwargs"].get("stdin"), subprocess.DEVNULL)
+            self.assertIn("token saved", payload["output"])
+            self.assertNotIn(token, json.dumps(payload))
+            self.assertNotIn(token, json.dumps(logged))
+            self.assertEqual(len(list(state_dir.glob(".cloudflare-token-*"))), 0)
+
+    def test_cloudflare_token_update_sudo_flow(self):
+        token = "eyJhIjoiZXhhbXBsZS10dW5uZWwifQ1234567890"
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "scripts").mkdir()
+            (tmp / "scripts" / "set-cloudflare-token.sh").write_text(
+                "#!/usr/bin/env bash\n", encoding="utf-8"
+            )
+            seen = []
+
+            def fake_run(argv, **kwargs):
+                seen.append((list(argv), dict(kwargs)))
+                return subprocess.CompletedProcess(argv, 0, stdout="ok", stderr="")
+
+            with mock.patch.object(SERVER, "STATE_DIR", str(tmp / "state")), \
+                 mock.patch.object(SERVER, "INSTALL_ROOT", str(tmp)), \
+                 mock.patch.object(SERVER, "CLOUDFLARE_TOKEN_FILE", "/etc/cloudflared/token"), \
+                 mock.patch.object(
+                     SERVER,
+                     "components_status",
+                     return_value={"components": {"cloudflare": {"installed": True}}},
+                 ), \
+                 mock.patch.object(SERVER, "log_event", lambda *a, **k: None), \
+                 mock.patch.object(SERVER.os, "geteuid", return_value=1000), \
+                 mock.patch.object(SERVER, "_cmd_out", return_value=(1, "")), \
+                 mock.patch.object(SERVER.subprocess, "run", side_effect=fake_run):
+                code, payload = SERVER.cloudflare_token_update({"token": token})
+                self.assertEqual(code, 403)
+                self.assertTrue(payload["needs_sudo_password"])
+                self.assertEqual(seen, [])
+
+                code, payload = SERVER.cloudflare_token_update(
+                    {"token": token, "sudo_password": "pw-123"}
+                )
+                self.assertEqual(code, 200)
+                argv, kwargs = seen[-1]
+                self.assertEqual(argv[:5], ["sudo", "-S", "-p", "", "bash"])
+                self.assertEqual(kwargs.get("input"), "pw-123\n")
+                self.assertNotIn("pw-123", argv)
+                self.assertNotIn(token, argv)
+
+            with mock.patch.object(SERVER, "STATE_DIR", str(tmp / "state")), \
+                 mock.patch.object(SERVER, "INSTALL_ROOT", str(tmp)), \
+                 mock.patch.object(SERVER, "CLOUDFLARE_TOKEN_FILE", "/etc/cloudflared/token"), \
+                 mock.patch.object(
+                     SERVER,
+                     "components_status",
+                     return_value={"components": {"cloudflare": {"installed": True}}},
+                 ), \
+                 mock.patch.object(SERVER, "log_event", lambda *a, **k: None), \
+                 mock.patch.object(SERVER.os, "geteuid", return_value=1000), \
+                 mock.patch.object(SERVER, "_cmd_out", return_value=(0, "")), \
+                 mock.patch.object(SERVER.subprocess, "run", side_effect=fake_run):
+                code, payload = SERVER.cloudflare_token_update({"token": token})
+                self.assertEqual(code, 200)
+                argv, kwargs = seen[-1]
+                self.assertEqual(argv[:4], ["sudo", "-n", "bash", str(tmp / "scripts" / "set-cloudflare-token.sh")])
+                self.assertNotIn("input", kwargs)
+
     def test_mcp_status_payload_and_config_persistence(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)

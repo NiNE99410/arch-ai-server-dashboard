@@ -671,6 +671,48 @@ enable_now() {
   fi
 }
 
+# Arch's cloudflared package ships no systemd unit, so the Dashboard/installer
+# creates this one when missing. It runs a token tunnel from TOKEN_FILE so the
+# token can be updated from the web UI without editing the unit.
+cloudflared_ensure_unit() {
+  local bin="${1:-}" token_file="${2:-/etc/cloudflared/token}"
+  local unit="${CLOUDFLARE_UNIT_FILE:-/etc/systemd/system/cloudflared.service}"
+  if [ -z "$bin" ] || [ ! -x "$bin" ]; then
+    warn "cloudflared binary not found — cannot create systemd unit"
+    return 1
+  fi
+  if [ ! -e "$unit" ]; then
+    if is_dry; then
+      info "[dry-run] would write $unit (ExecStart=$bin --no-autoupdate tunnel run --token-file $token_file)"
+      return 0
+    fi
+    cat > "$unit" <<EOF
+[Unit]
+Description=Cloudflare Tunnel (cloudflared)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=$bin --no-autoupdate tunnel run --token-file $token_file
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    chmod 644 "$unit"
+    ok "created systemd unit: $unit"
+  fi
+  if is_dry; then
+    info "[dry-run] would systemctl daemon-reload"
+    return 0
+  fi
+  systemctl daemon-reload >/dev/null 2>&1 || true
+}
+
 # Make TARGET_USER the Tailscale operator so the Dashboard can run
 # tailscale up/down/logout without sudo. Idempotent: safe to run on every
 # install/update, and retries briefly while tailscaled finishes starting.

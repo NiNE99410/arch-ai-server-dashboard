@@ -1282,6 +1282,15 @@
     "ปิด service และลบแพ็กเกจ cloudflared — ไฟล์ตั้งค่า/โทเคนใน /etc/cloudflared จะถูกเก็บไว้":
       "Stops the service and removes the cloudflared package — config/token in /etc/cloudflared are kept",
     "optional — ติดตั้งด้วย --with-cloudflare": "optional — install with --with-cloudflare",
+    "วาง tunnel token": "Paste tunnel token",
+    "บันทึก token": "Save token",
+    "บันทึก Cloudflare tunnel token แล้ว": "Cloudflare tunnel token saved",
+    "บันทึก Cloudflare tunnel token ไม่สำเร็จ": "Could not save Cloudflare tunnel token",
+    "กรุณาวาง Cloudflare tunnel token": "Paste a Cloudflare tunnel token first",
+    "ระบบจะเขียน /etc/cloudflared/token (0600) และ restart cloudflared.service":
+      "Saves /etc/cloudflared/token (0600) and restarts cloudflared.service",
+    "ต้องสิทธิ์ root สำหรับบันทึก Cloudflare tunnel token — กรุณากรอกรหัส sudo":
+      "Root privileges are required to save the Cloudflare tunnel token — enter the sudo password",
 
     /* --- Tailscale tab / optional component --- */
     "กำลังโหลดสถานะ Tailscale…": "Loading Tailscale status…",

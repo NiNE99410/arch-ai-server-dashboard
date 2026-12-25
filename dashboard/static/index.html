@@ -1305,6 +1305,17 @@
               <button id="componentUpdate-cloudflare" class="btn ghost small hidden" data-component-update="cloudflare" type="button">อัปเดต</button>
               <button id="componentDelete-cloudflare" class="btn danger-ghost small hidden" data-component-delete="cloudflare" type="button">ลบ</button>
             </div>
+            <form id="cloudflareTokenForm" class="cloudflare-token-form" autocomplete="off">
+              <label class="field">
+                <span>Cloudflare Tunnel token</span>
+                <div class="copyrow">
+                  <input id="cloudflareTokenInput" class="input mono" type="password" placeholder="วาง tunnel token" autocomplete="off" spellcheck="false">
+                  <button id="cloudflareTokenToggleBtn" class="btn ghost small" type="button">แสดง</button>
+                  <button id="cloudflareTokenSaveBtn" class="btn small" type="submit">บันทึก token</button>
+                </div>
+              </label>
+              <small id="cloudflareTokenHint" class="muted">ระบบจะเขียน /etc/cloudflared/token (0600) และ restart cloudflared.service</small>
+            </form>
           </div>
         </div>
         <div id="componentsJobBox" class="component-job hidden">
