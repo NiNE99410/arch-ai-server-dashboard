@@ -1305,6 +1305,7 @@ def _system_sync_supports_overrides() -> bool:
         ("/usr/local/bin/llama-swap-scan", "read_aux_config"),
         ("/usr/local/bin/llama-swap-scan", "DRAFT_PREFIXES"),
         ("/usr/local/bin/llama-swap-scan", "dflash-"),
+        ("/usr/local/bin/llama-swap-scan", "mtp_builtin"),
         ("/usr/local/bin/llama-swap-scan", "scan_strata_prepared"),
     )
     for path, marker in markers:
@@ -1735,6 +1736,8 @@ def list_llama_models() -> dict:
                     _read_model_aux_config_safe(mid)
                 ),
                 "aux_overhead_gib": reg_m.get("aux_overhead_gib"),
+                "mtp_builtin": bool(reg_m.get("mtp_builtin")),
+                "nextn_predict_layers": reg_m.get("nextn_predict_layers"),
                 "vram_budget_gib": reg_m.get("vram_budget_gib"),
                 "ram_budget_gib": reg_m.get("ram_budget_gib"),
                 "state": "loaded" if loaded else "unloaded",
@@ -3163,7 +3166,7 @@ def _aux_overhead_detail(reg_m: dict | None) -> tuple[float, list[dict]]:
         return 0.0, []
     overhead = 0.0
     items: list[dict] = []
-    for kind in ("draft", "vision"):
+    for kind in ("draft", "mtp", "vision"):
         sel = selected.get(kind)
         if not (isinstance(sel, dict) and sel.get("enabled") and sel.get("path")):
             continue
@@ -3176,8 +3179,9 @@ def _aux_overhead_detail(reg_m: dict | None) -> tuple[float, list[dict]]:
             except OSError:
                 size_gib = 0.0
             if size_gib > 0:
-                if kind == "draft":
-                    # Draft model runs fully on GPU (-ngld 99): weights + KV/buffers.
+                if kind in ("draft", "mtp"):
+                    # Draft/MTP companion runs fully on GPU (-ngld 99):
+                    # weights + KV/buffers.
                     actual = max(0.2, size_gib * 1.06)
                 else:
                     # Vision projector (mmproj) is loaded as-is on GPU.
@@ -3197,7 +3201,7 @@ def _aux_overhead_detail(reg_m: dict | None) -> tuple[float, list[dict]]:
 
 
 def _aux_overhead_gib(reg_m: dict | None) -> float:
-    """Memory overhead of enabled Draft/Vision companions.
+    """Memory overhead of enabled Draft/MTP/Vision companions.
 
     Uses the actual companion file size when it exists, falling back to
     ~0.6 GiB each so unsaved/missing selections still reserve memory.
@@ -4748,7 +4752,7 @@ SHARD_NAME_RE = re.compile(
     re.I,
 )
 AUX_TOKEN_RE = re.compile(r"(?:^|[-_.])(ple|mtp)(?=[-_.]|$)", re.I)
-DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "mtp-", "dflash-")
+DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "dflash-")
 DRAFT_TOKEN_RE = re.compile(r"(?:^|[-_.])(?:dspark|draft|eagle|dflash)(?=[-_.]|$)", re.I)
 VISION_TOKEN_RE = re.compile(
     r"(?:^|[-_.])(?:mmproj|projector|vision|audio)(?=[-_.]|$)", re.I
@@ -6441,6 +6445,7 @@ def _aux_response_fields(model: str, reg_m: dict | None = None) -> dict:
         else {},
         "aux_config": cfg.get("aux") if isinstance(cfg.get("aux"), dict) else {},
         "aux_overhead_gib": entry.get("aux_overhead_gib"),
+        "mtp_builtin": bool(entry.get("mtp_builtin")),
         "vram_budget_gib": entry.get("vram_budget_gib"),
         "ram_budget_gib": entry.get("ram_budget_gib"),
     }

@@ -1968,9 +1968,10 @@
     const sel = (m && m.aux_selected && m.aux_selected[kind]) || null;
     const choices = auxChoicesFor(m, kind);
     const hasConfig = !!(m && m.aux_config && m.aux_config[kind] != null);
-    const present = !!(sel && (sel.path || sel.filename)) || choices.length > 0 || hasConfig;
-    const on = !!(sel && sel.enabled && sel.path);
-    return { sel, choices, present, on };
+    const builtin = !!(kind === "mtp" && m && m.mtp_builtin);
+    const present = !!(sel && (sel.path || sel.filename || sel.builtin || builtin)) || choices.length > 0 || hasConfig || builtin;
+    const on = !!(sel && sel.enabled && (sel.path || (builtin && !sel.path) || sel.builtin));
+    return { sel, choices, present, on, builtin };
   }
 
   async function saveModelAux(m, auxPayload) {
@@ -2004,7 +2005,8 @@
       const sel = selectedMap[kind] || null;
       const selPath = String((sel && sel.path) || "");
       const hasConfig = !!(m && m.aux_config && m.aux_config[kind] != null);
-      if (!choices.length && !selPath && !hasConfig) continue;
+      const mtpBuiltin = !!(kind === "mtp" && m && m.mtp_builtin);
+      if (!choices.length && !selPath && !hasConfig && !mtpBuiltin) continue;
       const row = document.createElement("div");
       row.className = "aux-control";
       row.dataset.kind = kind;
@@ -2021,8 +2023,12 @@
         select.appendChild(o);
       };
       const autoFirst = choices.find((a) => !auxFileLooksOld(a.filename || baseName(a.path))) || choices[0];
-      addOpt("__auto__", `อัตโนมัติ${autoFirst ? ` (${autoFirst.filename || baseName(autoFirst.path)})` : ""}`);
+      const autoLabel = autoFirst
+        ? (autoFirst.filename || baseName(autoFirst.path))
+        : (mtpBuiltin ? "MTP ในตัวโมเดล" : "");
+      addOpt("__auto__", `อัตโนมัติ${autoLabel ? ` (${autoLabel})` : ""}`);
       addOpt("__off__", "ปิด");
+      if (mtpBuiltin) addOpt("__builtin__", "MTP ในตัวโมเดล");
       for (const a of choices) {
         const p = String(a.path || a.link_path || "");
         const suffix = a.orphan ? " · ยังไม่จับคู่" : "";
@@ -2033,7 +2039,10 @@
       }
       let val = "__auto__";
       if (sel && sel.auto === false) {
-        val = sel.enabled ? `file:${selPath}` : "__off__";
+        if (!sel.enabled) val = "__off__";
+        else if (selPath) val = `file:${selPath}`;
+        else if (mtpBuiltin) val = "__builtin__";
+        else val = "__auto__";
       }
       select.value = val;
       if (![...select.options].some((o) => o.value === val)) select.value = "__auto__";
@@ -2061,6 +2070,8 @@
           payload = { [kind]: null };
         } else if (v === "__off__") {
           payload = { [kind]: { path: "", enabled: false } };
+        } else if (v === "__builtin__") {
+          payload = { [kind]: { path: "", enabled: true } };
         } else {
           payload = { [kind]: { path: v.slice(5), enabled: true } };
         }
@@ -2072,7 +2083,8 @@
         if (select.value.startsWith("file:")) path = select.value.slice(5);
         else if (selPath) path = selPath;
         else if (autoFirst) path = String(autoFirst.path || autoFirst.link_path || "");
-        if (checked && !path) {
+        const canUseBuiltin = mtpBuiltin;
+        if (checked && !path && !canUseBuiltin) {
           cb.checked = false;
           cbText.textContent = "OFF";
           toast(`ไม่พบไฟล์ ${auxKindLabel(kind)} สำหรับเปิดใช้`, true);
@@ -2085,7 +2097,7 @@
       row.append(label, toggle, select);
       const applied = appliedMap[kind];
       const warnBits = [];
-      const expectedFlag = kind === "draft" ? "-md" : (kind === "vision" ? "--mmproj" : "");
+      const expectedFlag = kind === "draft" ? "-md" : (kind === "vision" ? "--mmproj" : (kind === "mtp" ? "--spec-type draft-mtp" : ""));
       if (sel && sel.enabled) {
         if (applied && applied.applied === false) {
           if (applied.reason === "flag_unsupported" || (!supportedMap[kind] && !expectedFlag)) {
@@ -2098,11 +2110,20 @@
         } else if (sel.missing) {
           warnBits.push("ไม่พบไฟล์ที่เลือก");
         } else if (expectedFlag && applied && applied.applied) {
-          const flagText = kind === "draft" ? "-md … -ngld 99" : "--mmproj …";
-          const note = document.createElement("span");
-          note.className = "aux-flag-note mono";
-          note.textContent = flagText;
-          row.appendChild(note);
+          let flagText = "";
+          if (kind === "draft") flagText = "-md … -ngld 99";
+          else if (kind === "vision") flagText = "--mmproj …";
+          else if (kind === "mtp") {
+            if (applied.builtin) flagText = "--spec-type draft-mtp";
+            else if (applied.spec_type === "draft-mtp" || applied.spec_type) flagText = "-md … -ngld 99 --spec-type draft-mtp";
+            else flagText = applied.flag ? `${applied.flag} …` : "";
+          }
+          if (flagText) {
+            const note = document.createElement("span");
+            note.className = "aux-flag-note mono";
+            note.textContent = flagText;
+            row.appendChild(note);
+          }
         }
       }
       if (warnBits.length) {

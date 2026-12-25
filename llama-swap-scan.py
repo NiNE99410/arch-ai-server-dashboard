@@ -639,6 +639,7 @@ META_SUFFIXES = (
     ".attention.key_length",
     ".attention.value_length",
     ".rope.dimension_count",
+    ".nextn_predict_layers",
 )
 
 FILE_TYPE_QUANT = {
@@ -847,7 +848,7 @@ def _env_rule_list(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
 # Defaults can be overridden with environment variables or scan CLI flags.
 # Prefixes are matched at the start of a filename; keywords are matched as
 # filename tokens (separated by - _ or .).
-DEFAULT_DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "mtp-", "dflash-")
+DEFAULT_DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "dflash-")
 DEFAULT_DRAFT_KEYWORDS = ("dspark", "draft", "eagle", "dflash")
 DEFAULT_VISION_KEYWORDS = ("mmproj", "projector", "vision", "audio")
 DEFAULT_OLD_MARKERS = ("old", "legacy", "deprecated", "backup")
@@ -1041,13 +1042,14 @@ def aux_kind(filename: str):
 def _strip_aux_markers(stem: str, kind: str | None = None) -> str:
     out = str(stem or "")
     prefix_rules: list[str] = []
-    for pref in list(DRAFT_PREFIXES) + list(VISION_KEYWORDS):
+    for pref in list(DRAFT_PREFIXES) + list(VISION_KEYWORDS) + ["ple-", "mtp-"]:
         p = str(pref or "").strip().lower()
         if not p:
             continue
         if not p.endswith(("-", "_", ".")):
             p += "-"
-        prefix_rules.append(p)
+        if p not in prefix_rules:
+            prefix_rules.append(p)
     for _ in range(4):
         low = out.lower()
         cut = None
@@ -1187,8 +1189,32 @@ def model_family_key(filename: str) -> str:
     return slugify(stem)
 
 
+def _runtime_spec_types_help(text: str) -> list[str]:
+    """Return speculative decoding types advertised by llama-server --help."""
+    if not re.search(r"(?<![\w-])--spec-type(?![\w-])", text):
+        return []
+    out: list[str] = []
+    match = re.search(r"--spec-type\s*\[([^\]]+)\]", text)
+    if match:
+        raw = re.split(r"[|,\s]+", match.group(1))
+        out = [token.strip() for token in raw if token.strip()]
+    if not out:
+        # Help layouts without the bracketed list still mention the type names.
+        out = re.findall(
+            r"(?<![\w-])(none|draft-[a-z0-9-]+|ngram-[a-z0-9-]+)(?![\w-])",
+            text,
+        )
+    return out
+
+
 def detect_aux_flags(runtime: str) -> dict:
-    """Return which companion flags are available for llama-server."""
+    """Return which companion flags are available for llama-server.
+
+    Modern llama.cpp enables MTP through ``--spec-type draft-mtp`` (with an
+    optional detached head loaded via ``-md``) instead of a legacy
+    ``--mtp-*`` companion flag.  Report the modern mechanism when available,
+    while keeping legacy flag detection for older builds/forks.
+    """
     base = {"draft": "-md", "vision": "--mmproj"}
     if not runtime:
         return dict(base)
@@ -1213,7 +1239,13 @@ def detect_aux_flags(runtime: str) -> dict:
     except Exception:
         text = ""
     supported: dict[str, str] = dict(base)
+    if "draft-mtp" in _runtime_spec_types_help(text):
+        supported["mtp"] = "--spec-type draft-mtp"
     for kind, candidates in AUX_FLAG_CANDIDATES.items():
+        if kind == "mtp" and kind in supported:
+            # Prefer the modern spec-type mechanism over legacy download-only
+            # aliases such as --mtp that may appear in some help builds.
+            continue
         for flag in candidates:
             if re.search(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])", text):
                 supported[kind] = flag
@@ -1618,6 +1650,11 @@ def scan_models(
         key_length = _meta_suffix(".attention.key_length")
         value_length = _meta_suffix(".attention.value_length")
         rope_dimension_count = _meta_suffix(".rope.dimension_count")
+        nextn_predict_layers = _meta_suffix(".nextn_predict_layers")
+        try:
+            mtp_builtin = int(nextn_predict_layers or 0) > 0
+        except (TypeError, ValueError):
+            mtp_builtin = False
         default_load = default_load_settings(
             size_class,
             context,
@@ -1674,6 +1711,8 @@ def scan_models(
             "expert_count": expert_count,
             "expert_used_count": expert_used_count,
             "expert_shared_count": expert_shared_count,
+            "nextn_predict_layers": nextn_predict_layers,
+            "mtp_builtin": mtp_builtin,
             "general_name": meta.get("general.name"),
             "file_type": meta.get("general.file_type"),
             "size_label": meta.get("general.size_label"),
@@ -1776,6 +1815,8 @@ def scan_models(
             by_name = [a for a in cands if ref_base == a.get("filename")]
             return by_name[0] if len(by_name) == 1 else None
 
+        modern_mtp = str(supported_flags.get("mtp") or "").startswith("--spec-type")
+        mtp_builtin = bool(entry.get("mtp_builtin"))
         for kind in AUX_KINDS:
             matches = entry["auxiliary"].get(kind) or []
             cfg_choice = aux_cfg.get(kind)
@@ -1813,6 +1854,27 @@ def scan_models(
                     "enabled": bool(enabled),
                     "auto": bool(auto),
                 }
+            elif (
+                kind == "mtp"
+                and mtp_builtin
+                and ((cfg_choice is not None and not ref) or (cfg_choice is None and not matches))
+            ):
+                # MTP layers embedded in the main GGUF: no companion file is
+                # required; --spec-type draft-mtp enables them directly.
+                if cfg_choice is not None:
+                    auto = False
+                    enabled = bool(cfg_choice.get("enabled", True))
+                else:
+                    auto = True
+                    # Only auto-enable when the runtime can actually use it.
+                    enabled = bool(modern_mtp)
+                aux_selected[kind] = {
+                    "path": "",
+                    "filename": "",
+                    "enabled": bool(enabled),
+                    "auto": bool(auto),
+                    "builtin": True,
+                }
             elif cfg_choice is not None and ref:
                 aux_selected[kind] = {
                     "path": ref,
@@ -1840,7 +1902,7 @@ def scan_models(
         # real file is selected. Use the actual companion file size when it
         # exists; fall back to the conservative estimate otherwise.
         aux_overhead = 0.0
-        for kind in ("draft", "vision"):
+        for kind in ("draft", "mtp", "vision"):
             sel = aux_selected.get(kind) or {}
             if not (sel.get("enabled") and sel.get("path")):
                 continue
@@ -1854,7 +1916,7 @@ def scan_models(
                 if apath_gib > 0:
                     item_overhead = (
                         max(0.2, apath_gib * 1.06)
-                        if kind == "draft"
+                        if kind in ("draft", "mtp")
                         else max(0.05, apath_gib * 1.02)
                     )
             if item_overhead <= 0:
@@ -1930,8 +1992,46 @@ def scan_models(
                         "applied": False,
                         "reason": "missing_file",
                     }
+            elif kind == "mtp" and str(supported_flags.get("mtp") or "").startswith("--spec-type"):
+                builtin_sel = bool(sel.get("builtin")) and not spath
+                if spath and os.path.isfile(spath):
+                    # Detached MTP head GGUF: load it as the draft model and
+                    # explicitly select the MTP speculative implementation.
+                    aux_flags.append(
+                        f"-md {shlex_quote(spath)} -ngld 99 --spec-type draft-mtp"
+                    )
+                    aux_applied[kind] = {
+                        "flag": "--spec-type",
+                        "flags": ["-md", "-ngld", "99", "--spec-type", "draft-mtp"],
+                        "spec_type": "draft-mtp",
+                        "builtin": False,
+                        "path": spath,
+                        "applied": True,
+                        "source": source,
+                    }
+                elif builtin_sel:
+                    aux_flags.append("--spec-type draft-mtp")
+                    aux_applied[kind] = {
+                        "flag": "--spec-type",
+                        "flags": ["--spec-type", "draft-mtp"],
+                        "spec_type": "draft-mtp",
+                        "builtin": True,
+                        "path": "",
+                        "applied": True,
+                        "source": source,
+                    }
+                else:
+                    aux_applied[kind] = {
+                        "flag": "--spec-type",
+                        "path": spath,
+                        "applied": False,
+                        "reason": "missing_file",
+                    }
             else:
                 flag = supported_flags.get(kind)
+                builtin_unsupported = (
+                    kind == "mtp" and bool(sel.get("builtin")) and not spath
+                )
                 if flag and spath and os.path.isfile(spath):
                     aux_flags.append(f"{flag} {shlex_quote(spath)}")
                     aux_applied[kind] = {
@@ -1945,9 +2045,13 @@ def scan_models(
                         "flag": flag or "",
                         "path": spath,
                         "applied": False,
-                        "reason": "missing_file"
-                        if not (spath and os.path.isfile(spath))
-                        else "flag_unsupported",
+                        "reason": "flag_unsupported"
+                        if builtin_unsupported
+                        else (
+                            "missing_file"
+                            if not (spath and os.path.isfile(spath))
+                            else "flag_unsupported"
+                        ),
                     }
 
         entry["aux_selected"] = aux_selected

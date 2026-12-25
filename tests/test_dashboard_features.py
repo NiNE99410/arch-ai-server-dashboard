@@ -1183,8 +1183,16 @@ class CompanionAndVramTests(unittest.TestCase):
             self.assertIn("draft-Qwen-Model-F16.gguf", draft_names)
             self.assertIn("draft-Qwen-Model-F32.gguf", draft_names)
             self.assertIn("dspark-Qwen-Model-v2-F16.gguf", draft_names)
-            self.assertIn("mtp-Qwen-Model-Q4_K_M.gguf", draft_names)
             self.assertIn("draft-Qwen-Model-Old-BF16.gguf", draft_names)
+            self.assertNotIn("mtp-Qwen-Model-Q4_K_M.gguf", draft_names)
+            mtp_names = [a["filename"] for a in main["auxiliary"]["mtp"]]
+            self.assertEqual(mtp_names, ["mtp-Qwen-Model-Q4_K_M.gguf"])
+            self.assertEqual(main["aux_selected"]["mtp"]["filename"], "mtp-Qwen-Model-Q4_K_M.gguf")
+            self.assertTrue(main["aux_selected"]["mtp"]["enabled"])
+            # Runtime in this fixture does not advertise MTP support.
+            self.assertFalse(main["aux_flags_applied"]["mtp"]["applied"])
+            self.assertEqual(main["aux_flags_applied"]["mtp"]["reason"], "flag_unsupported")
+            self.assertNotIn("--spec-type", main["flags"])
             # BF16 > F16 > F32; Old is never the automatic default.
             self.assertEqual(draft_names[0], "draft-Qwen-Model-BF16.gguf")
             self.assertLess(draft_names.index("draft-Qwen-Model-BF16.gguf"), draft_names.index("draft-Qwen-Model-F16.gguf"))
@@ -1631,6 +1639,310 @@ class CompanionAndVramTests(unittest.TestCase):
             self.assertEqual(res["part"], p2.name)
             self.assertTrue(p1.exists())
             self.assertFalse(p2.exists())
+
+
+class MtpSupportTests(unittest.TestCase):
+    def _runtime(self, tmp: str, name: str, help_text: str):
+        runtime = Path(tmp) / name
+        body = "#!/bin/sh\n"
+        body += 'if [ "$1" = "--help" ]; then\n'
+        body += "cat <<'HELP'\n" + help_text + "HELP\nfi\n"
+        body += 'echo "version: fake"\n'
+        runtime.write_text(body)
+        runtime.chmod(0o755)
+        return runtime
+
+    def _modern_help(self):
+        return (
+            "  -md PATH  -ngld N  --mmproj PATH\n"
+            "  --spec-type [none|draft-simple|draft-mtp|ngram-cache]\n"
+        )
+
+    def test_modern_spec_type_emits_mtp_sidecar_and_legacy_runtime_falls_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            make_gguf(root / "acme/gemma-3n-E2B-it-Q4_K_M.gguf", 100)
+            mtp = root / "acme/gemma-3n-E2B-it-MTP-Q4_K_M.gguf"
+            make_gguf(mtp, 50)
+
+            modern = self._runtime(tmp, "llama-server-modern", self._modern_help())
+            models, _skipped, _aux = SCANNER.scan_models(
+                str(root), str(modern), None, return_extra=True
+            )
+            main = {m["id"]: m for m in models}["gemma-3n-e2b-it"]
+            self.assertEqual(main["aux_supported"].get("mtp"), "--spec-type draft-mtp")
+            self.assertEqual(main["aux_selected"]["mtp"]["filename"], mtp.name)
+            self.assertTrue(main["aux_selected"]["mtp"]["enabled"])
+            applied = main["aux_flags_applied"]["mtp"]
+            self.assertTrue(applied["applied"])
+            self.assertEqual(applied["flag"], "--spec-type")
+            self.assertEqual(applied["spec_type"], "draft-mtp")
+            self.assertFalse(applied["builtin"])
+            self.assertEqual(applied["path"], str(mtp))
+            expected = (
+                "-md " + SCANNER.shlex_quote(str(mtp.resolve()))
+                + " -ngld 99 --spec-type draft-mtp"
+            )
+            self.assertIn(expected, main["flags"])
+            self.assertNotIn("--mtp-gguf", main["flags"])
+            self.assertAlmostEqual(main["aux_overhead_gib"], 0.2, places=2)
+            yaml_text = SCANNER.render_yaml(models, str(Path(tmp) / "models.json"), str(root))
+            self.assertIn(expected, yaml_text)
+            self.assertNotIn("--mtp-gguf", yaml_text)
+
+            legacy = self._runtime(tmp, "llama-server-legacy", "  --mtp-gguf PATH\n")
+            models_l, _s, _a = SCANNER.scan_models(
+                str(root), str(legacy), None, return_extra=True
+            )
+            main_l = {m["id"]: m for m in models_l}["gemma-3n-e2b-it"]
+            self.assertEqual(main_l["aux_supported"].get("mtp"), "--mtp-gguf")
+            applied_l = main_l["aux_flags_applied"]["mtp"]
+            self.assertTrue(applied_l["applied"])
+            self.assertEqual(applied_l["flag"], "--mtp-gguf")
+            self.assertIn(
+                "--mtp-gguf " + SCANNER.shlex_quote(str(mtp.resolve())),
+                main_l["flags"],
+            )
+            self.assertNotIn("--spec-type", main_l["flags"])
+
+    def test_mtp_prefix_sidecar_is_modern_mtp_not_draft(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            make_gguf(root / "acme/Qwen3.5-9B-Q4_K_M.gguf", 100)
+            mtp = root / "acme/mtp-Qwen3.5-9B-BF16.gguf"
+            make_gguf(mtp, 40)
+            runtime = self._runtime(tmp, "llama-server", self._modern_help())
+            models, _skipped, aux = SCANNER.scan_models(
+                str(root), str(runtime), None, return_extra=True
+            )
+            main = next(m for m in models if m["id"] == "qwen3.5-9b")
+            self.assertEqual(main["auxiliary"]["draft"], [])
+            self.assertEqual([a["filename"] for a in main["auxiliary"]["mtp"]], [mtp.name])
+            self.assertEqual(aux[0]["type"], "mtp")
+            self.assertEqual(aux[0]["model_ids"], [main["id"]])
+            self.assertEqual(main["aux_selected"]["mtp"]["filename"], mtp.name)
+            self.assertIn(
+                "-md " + SCANNER.shlex_quote(str(mtp.resolve()))
+                + " -ngld 99 --spec-type draft-mtp",
+                main["flags"],
+            )
+
+    def test_builtin_mtp_toggle_and_runtime_capability(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            main_path = root / "acme/Qwen3.5-4B-Q4_K_M.gguf"
+            make_gguf_with_metadata(
+                main_path,
+                [
+                    ("general.architecture", 8, "qwen35"),
+                    ("qwen35.block_count", 4, 32),
+                    ("qwen35.nextn_predict_layers", 4, 1),
+                ],
+                pad_bytes=100,
+            )
+            modern = self._runtime(tmp, "llama-server-modern", self._modern_help())
+            old = self._runtime(tmp, "llama-server-old", "  -md PATH  --mmproj PATH\n")
+
+            models, _skipped, _aux = SCANNER.scan_models(
+                str(root), str(modern), None, return_extra=True
+            )
+            main = models[0]
+            self.assertTrue(main["mtp_builtin"])
+            self.assertEqual(main["nextn_predict_layers"], 1)
+            self.assertTrue(main["aux_selected"]["mtp"]["enabled"])
+            self.assertTrue(main["aux_selected"]["mtp"]["auto"])
+            self.assertTrue(main["aux_selected"]["mtp"]["builtin"])
+            self.assertEqual(main["aux_selected"]["mtp"]["path"], "")
+            applied = main["aux_flags_applied"]["mtp"]
+            self.assertTrue(applied["applied"])
+            self.assertTrue(applied["builtin"])
+            self.assertIn("--spec-type draft-mtp", main["flags"])
+            self.assertNotIn("-md ", main["flags"])
+            self.assertNotIn("--mtp-gguf", main["flags"])
+
+            # Explicit config can disable built-in MTP.
+            overrides = Path(tmp) / "overrides"
+            overrides.mkdir()
+            cfg = overrides / "qwen3.5-4b.json"
+            cfg.write_text(json.dumps({"aux": {"mtp": {"path": "", "enabled": False}}}))
+            models_off, _s, _a = SCANNER.scan_models(
+                str(root), str(modern), str(overrides), return_extra=True
+            )
+            main_off = models_off[0]
+            self.assertFalse(main_off["aux_selected"]["mtp"]["enabled"])
+            self.assertFalse(main_off["aux_selected"]["mtp"]["auto"])
+            self.assertTrue(main_off["aux_selected"]["mtp"]["builtin"])
+            self.assertNotIn("--spec-type", main_off["flags"])
+            self.assertNotIn("mtp", main_off["aux_flags_applied"])
+
+            # Explicit config can re-enable built-in MTP.
+            cfg.write_text(json.dumps({"aux": {"mtp": {"path": "", "enabled": True}}}))
+            models_on, _s, _a = SCANNER.scan_models(
+                str(root), str(modern), str(overrides), return_extra=True
+            )
+            main_on = models_on[0]
+            self.assertTrue(main_on["aux_selected"]["mtp"]["enabled"])
+            self.assertFalse(main_on["aux_selected"]["mtp"]["auto"])
+            self.assertTrue(main_on["aux_flags_applied"]["mtp"]["applied"])
+            self.assertIn("--spec-type draft-mtp", main_on["flags"])
+
+            # Old runtime: auto stays off; forced enable reports unsupported.
+            models_old, _s, _a = SCANNER.scan_models(
+                str(root), str(old), None, return_extra=True
+            )
+            main_old = models_old[0]
+            self.assertTrue(main_old["mtp_builtin"])
+            self.assertFalse(main_old["aux_selected"]["mtp"]["enabled"])
+            self.assertNotIn("--spec-type", main_old["flags"])
+            self.assertNotIn("mtp", main_old["aux_flags_applied"])
+            models_forced, _s, _a = SCANNER.scan_models(
+                str(root), str(old), str(overrides), return_extra=True
+            )
+            main_forced = models_forced[0]
+            self.assertTrue(main_forced["aux_selected"]["mtp"]["enabled"])
+            self.assertFalse(main_forced["aux_flags_applied"]["mtp"]["applied"])
+            self.assertEqual(
+                main_forced["aux_flags_applied"]["mtp"]["reason"], "flag_unsupported"
+            )
+            self.assertNotIn("--spec-type", main_forced["flags"])
+
+    def test_builtin_mtp_with_sidecar_prefers_sidecar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            make_gguf_with_metadata(
+                root / "acme/Qwen3.5-4B-Q4_K_M.gguf",
+                [
+                    ("general.architecture", 8, "qwen35"),
+                    ("qwen35.nextn_predict_layers", 4, 1),
+                ],
+                pad_bytes=100,
+            )
+            mtp = root / "acme/mtp-Qwen3.5-4B-BF16.gguf"
+            make_gguf(mtp, 30)
+            modern = self._runtime(tmp, "llama-server-modern", self._modern_help())
+            models, _s, _a = SCANNER.scan_models(
+                str(root), str(modern), None, return_extra=True
+            )
+            main = models[0]
+            self.assertEqual(main["aux_selected"]["mtp"]["path"], str(mtp))
+            self.assertTrue(main["aux_flags_applied"]["mtp"]["applied"])
+            self.assertFalse(main["aux_flags_applied"]["mtp"]["builtin"])
+            self.assertIn(
+                "-md " + SCANNER.shlex_quote(str(mtp.resolve()))
+                + " -ngld 99 --spec-type draft-mtp",
+                main["flags"],
+            )
+
+    def test_server_mtp_companion_overhead_uses_actual_file_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mtp = Path(tmp) / "mtp-model.gguf"
+            make_gguf(mtp, 4096)
+            old_reg = SERVER.registry_model
+            old_gpu = SERVER.gpu_info
+            old_ram = SERVER._system_ram_gib
+            old_avail = SERVER._system_ram_available_gib
+            base = {
+                "id": "mtp-owned",
+                "size_bytes": int(4 * (1024 ** 3)),
+                "params_b": 7,
+                "architecture": "llama",
+                "block_count": 32,
+                "expert_count": 0,
+                "context_length": 8192,
+                "aux_selected": {
+                    "mtp": {"enabled": True, "path": str(mtp)},
+                },
+                "quantization": {"name": "Q4_K_M"},
+            }
+            SERVER.registry_model = lambda key: base
+            SERVER.gpu_info = lambda: [{"mem_total": 12288, "mem_free": 12288}]
+            SERVER._system_ram_gib = lambda: 16.0
+            SERVER._system_ram_available_gib = lambda: 12.0
+            try:
+                est = SERVER.estimate_model_vram(
+                    "mtp-owned",
+                    8192,
+                    {
+                        "context_length": 8192,
+                        "gpu_layers": 99,
+                        "flash_attention": "on",
+                        "cache_type_k": "q8_0",
+                        "cache_type_v": "q8_0",
+                        "extra_flags": "",
+                    },
+                )
+                self.assertEqual(est["aux_overhead_items"][0]["kind"], "mtp")
+                self.assertTrue(est["aux_overhead_items"][0]["exists"])
+                self.assertAlmostEqual(est["aux_overhead_gib"], 0.2, places=2)
+            finally:
+                SERVER.registry_model = old_reg
+                SERVER.gpu_info = old_gpu
+                SERVER._system_ram_gib = old_ram
+                SERVER._system_ram_available_gib = old_avail
+
+    @unittest.skipIf(os.geteuid() == 0, "staging sync test runs as non-root")
+    def test_mtp_spec_type_reaches_llama_swap_validate_and_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            root = tmp_path / "models"
+            make_gguf(root / "acme/Qwen3.5-9B-Q4_K_M.gguf", 100)
+            mtp = root / "acme/mtp-Qwen3.5-9B-BF16.gguf"
+            make_gguf(mtp, 20)
+            runtime = tmp_path / "fake-llama-server"
+            runtime.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = "--help" ]; then\n'
+                "  echo '  -md PATH  -ngld N  --mmproj PATH  --spec-type [none|draft-simple|draft-mtp]'\n"
+                "fi\n"
+                "echo 'version: fake'\n"
+            )
+            runtime.chmod(0o755)
+            base = tmp_path / "base"
+            (base / "bin").mkdir(parents=True)
+            (base / "llama-swap-scan.py").symlink_to(ROOT / "llama-swap-scan.py")
+            fake_bin = base / "bin" / "llama-swap"
+            fake_bin.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\n' \"$*\" >> \"$FAKE_SWAP_LOG\"\n"
+                'if [ "$1" = "-config" ]; then cp "$2" "$FAKE_SWAP_CFG"; fi\n'
+                "exit 0\n"
+            )
+            fake_bin.chmod(0o755)
+            cfg = tmp_path / "config.yaml"
+            reg = tmp_path / "models.json"
+            log = tmp_path / "validate.log"
+            seen_cfg = tmp_path / "validated.yaml"
+            env = os.environ.copy()
+            env.update(
+                {
+                    "LLAMA_SWAP_BASE_DIR": str(base),
+                    "LLAMA_SWAP_MODELS_DIR": str(root),
+                    "LLAMA_SWAP_RUNTIME": str(runtime),
+                    "LLAMA_SWAP_CONFIG": str(cfg),
+                    "LLAMA_SWAP_REGISTRY": str(reg),
+                    "LLAMA_SWAP_OVERRIDES_DIR": str(tmp_path / "overrides"),
+                    "FAKE_SWAP_LOG": str(log),
+                    "FAKE_SWAP_CFG": str(seen_cfg),
+                }
+            )
+            proc = subprocess.run(
+                ["bash", str(ROOT / "llama-swap-sync.sh")],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            expected = (
+                "-md " + SCANNER.shlex_quote(str(mtp))
+                + " -ngld 99 --spec-type draft-mtp"
+            )
+            for text in (cfg.read_text(), seen_cfg.read_text()):
+                self.assertIn("mtp-Qwen3.5-9B-BF16.gguf", text)
+                self.assertIn(expected, text)
+            self.assertIn("-config", log.read_text())
+            self.assertIn("-validate", log.read_text())
+
 
 
 class VramEstimateAccuracyTests(unittest.TestCase):
@@ -2707,11 +3019,13 @@ class FrontendCompanionUiTests(unittest.TestCase):
         server_src = (ROOT / "dashboard" / "server.py").read_text()
         scan_src = (ROOT / "llama-swap-scan.py").read_text()
         self.assertIn(
-            "Companion files are hidden from the main model list — Draft (dspark-/draft-/eagle-/mtp-/dflash-)",
+            "Companion files are hidden from the main model list — Draft (dspark-/draft-/eagle-/dflash-), MTP (mtp-/*-MTP-*) and Vision (mmproj)",
             i18n,
         )
         self.assertIn('"MTP: ไม่รองรับ": "MTP: unsupported"', i18n)
         self.assertIn('"PLE: ไม่รองรับ": "PLE: unsupported"', i18n)
+        self.assertIn('"MTP ในตัวโมเดล": "built-in MTP"', i18n)
+        self.assertIn('"อัตโนมัติ (MTP ในตัวโมเดล)": "Auto (built-in MTP)"', i18n)
         self.assertIn(
             '"ยังไม่จับคู่กับโมเดลใด (missing / orphan)": "Unpaired (missing / orphan)"',
             i18n,
@@ -2725,10 +3039,21 @@ class FrontendCompanionUiTests(unittest.TestCase):
             "supBox.appendChild(bit)",
             'warnBits.forEach((bit, idx)',
             'createElement("span")',
+            "__builtin__",
+            "mtp_builtin",
+            "--spec-type draft-mtp",
         ):
             self.assertIn(marker, app)
+        for marker in (
+            "--spec-type",
+            "draft-mtp",
+            "mtp_builtin",
+            "nextn_predict_layers",
+            "_runtime_spec_types_help",
+        ):
+            self.assertIn(marker, scan_src)
         self.assertIn(
-            'DEFAULT_DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "mtp-", "dflash-")',
+            'DEFAULT_DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "dflash-")',
             scan_src,
         )
         self.assertIn(
@@ -2736,9 +3061,10 @@ class FrontendCompanionUiTests(unittest.TestCase):
             scan_src,
         )
         self.assertIn(
-            'DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "mtp-", "dflash-")',
+            'DRAFT_PREFIXES = ("dspark-", "draft-", "eagle-", "dflash-")',
             server_src,
         )
+        self.assertIn('for kind in ("draft", "mtp", "vision")', server_src)
         self.assertIn(
             'DRAFT_TOKEN_RE = re.compile(r"(?:^|[-_.])(?:dspark|draft|eagle|dflash)(?=[-_.]|$)", re.I)',
             server_src,

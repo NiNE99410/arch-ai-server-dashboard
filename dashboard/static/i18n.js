@@ -2387,8 +2387,8 @@
     "พื้นที่ดิสก์เหลือน้อย": "Low disk space",
 
     /* --- Companion / GGUF split management --- */
-    "ไฟล์ Companion ถูกซ่อนจากรายการโมเดลหลัก — Draft (dspark-/draft-/eagle-/mtp-/dflash-) และ Vision (mmproj) จับคู่กับโมเดลตระกูลเดียวกันโดยอัตโนมัติ; ไฟล์ที่ยังไม่จับคู่จะแสดงที่นี่เพื่อจับคู่แบบ manual":
-      "Companion files are hidden from the main model list — Draft (dspark-/draft-/eagle-/mtp-/dflash-) and Vision (mmproj) are auto-paired with models of the same family; unpaired files are shown here for manual pairing",
+    "ไฟล์ Companion ถูกซ่อนจากรายการโมเดลหลัก — Draft (dspark-/draft-/eagle-/dflash-), MTP (mtp-/*-MTP-*) และ Vision (mmproj) จับคู่กับโมเดลตระกูลเดียวกันโดยอัตโนมัติ; ไฟล์ที่ยังไม่จับคู่จะแสดงที่นี่เพื่อจับคู่แบบ manual":
+      "Companion files are hidden from the main model list — Draft (dspark-/draft-/eagle-/dflash-), MTP (mtp-/*-MTP-*) and Vision (mmproj) are auto-paired with models of the same family; unpaired files are shown here for manual pairing",
     "ยังไม่พบไฟล์ Companion ที่ยังไม่จับคู่": "No unpaired Companion files yet",
     "Load ตั้งค่าการโหลด/ประมาณ VRAM • ปุ่ม sliders แก้ค่าต่อโมเดล • รองรับ .gguf, .strata และ GGUF แบบแบ่งส่วน (sharded) • Draft/Vision/PLE/MTP ถูกซ่อนไว้ใน Companion panel":
       "Load configures loading and estimates VRAM • the sliders button edits per-model settings • supports .gguf, .strata and sharded GGUF • Draft/Vision/PLE/MTP are hidden in the Companion panel",
@@ -2400,6 +2400,8 @@
     "ยังไม่จับคู่กับโมเดลใด (missing / orphan)": "Unpaired (missing / orphan)",
     "PLE: ไม่รองรับ": "PLE: unsupported",
     "MTP: ไม่รองรับ": "MTP: unsupported",
+    "MTP ในตัวโมเดล": "built-in MTP",
+    "อัตโนมัติ (MTP ในตัวโมเดล)": "Auto (built-in MTP)",
     "เลือกโมเดลหลักเพื่อจับคู่ companion นี้": "Choose a main model to pair this companion with",
     "จับคู่": "Pair",
     "จับคู่ companion นี้กับโมเดลที่เลือก": "Pair this companion with the selected model",
